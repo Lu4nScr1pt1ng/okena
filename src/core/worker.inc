@@ -248,6 +248,7 @@ worker_main:
 	call	bulk_resume			; bulk directions whose turn ran out
 	call	qs_flush			; QUIC: what connections send
 	call	hs_drain			; hellos that waited for the budget
+	call	mg_turn				; (memguard.inc: just tight)
 	mov	eax,[g_reaped]
 	cmp	eax,[g_reaped_mark]
 	jne	.spin_hit			; progress: restart the window
@@ -311,6 +312,7 @@ worker_main:
 	call	bulk_resume			; bulk directions whose turn ran out
 	call	qs_flush			; QUIC: what connections send
 	call	hs_drain			; hellos that waited for the budget
+	call	mg_turn				; (memguard.inc: just tight)
 	jmp	.loop
 .spin_hit:
 	call	bp_seen

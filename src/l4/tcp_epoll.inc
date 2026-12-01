@@ -231,7 +231,7 @@ ep_main:
 	call	ep_dispatch
 	cmp	dword [g_hready_head],NIL	; what it read, taken now while its bytes
 	je	@f				; are in the cache (after the whole batch
-	call	ep_http_ready			; they were not: each read put others out)
+	call	ep_http_ready_ev		; they were not: each read put others out)
 @@:
 	pop	r12
 	pop	rbx
@@ -250,6 +250,7 @@ ep_main:
 	call	qs_tick				; QUIC: timers, then what connections send
 	call	qs_flush
 	call	hs_drain			; hellos that waited for the budget
+	call	mg_turn				; (memguard.inc: just tight)
 	call	ep_wake_waiters
 	call	ep_connect_deadlines
 	mov	rax,[g_now_ms]

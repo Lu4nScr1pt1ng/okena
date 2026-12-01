@@ -947,14 +947,24 @@ hep_queue:
 ; queueing the next: without a bound the loop kept from its events and its tick for
 ; as long as it went (ticks 250 ms late, the overload manager shedding).
 HR_BUDGET	:= 1024
+HR_EVENT	:= 32		; (ep_http_ready_ev)
 
 ep_http_ready:
+	mov	eax,HR_BUDGET
+	jmp	ep_http_ready_n
+; after one event: what it read, while in the cache, and a few others; the
+; rest at the turn's end (a turn that took up to HR_BUDGET deliveries after
+; each of its events ran for a second under a flood of pipelined requests:
+; a new connection waited that long for its accept)
+ep_http_ready_ev:
+	mov	eax,HR_EVENT
+ep_http_ready_n:
 	push	rbx
 	push	r12
 	push	r13
 	push	r14
 	push	r15
-	mov	dword [g_hr_left],HR_BUDGET
+	mov	[g_hr_left],eax
 .next:
 	mov	ebx,[g_hready_head]
 	cmp	ebx,NIL

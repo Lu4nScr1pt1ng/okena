@@ -408,7 +408,14 @@ h2_start:
 	lea	rsi,[h2_settings]		; our side of the preface
 	mov	ecx,h2_settings.len
 	call	h2_out_raw
+	call	mg_new_conn			; near the memory limit (memguard.inc):
+	jc	.calm				; GOAWAY before it asks anything
 	call	h2_process
+	jmp	h2_pump
+.calm:
+	c2_regs
+	mov	edx,H2E_CALM
+	call	h2_goaway
 	jmp	h2_pump
 
 ; ---------------------------------------------------------------- output

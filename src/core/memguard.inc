@@ -16,7 +16,7 @@
 
 MG_HI		:= 70			; percent of memory.max: tight from here
 MG_LO		:= 60			; and until under this
-MG_EVERY	:= 256			; new streams between looks
+MG_EVERY	:= 64			; new streams (or HTTP/2 connections) between looks
 
 bss
 	align 8
@@ -25,6 +25,7 @@ bss
 	g_mg_fd		dd ?		; memory.current, open (the workers inherit it)
 	g_mg_tight	dd ?
 	g_mg_count	dd ?
+	g_mg_sweep	dd ?		; tight since this turn began: the sweep at its end
 end bss
 
 cstring str_mem_max, '/sys/fs/cgroup/memory.max',0
@@ -152,6 +153,8 @@ mg_check:
 	cmp	dword [g_mg_tight],0
 	jne	.done
 	mov	dword [g_mg_tight],1
+	mov	dword [g_mg_sweep],1		; (now, not at the next tick: a burst of
+						; connections fills a second's worth)
 	call	log_begin
 	out_lit 'memory: worker '
 	mov	eax,[g_worker_id]
@@ -163,10 +166,37 @@ mg_check:
 .out:
 	ret
 
+; the loop, each turn: just tight, the sweep (mg_tick's) now
+mg_turn:
+	cmp	dword [g_mg_sweep],0
+	jne	mg_sweep
+	ret
+
+; ebx = a session turning into an HTTP/2 connection: CF when memory is near
+; the limit (its GOAWAY then, before it takes any). Keeps all but rax, rcx,
+; rdx, rsi, rdi, r8-r11.
+mg_new_conn:
+	cmp	qword [g_mg_hi],0
+	je	.ok
+	inc	dword [g_mg_count]
+	test	dword [g_mg_count],MG_EVERY - 1
+	jnz	@f
+	call	mg_check
+@@:
+	cmp	dword [g_mg_tight],0
+	je	.ok
+	stc
+	ret
+.ok:
+	clc
+	ret
+
 ; tick: the cgroup looked at; tight, the HTTP/2 connections that hold answers
 ; their clients do not take are closed
 mg_tick:
 	call	mg_check
+mg_sweep:
+	mov	dword [g_mg_sweep],0
 	cmp	dword [g_mg_tight],0
 	je	.out
 	push	rbx

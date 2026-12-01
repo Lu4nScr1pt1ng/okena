@@ -508,6 +508,8 @@ hbuf_freed:
 	mov	qword [rax+H_BUF],0
 	jmp	.out
 .own:
+	cmp	dword [g_mg_tight],0		; near the memory limit: back now, not
+	jne	.now				; queued (memguard.inc)
 	mov	eax,[r12+S_LST]
 	imul	rax,rax,LS_SIZE
 	cmp	dword [g_listeners+rax+LS_KIND],LK_HTTP
@@ -527,6 +529,19 @@ hbuf_freed:
 	mov	[rdx+rcx*8],r8
 	mov	[g_hr_tail],eax
 .out:
+	ret
+.now:
+	push	rcx
+	push	r11
+	mov	rdi,rbx
+	shl	rdi,HB_SHIFT
+	add	rdi,[g_hbuf_base]
+	mov	esi,1 shl HB_SHIFT
+	mov	edx,MADV_DONTNEED
+	mov	eax,SYS_madvise
+	syscall
+	pop	r11
+	pop	rcx
 	ret
 
 ; once a tick
