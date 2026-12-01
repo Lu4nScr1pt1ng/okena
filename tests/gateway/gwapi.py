@@ -553,7 +553,10 @@ include "{gwdir}/*.conf"
 
         def mine(r):
             return next((p for p in r.get("status", {}).get("parents", []) if p["controllerName"] == "okena.dev/gateway-controller"), {})
-        t = until(lambda: "status" in gw("gw") and mine(rt("no-host")))
+        # (the pass after the ReferenceGrant above: until it is written, the
+        # routes still say what the one before it found, RefNotPermitted)
+        t = until(lambda: "status" in gw("gw") and mine(rt("no-host"))
+                  and cond(mine(rt("main")), "ResolvedRefs") == ("False", "BackendNotFound"), 10)
         g = gw("gw").get("status", {})
         check("the GatewayClass: Accepted", cond(state["classes"]["okena"].get("status"), "Accepted") == ("True", "Accepted"),
               state["classes"]["okena"].get("status"))
