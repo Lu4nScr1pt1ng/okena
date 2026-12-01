@@ -102,6 +102,9 @@ C2_AWAY		:= 104				; streams in the table away from their home slot
 C2_TAIL		:= 112				; OUT's tail: bytes of last DATA frames (h2_frame)
 C2_CBASE	:= 120				; q: where the C2_CLEN sealed bytes are (HB_TXC,
 						; or an arena slot: tls.inc's txa_take)
+C2_SQG		:= 108				; io_uring: g_sq_gen when the send was queued
+C2_SQI		:= 116				;   and its SQE (h2_append; a server's: 108
+						;   is h2u.inc's on a backend connection)
 ; HPACK, our encoder's dynamic table (hpack_encode_dyn): the client's
 ; SETTINGS_HEADER_TABLE_SIZE, the size we use + 1 (0: no block yet), entries
 ; inserted and evicted (counts: an entry's index is 61 + inserted - its
@@ -770,7 +773,7 @@ h2_flush:
 ; the send of what OUT holds, unless one is in flight. c2 registers.
 h2_send:
 	test	dword [r13+C2_FLAGS],C2F_SEND
-	jnz	.out
+	jnz	h2_append
 	call	h2_merge
 	cmp	dword [r15+H_UTLS],0
 	jne	.sealed
@@ -898,7 +901,7 @@ h2_send:
 ; Keeps all but rax, rcx, rdx, rsi, rdi.
 h2_out_now:
 	cmp	dword [g_engine],ENGINE_EPOLL
-	jne	.no
+	jne	h2_append			; io_uring: into the send not gone yet
 	test	dword [r13+C2_FLAGS],C2F_SEND or C2F_EPOUT or C2F_CLIENT
 	jnz	.no
 	call	h2_merge
@@ -947,6 +950,128 @@ h2_out_now:
 	stc
 	ret
 
+; io_uring, user-space TLS (c2 registers): OUT sealed after the sealed bytes
+; of the connection's send while that send is still in the queue (no enter
+; has taken its SQE: C2_SQG), into the rest of its arena slot, the SQE's
+; length grown to match. On epoll a connection writes on while its streams'
+; answers are in the cache; here a send was two records (OUT's 32 KiB) and
+; the next waited for its completion, each turn finding the connection cold
+; again (static-h2 0.62x epoll). CF: nothing added (none queued, gone to the
+; kernel, not in a slot, no room, nothing in OUT). Keeps all but rax, rcx,
+; rdx, rsi, rdi.
+h2_append:
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	.no
+	test	dword [r13+C2_FLAGS],C2F_CLIENT	; (a client's only: a backend
+	jnz	.no				; connection has no C2_SQG)
+	test	dword [r13+C2_FLAGS],C2F_SEND
+	jz	.first
+	mov	eax,[r13+C2_SQG]
+	cmp	eax,[g_sq_gen]
+	jne	.no
+	cmp	dword [r13+C2_COFF],0
+	jne	.no
+	mov	eax,ebx				; (user-space TLS?)
+	shl	rax,H_SHIFT
+	add	rax,[g_http_base]
+	cmp	dword [rax+H_UTLS],0
+	je	.no
+	mov	rax,[r13+C2_CBASE]		; its bytes in an arena slot (from its start)
+	sub	rax,[g_txa_base]
+	jb	.no
+	cmp	rax,TXA_N shl TXA_SHIFT
+	jae	.no
+	call	h2_merge
+	cmp	dword [r13+C2_OUTLEN],0
+	je	.no
+	irp r, r8,r9,r10,r11,r12,rbp
+		push	r
+	end irp
+	mov	r12d,[r13+C2_CLEN]
+	add	r12,[r13+C2_CBASE]		; where the next record goes
+	xor	ebp,ebp				; OUT's bytes sealed
+.rec:
+	mov	rax,[r13+C2_CBASE]
+	add	rax,(1 shl TXA_SHIFT) - 64 - (TLS_RECORD_MAX + 29)
+	cmp	r12,rax
+	ja	.full
+	mov	edx,[r13+C2_OUTLEN]
+	sub	edx,ebp
+	jz	.full
+	cmp	edx,TLS_RECORD_MAX
+	jbe	@f
+	mov	edx,TLS_RECORD_MAX
+@@:
+	push	rdx
+	lea	r8,[r14+HB_H2OUT+rbp]
+	lea	rdi,[r14+HB_TS]
+	mov	rsi,r12
+	mov	ecx,23
+	call	tls_seal_from
+	add	r12,rax
+	pop	rdx
+	add	ebp,edx
+	jmp	.rec
+.full:
+	test	ebp,ebp
+	jz	.none
+	mov	ecx,[r13+C2_OUTLEN]		; OUT loses what was sealed
+	sub	ecx,ebp
+	mov	[r13+C2_OUTLEN],ecx
+	jz	@f
+	lea	rdi,[r14+HB_H2OUT]
+	lea	rsi,[rdi+rbp]
+	rep	movsb
+@@:
+	sub	r12,[r13+C2_CBASE]		; the send's new length
+	mov	eax,r12d
+	sub	eax,[r13+C2_CLEN]
+	add	[g_sq_sbytes],rax		; (ring_get_sqe: submitted while hot)
+	mov	[r13+C2_CLEN],r12d
+	mov	ecx,[r13+C2_SQI]
+	and	ecx,[g_sq_mask]
+	shl	rcx,6
+	add	rcx,[g_sqes]
+	mov	[rcx+SQE_LEN],r12d
+	irp r, rbp,r12,r11,r10,r9,r8
+		pop	r
+	end irp
+	clc					; (the streams waiting go on at the
+	ret					; send's completion, as before)
+.none:
+	irp r, rbp,r12,r11,r10,r9,r8
+		pop	r
+	end irp
+.no:
+	stc
+	ret
+.first:
+	; no send queued yet: this OUT starts one (sealed into a slot), the
+	; next ones grow it while it waits in the queue
+	test	dword [r13+C2_FLAGS],C2F_CLIENT or C2F_EPOUT
+	jnz	.no
+	mov	eax,ebx
+	shl	rax,H_SHIFT
+	add	rax,[g_http_base]
+	cmp	dword [rax+H_UTLS],0
+	je	.no
+	cmp	dword [r13+C2_OUTLEN],0
+	je	.no
+	cmp	dword [r13+C2_CLEN],0		; (sealed bytes still to go: not now)
+	jne	.no
+	irp r, r8,r9,r10,r11,r15
+		push	r
+	end irp
+	mov	r15,rax				; (h2_send works on the connection's
+	call	h2_send				; record: r15 is a stream's here)
+	irp r, r15,r11,r10,r9,r8
+		pop	r
+	end irp
+	cmp	dword [r13+C2_OUTLEN],H2_OUTCAP - 4096	; room made?
+	jae	.no
+	clc
+	ret
+
 ; rdi = bytes, esi = length: to the client socket (c2 registers)
 h2_sock_send:
 	or	dword [r13+C2_FLAGS],C2F_SEND
@@ -959,6 +1084,14 @@ h2_sock_send:
 	call	sess_sqe			; rax = SQE, rdx = session
 	pop	rsi
 	pop	rdi
+	test	dword [r13+C2_FLAGS],C2F_CLIENT	; (a backend connection's 108 is
+	jnz	@f				; h2u.inc's C2_NEXTSID)
+	mov	ecx,[g_sq_gen]			; (h2_append: still in the queue while
+	mov	[r13+C2_SQG],ecx		; no enter took it)
+	mov	ecx,[g_sq_tail]
+	dec	ecx
+	mov	[r13+C2_SQI],ecx
+@@:
 	mov	byte [rax+SQE_OPCODE],IORING_OP_SEND
 	mov	[rax+SQE_ADDR],rdi
 	mov	[rax+SQE_LEN],esi

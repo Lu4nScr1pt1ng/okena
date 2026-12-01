@@ -21,6 +21,8 @@ bss
 	g_sqes		dq ?
 	g_cq_head_ptr	dq ?
 	g_sq_sbytes	dq ?		; bytes of sends queued since the last submit
+	g_sq_gen	dd ?		; enters so far: an SQE taken at this count has
+					; not reached the kernel while it holds
 	g_cq_tail_ptr	dq ?
 	g_cqes		dq ?
 	g_ring_fd	dd ?
@@ -458,6 +460,7 @@ ring_enter_arg:
 	mov	[rdx],eax			; x86 stores are ordered: SQE contents first
 	mov	esi,eax
 	sub	esi,[g_sq_flushed]
+	inc	dword [g_sq_gen]		; (h2_append: what is queued may go now)
 	mov	edx,edi
 	mov	edi,[g_enter_fd]
 	mov	eax,SYS_io_uring_enter
