@@ -246,6 +246,12 @@ http_worker_init:
 	cmp	rax,-4096
 	ja	.done
 	mov	[g_tlsc_base],rax
+	mov	rdi,rax				; (a session's 1.2 KiB at a time: no
+	mov	esi,[g_sessions]		; 2 MiB pages)
+	imul	rsi,rsi,TLSC_SIZE
+	mov	edx,MADV_NOHUGEPAGE
+	mov	eax,SYS_madvise
+	syscall
 	xor	eax,eax
 	mov	[g_lend_top],eax
 	mov	[g_lend_hw],eax

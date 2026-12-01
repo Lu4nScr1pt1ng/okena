@@ -30,8 +30,11 @@ ENGINE_EPOLL	:= 1
 
 EP_EVENTS	:= 256
 ACCEPT_TURN	:= 8		; accepts, then the worker goes behind the others
-ACCEPT_LOADED	:= EP_EVENTS	; accepts a wake-up of a loaded worker, at most (one
-				; for each event its turn brought)
+ACCEPT_LOADED	:= 4096		; accepts a wake-up of a loaded worker, at most: its
+				; listener comes round in the ready list once in a
+				; while (behind thousands of busy connections), so
+				; what waits is taken then (and ep_accept_poll)
+ACCEPT_POLL_MS	:= 10		; a loaded worker tries its own sockets this often
 ACCEPT_BATCH	:= 4		; accepts a wake-up of a lone worker (a burst is
 				; taken in few turns). With more, every worker
 				; waits on the one socket (exclusive: an arrival
@@ -46,6 +49,7 @@ bss
 	g_epfd		dd ?
 	g_ep_acc_sid	dd ?			; ep_accept's socket (ep_lrotate)
 	g_ep_nev	dd ?			; events this turn of the loop
+	g_ep_apoll	dq ?			; ep_accept_poll: when it last looked
 	g_ep_nopw2	dd ?			; 1: no epoll_pwait2 (before Linux 5.11)
 	align 8
 	g_ep_wait_us	dq ?			; ep_wait_timeout: the wait, in µs
@@ -251,6 +255,7 @@ ep_main:
 	call	qs_flush
 	call	hs_drain			; hellos that waited for the budget
 	call	mg_turn				; (memguard.inc: just tight)
+	call	ep_accept_poll
 	call	ep_wake_waiters
 	call	ep_connect_deadlines
 	mov	rax,[g_now_ms]
@@ -602,6 +607,41 @@ ep_dispatch:
 .stale:
 	ret
 
+; Each turn: a loaded worker (many events, deliveries waiting) looks at its own
+; listening sockets every ACCEPT_POLL_MS without waiting for their event, which
+; comes only when the ready list has gone round (under a flood of busy
+; connections, a new client waited seconds for its accept).
+ep_accept_poll:
+	cmp	dword [g_workers],1
+	jbe	.out
+	cmp	dword [g_draining],0
+	jne	.out
+	cmp	dword [g_hready_head],NIL
+	jne	@f
+	cmp	dword [g_ep_nev],8
+	jb	.out
+@@:
+	mov	rax,[g_now_ms]
+	mov	rcx,rax
+	sub	rcx,[g_ep_apoll]
+	cmp	rcx,ACCEPT_POLL_MS
+	jb	.out
+	mov	[g_ep_apoll],rax
+	lea	rsi,[.one]
+	jmp	for_each_socket
+; edi = socket id: its own socket (one a worker), not UDP: what waits
+.one:
+	mov	eax,edi
+	and	eax,SID_LISTENER
+	cmp	dword [g_lsocks+rax*4],1
+	jbe	.out
+	imul	rcx,rax,LS_SIZE
+	cmp	dword [g_listeners+rcx+LS_KIND],LK_UDP
+	je	.out
+	jmp	ep_accept
+.out:
+	ret
+
 ; edi = socket id: accept a batch.
 ep_accept:
 	push	rbx
@@ -617,10 +657,14 @@ ep_accept:
 	; one: none waits for the next arrival then, and a few a turn left a
 	; burst of new connections (and a client's one behind them) seconds in
 	; the kernel's queue while each turn went through hundreds of busy ones
-	mov	r12d,[g_ep_nev]
-	cmp	r12d,ACCEPT_LOADED
-	jbe	@f
 	mov	r12d,ACCEPT_LOADED
+	cmp	dword [g_hready_head],NIL	; deliveries waiting (a turn's worth of
+	jne	@f				; work behind it), or many events: loaded
+	cmp	dword [g_hlater_head],NIL
+	jne	@f
+	cmp	dword [g_ep_nev],8
+	jae	@f
+	mov	r12d,[g_ep_nev]
 @@:
 	mov	eax,ACCEPT_BATCH
 	cmp	dword [g_workers],1		; a socket of its own (or a lone worker):

@@ -43,6 +43,7 @@ bss
 	align 8
 	g_z_base	dq ?
 	g_z_free	dd ?
+	g_z_hw		dd ?		; contexts ever taken: [0, hw) (the rest untouched)
 	g_zh		dd ?			; the head being written is of such an answer
 	g_plan_zip	dd ?
 	g_z_tables	dd ?
@@ -92,18 +93,13 @@ zip_init:
 	test	rax,rax
 	js	.out
 	mov	[g_z_base],rax
-	; the free list
-	mov	rdi,rax
-	mov	ecx,Z_N - 1
-	xor	eax,eax
-.link:
-	inc	eax
-	mov	[rdi+Z_NEXT],eax
-	add	rdi,Z_SIZE
-	dec	ecx
-	jnz	.link
-	mov	dword [rdi+Z_NEXT],NIL
-	mov	dword [g_z_free],0
+	mov	rdi,rax				; (64 contexts of 224 KiB touched a byte
+	mov	esi,Z_N * Z_SIZE		; each at the start took 2 MiB pages:
+	mov	edx,MADV_NOHUGEPAGE		; 14 MiB a worker that never compressed)
+	mov	eax,SYS_madvise
+	syscall
+	mov	dword [g_z_free],NIL		; none given back yet; fresh ones from
+	mov	dword [g_z_hw],0		; g_z_hw, touched only when taken
 	call	zip_tables
 	call	zs_tables
 .out:
@@ -351,7 +347,10 @@ zip_head:
 	cmp	dword [g_hm+HM_STATUS],200
 	jne	.none
 	cmp	dword [g_z_free],NIL
-	je	.none
+	jne	@f
+	cmp	dword [g_z_hw],Z_N
+	jae	.none
+@@:
 	mov	eax,[r15+H_RBODY]
 	cmp	eax,BK_NONE
 	je	.none
@@ -433,11 +432,21 @@ zip_head:
 .yes:
 	; a context
 	mov	eax,[g_z_free]
+	cmp	eax,NIL
+	jne	.given
+	mov	eax,[g_z_hw]			; a fresh one
+	inc	dword [g_z_hw]
+	mov	ecx,eax
+	imul	rax,rax,Z_SIZE
+	add	rax,[g_z_base]
+	jmp	.taken
+.given:
 	mov	ecx,eax
 	imul	rax,rax,Z_SIZE
 	add	rax,[g_z_base]
 	mov	edx,[rax+Z_NEXT]
 	mov	[g_z_free],edx
+.taken:
 	mov	rdx,[r15+H_BUF]
 	mov	[rdx+HB_ZC],ecx
 	; (its hash has entries of who had it: they are checked against the bytes, and
