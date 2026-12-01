@@ -182,6 +182,8 @@ bss
 	g_lend_hw	dd ?		; indexes ever lent: [0, hw)
 	g_lend_low	dd ?		; the stack's lowest top this tick
 	g_lend_cold	dd ?		; entries below this given back to the kernel
+	g_tlsc_base	dq ?		; TLS 1.3 sessions' record state while they hold
+					; no buffer (TLSC_SIZE each: tlsc_save, tlsc_load)
 	g_hm:		rb HM_SIZE		; the message being parsed
 end bss
 
@@ -230,6 +232,20 @@ http_worker_init:
 	ja	.done
 	mov	[g_lend_stk],rax
 	mov	[g_lend_base],rcx
+	xor	edi,edi				; and the TLS sessions' compact state
+	mov	esi,[g_sessions]
+	imul	rsi,rsi,TLSC_SIZE
+	add	rsi,4095
+	and	rsi,not 4095
+	mov	edx,PROT_READ or PROT_WRITE
+	mov	r10d,MAP_PRIVATE or MAP_ANONYMOUS or MAP_NORESERVE
+	mov	r8,-1
+	xor	r9d,r9d
+	mov	eax,SYS_mmap
+	syscall
+	cmp	rax,-4096
+	ja	.done
+	mov	[g_tlsc_base],rax
 	xor	eax,eax
 	mov	[g_lend_top],eax
 	mov	[g_lend_hw],eax
@@ -326,6 +342,78 @@ lend_put:
 	ret
 .not:
 	clc
+	ret
+
+; ebx = session, r15 = its record, holding no buffer: one lent, with a TLS
+; session's record state back in it. rax = the buffer. Keeps everything but
+; rax, rcx, rdx.
+lend_acquire:
+	call	lend_get
+	mov	[r15+H_BUF],rax
+	cmp	dword [r15+H_UTLS],0
+	je	.out
+	push	rdi
+	push	rsi
+	push	rax
+	call	tlsc_ptr
+	mov	rsi,rax
+	mov	rdi,[rsp]
+	add	rdi,HB_TS
+	call	tlsc_copy
+	pop	rax
+	pop	rsi
+	pop	rdi
+.out:
+	ret
+
+; A TLS 1.3 session between requests keeps only what its records need (the
+; keys, sequence numbers and AEAD contexts, the traffic secrets for a
+; KeyUpdate, who a client certificate said) here, not its buffers' page.
+TLSC_A		:= TS_HRR_SHA			; TS[0, TS_HRR_SHA): keys, IVs, sequences, AEADs
+TLSC_B		:= MTLS_NAME_MAX + 8		; TS_PEERL, TS_PEER
+TLSC_C		:= 96				; TS_RXSEC, TS_TXSEC
+TLSC_SIZE		:= (TLSC_A + TLSC_B + TLSC_C + 63) and not 63
+assert TS_TXSEC = TS_RXSEC + 48
+assert TS_PEER = TS_PEERL + 4
+
+; ebx = session: rax = its compact TLS state. Keeps all but rax.
+tlsc_ptr:
+	mov	eax,ebx
+	imul	rax,rax,TLSC_SIZE
+	add	rax,[g_tlsc_base]
+	ret
+
+; rsi = compact state, rdi = a TS: copied into it. Keeps rbx, r8-r15.
+tlsc_copy:
+	push	rdi
+	mov	ecx,TLSC_A
+	rep	movsb
+	mov	rdi,[rsp]
+	add	rdi,TS_PEERL
+	mov	ecx,TLSC_B
+	rep	movsb
+	pop	rdi
+	add	rdi,TS_RXSEC
+	mov	ecx,TLSC_C
+	rep	movsb
+	ret
+
+; rdi = a TS: copied into session ebx's compact state. Keeps rbx, r8-r15.
+tlsc_save:
+	mov	rsi,rdi
+	call	tlsc_ptr
+	mov	rdi,rax
+	push	rsi
+	mov	ecx,TLSC_A
+	rep	movsb
+	mov	rsi,[rsp]
+	add	rsi,TS_PEERL
+	mov	ecx,TLSC_B
+	rep	movsb
+	pop	rsi
+	add	rsi,TS_RXSEC
+	mov	ecx,TLSC_C
+	rep	movsb
 	ret
 
 ; ebx = session, r15 = its record: when its buffer is a lent one, what it

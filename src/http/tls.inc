@@ -995,6 +995,13 @@ end macro
 ; room. Plaintext goes there; the result comes like a socket's.
 utls_recv:
 	h_rec
+	cmp	qword [r15+H_BUF],0		; between requests it held none (epoll:
+	jne	@f				; lent buffers, proxy.inc): one now
+	push	rcx
+	call	lend_acquire
+	add	rdi,rax				; (IN's offset, from a base of 0)
+	pop	rcx
+@@:
 	mov	[r15+H_UDST],rdi
 	mov	[r15+H_UROOM],esi
 ; hand over plaintext, open a record, or read ciphertext
@@ -1399,6 +1406,10 @@ http_close_notify:
 	je	.plain
 	h_rec
 	mov	rax,[r15+H_BUF]
+	test	rax,rax
+	jnz	@f
+	call	lend_acquire			; (between requests: its keys back first)
+@@:
 	test	dword [rax+HB_TS+TS_FLAGS],TF_KTLS
 	jnz	.ktls
 	cmp	dword [r15+H_UTLS],0

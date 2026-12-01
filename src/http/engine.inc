@@ -702,8 +702,7 @@ hep_recv:
 	jne	@f
 	push	rax
 	push	rcx
-	call	lend_get
-	mov	[r15+H_BUF],rax
+	call	lend_acquire
 	add	rdi,rax
 	pop	rcx
 	pop	rax
@@ -807,11 +806,42 @@ hep_lend_back:
 	jne	.out
 	test	dword [r15+H_EPPEEK],not HEP_DRY
 	jnz	.out
+	cmp	dword [r15+H_UTLS],0
+	jne	.tls
 	mov	rdi,[r15+H_BUF]
 	call	lend_put
 	jnc	.out
 	mov	qword [r15+H_BUF],0
 .out:
+	ret
+.tls:
+	; TLS 1.3 records here: its record state kept apart, the buffer given
+	; back (its own slot, after the handshake, once and for all)
+	cmp	qword [g_lend_base],0
+	je	.out
+	cmp	dword [r15+H_RXC],0
+	jne	.out
+	cmp	dword [r15+H_PTLEN],0
+	jne	.out
+	cmp	dword [r15+H_TXLEN],0
+	jne	.out
+	mov	rdi,[r15+H_BUF]
+	test	dword [rdi+HB_TS+TS_FLAGS],TF_T12 or TF_KTLS
+	jnz	.out
+	call	session_ptr
+	test	dword [rax+S_FLAGS],SF_H2C or SF_TUNNEL
+	jnz	.out
+	add	rdi,HB_TS
+	call	tlsc_save
+	mov	rdi,[r15+H_BUF]
+	call	lend_put
+	jc	.given
+	mov	esi,1 shl HB_SHIFT		; its own slot: the handshake's pages back
+	mov	edx,MADV_DONTNEED
+	mov	eax,SYS_madvise
+	syscall
+.given:
+	mov	qword [r15+H_BUF],0
 	ret
 
 hep_send:
@@ -1048,11 +1078,16 @@ hep_event:
 	jnz	hep_try_recv
 	cmp	qword [r15+H_BUF],0
 	jne	hep_try_recv
-	call	lend_get			; its bytes came: a buffer for them
-	mov	[r15+H_BUF],rax
+	call	lend_acquire			; its bytes came: a buffer for them
 	mov	ecx,[r15+H_INLEN]
-	lea	rax,[rax+rcx+HB_IN]
-	mov	[r15+H_EPBUF],rax
+	lea	rdx,[rax+rcx+HB_IN]
+	cmp	dword [r15+H_UTLS],0
+	je	@f
+	mov	[r15+H_UDST],rdx		; TLS: plaintext there, the records in
+	mov	ecx,[r15+H_RXC]			; its record area
+	lea	rdx,[rax+rcx+HB_RXC]
+@@:
+	mov	[r15+H_EPBUF],rdx
 	jmp	hep_try_recv
 .counted:					; the body by splice (counted.inc)
 	mov	dword [r15+H_EPOP],0
