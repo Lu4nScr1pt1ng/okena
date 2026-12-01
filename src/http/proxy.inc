@@ -2701,6 +2701,8 @@ http_recv_plain:
 	je	fcgi_body_in			; (a chunked body FastCGI waits for)
 	cmp	edx,HS_MBODY
 	je	mod_body_in			; (a body a handler waits for)
+	cmp	edx,HS_WS
+	je	ws_in				; a WebSocket's frames (ws.inc)
 	cmp	edx,HS_ADRBODY
 	je	addon_rbody_in			; (a response's body, the same)
 	cmp	edx,HS_RESP_HEAD
@@ -2852,6 +2854,12 @@ http_send_plain:
 	je	.self_sent
 	cmp	edx,HS_PIPE_FLUSH
 	je	http_next_request		; (now the read)
+	cmp	edx,HS_WS_SEND
+	je	ws_sent				; WebSocket (ws.inc)
+	cmp	edx,HS_WS_UP
+	je	ws_upgraded
+	cmp	edx,HS_WS_CLOSE
+	je	ws_closed
 	cmp	edx,HS_PIPE_CHAIN
 	je	.pipe_chained
 	cmp	edx,HS_SELF_TAIL

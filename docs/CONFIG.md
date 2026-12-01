@@ -1025,6 +1025,20 @@ body used up. The register contract is at the top of
 [tests/modules/test.inc](../tests/modules/test.inc) is a small example. A
 binary without the module refuses `handler NAME`, saying which modules it has.
 
+**WebSocket.** A handler that puts a message function in `g_mod_wsfn` and
+returns 101 turns its request into a WebSocket (RFC 6455): okena checks the
+upgrade (GET over HTTP/1.1, `Upgrade: websocket`, `Connection: upgrade`,
+`Sec-WebSocket-Version: 13`, a 16-byte key; else 426 with the version it
+speaks, or 400), answers 101 with its `Sec-WebSocket-Accept`, and from then
+on takes the framing: frames unmasked, fragments put together, pings answered,
+pongs dropped, the close handshake, text checked as UTF-8. The function gets
+each whole message (text or binary, up to 16 KiB) and returns the answer's
+opcode, length and bytes (written where okena said, or a pointer), or none.
+What breaks the protocol is closed with 1002, text that is not UTF-8 with
+1007, a larger message with 1009. Every frame that came whole in one read is
+answered in one write, and a WebSocket waiting for its next message holds no
+buffer. See [src/http/ws.inc](../src/http/ws.inc).
+
 ### PHP and FastCGI
 
 ```nginx

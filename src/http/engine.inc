@@ -797,7 +797,10 @@ hep_lend_back:
 	cmp	dword [r15+H_EPSIDE],SIDE_CLIENT
 	jne	.out
 	cmp	dword [r15+H_STATE],HS_HEAD
+	je	@f
+	cmp	dword [r15+H_STATE],HS_WS	; (a WebSocket between messages too)
 	jne	.out
+@@:
 	cmp	dword [r15+H_INLEN],0
 	jne	.out
 	cmp	dword [r15+H_PIPEN],0

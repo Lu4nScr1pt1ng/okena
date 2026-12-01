@@ -6,12 +6,17 @@
 ;   broken a status that is none (okena answers 500)
 ;   raw    the body itself, answered from where it is (rcx), any size
 ;   wait   /w/MS: held MS milliseconds, then "waited MS"
+;   wsecho a WebSocket: each message back as it came (from where it is)
+;   wsup   a WebSocket: text back in capitals, written where okena said
+;          (in place); binary not answered
 
 okena_handler 'echo', mt_echo
 okena_handler 'json', mt_json
 okena_handler 'broken', mt_broken
 okena_handler 'raw', mt_raw
 okena_handler 'wait', mt_wait
+okena_handler 'wsecho', mt_wsecho
+okena_handler 'wsup', mt_wsup
 okena_init mt_init
 
 bss
@@ -188,3 +193,48 @@ mt_wait:
 	ret
 
 mt_octets	db 'application/octet-stream',0
+
+mt_wsecho:
+	lea	rax,[mt_wsecho_msg]
+	mov	[g_mod_wsfn],rax
+	mov	eax,101
+	ret
+mt_wsecho_msg:
+	mov	eax,r8d
+	mov	r9,rdx
+	mov	edx,ecx
+	mov	rcx,r9
+	ret
+
+mt_wsup:
+	lea	rax,[mt_wsup_msg]
+	mov	[g_mod_wsfn],rax
+	mov	eax,101
+	ret
+mt_wsup_msg:
+	xor	eax,eax
+	cmp	r8d,1
+	jne	.out				; binary: no answer
+	mov	r9d,ecx
+	mov	rsi,rdx
+@@:
+	test	ecx,ecx
+	jz	@f
+	mov	al,[rsi]
+	cmp	al,'a'
+	jb	.put
+	cmp	al,'z'
+	ja	.put
+	sub	al,32
+.put:
+	mov	[rdi],al
+	inc	rsi
+	inc	rdi
+	dec	ecx
+	jmp	@b
+@@:
+	mov	eax,1
+	mov	edx,r9d
+	xor	ecx,ecx
+.out:
+	ret

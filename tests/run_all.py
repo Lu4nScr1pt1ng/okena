@@ -149,6 +149,8 @@ SUITES = [
     ("mpush io_uring", ["tests/admin/mpush.py", "io_uring"]),
     ("modules io_uring", ["tests/modules/run.py", "io_uring"]),
     ("modules epoll", ["tests/modules/run.py", "epoll"]),
+    ("websocket io_uring", ["tests/modules/ws.py", "io_uring"]),
+    ("websocket epoll", ["tests/modules/ws.py", "epoll"]),
     ("mpush epoll", ["tests/admin/mpush.py", "epoll"]),
     ("ja4 io_uring", ["tests/tls/ja4.py", "io_uring"]),
     ("ja4 epoll", ["tests/tls/ja4.py", "epoll"]),

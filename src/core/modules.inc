@@ -33,7 +33,9 @@
 ; each, MOD_XH_MAX bytes at most) go in g_mod_xh/g_mod_xhlen, cleared before
 ; each call; lines for trailers, the same way, in g_mod_tr/g_mod_trlen (sent
 ; after the body over HTTP/2, as gRPC's grpc-status must be; MOD_TR_MAX at
-; most; not over HTTP/1.1 or HTTP/3, where the answer has none). It keeps rbx, rbp and r12-r15, and must not block: it runs in
+; most; not over HTTP/1.1 or HTTP/3, where the answer has none). Or eax =
+; 101 with g_mod_wsfn set: the request becomes a WebSocket, its messages
+; given to that function (http/ws.inc). It keeps rbx, rbp and r12-r15, and must not block: it runs in
 ; the event loop.
 
 MOD_HEAD_ROOM	:= 1024				; OUT: room for the head, then the body
@@ -448,6 +450,7 @@ mod_request:
 	mov	dword [g_mod_xhlen],0
 	mov	qword [g_mod_tr],0
 	mov	dword [g_mod_trlen],0
+	mov	qword [g_mod_wsfn],0		; (a WebSocket's message function: ws.inc)
 	mov	rdx,[g_mod_bptr]
 	mov	ecx,[g_mod_blen]
 	mov	rdi,[r15+H_BUF]			; the body where it is sent from: in OUT,
@@ -468,6 +471,8 @@ mod_request:
 	call	qword [rax+RA_MOD]
 	pop	r15
 	pop	rbx
+	cmp	eax,101
+	je	mod_ws				; a WebSocket (ws.inc)
 	test	eax,eax
 	jz	.hold
 	cmp	eax,100
