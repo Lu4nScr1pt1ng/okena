@@ -30,6 +30,8 @@ ENGINE_EPOLL	:= 1
 
 EP_EVENTS	:= 256
 ACCEPT_TURN	:= 8		; accepts, then the worker goes behind the others
+ACCEPT_LOADED	:= EP_EVENTS	; accepts a wake-up of a loaded worker, at most (one
+				; for each event its turn brought)
 ACCEPT_BATCH	:= 4		; accepts a wake-up of a lone worker (a burst is
 				; taken in few turns). With more, every worker
 				; waits on the one socket (exclusive: an arrival
@@ -43,6 +45,7 @@ bss
 	g_engine	dd ?
 	g_epfd		dd ?
 	g_ep_acc_sid	dd ?			; ep_accept's socket (ep_lrotate)
+	g_ep_nev	dd ?			; events this turn of the loop
 	g_ep_nopw2	dd ?			; 1: no epoll_pwait2 (before Linux 5.11)
 	align 8
 	g_ep_wait_us	dq ?			; ep_wait_timeout: the wait, in µs
@@ -183,6 +186,7 @@ ep_main:
 	syscall
 .waited:
 	mov	r12,rax
+	mov	[g_ep_nev],eax			; (ep_accept: how loaded this turn is)
 	pin_wait_end
 	call	ep_clock
 	push	r12
@@ -608,12 +612,25 @@ ep_accept:
 	mov	[g_ep_acc_sid],edi
 	and	edi,SID_LISTENER
 	mov	r13d,edi			; listener
-	mov	r12d,ACCEPT_BATCH
+	; a loaded worker (its turn brought many events) takes more than an idle
+	; one: none waits for the next arrival then, and a few a turn left a
+	; burst of new connections (and a client's one behind them) seconds in
+	; the kernel's queue while each turn went through hundreds of busy ones
+	mov	r12d,[g_ep_nev]
+	cmp	r12d,ACCEPT_LOADED
+	jbe	@f
+	mov	r12d,ACCEPT_LOADED
+@@:
+	mov	eax,ACCEPT_BATCH
 	cmp	dword [g_workers],1		; a socket of its own (or a lone worker):
-	jbe	.next				; a batch; one every worker waits on: the
-	cmp	dword [g_lsocks+r13*4],1	; one it was woken for
-	ja	.next
-	mov	r12d,1
+	jbe	.base				; a batch; one every worker waits on: the
+	cmp	dword [g_lsocks+r13*4],1	; one it was woken for, when it has little
+	ja	.base				; else to do
+	mov	eax,1
+.base:
+	cmp	r12d,eax
+	jae	.next
+	mov	r12d,eax
 .next:
 	dec	r12d
 	js	.done

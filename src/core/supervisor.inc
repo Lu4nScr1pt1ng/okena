@@ -6,7 +6,9 @@
 ; that crashes does not take its accept queues with it: connections the
 ; kernel already routed to its sockets wait there for the replacement.
 
-LISTEN_BACKLOG	:= 4096
+LISTEN_BACKLOG	:= 65535		; (the kernel caps it at net.core.somaxconn): a burst of
+				; connections waits in the queue, not as dropped SYNs that
+				; come back a second or three later
 
 bss
 	g_sup_pid	dd ?
