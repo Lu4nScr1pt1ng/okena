@@ -441,8 +441,9 @@ fwd_answer:
 ; ebx = the request, edi = what was decided: it goes on in the loop's next turn
 fwd_verdict:
 	mov	edx,ebx
-	shl	rdx,HB_SHIFT
-	add	rdx,[g_hbuf_base]
+	shl	rdx,H_SHIFT
+	add	rdx,[g_http_base]
+	mov	rdx,[rdx+H_BUF]
 	mov	[rdx+HB_FST],edi
 	call	session_ptr
 	mov	ecx,[rax+S_GEN]
@@ -697,8 +698,11 @@ fwd_gone:
 	push	r9
 	push	rbx
 	mov	eax,ebx
-	shl	rax,HB_SHIFT
-	add	rax,[g_hbuf_base]
+	shl	rax,H_SHIFT
+	add	rax,[g_http_base]
+	mov	rax,[rax+H_BUF]
+	test	rax,rax
+	jz	.out				; (between requests: none decided)
 	mov	r8,rax
 	mov	r9d,ebx
 	mov	ebx,[r8+HB_HPS]

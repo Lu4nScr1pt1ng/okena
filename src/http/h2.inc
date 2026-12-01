@@ -373,6 +373,8 @@ end macro
 ; read past that are at HB_IN from H_INOFF to H_INLEN.
 h2_start:
 	push	rdi
+	h_rec
+	call	lend_unlend			; (its tables live in its own slot)
 	call	session_ptr
 	or	dword [rax+S_FLAGS],SF_H2C
 	mov	edi,ebx

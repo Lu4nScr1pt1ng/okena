@@ -176,6 +176,12 @@ bss
 	g_hr_cap	dd ?
 	g_hr_head	dd ?
 	g_hr_tail	dd ?
+	g_lend_base	dq ?		; epoll: buffers lent to plain HTTP/1 clients (lend_get)
+	g_lend_stk	dq ?		; the free ones' indexes, a stack (the last given back
+	g_lend_top	dd ?		; is the next lent: its pages are warm)
+	g_lend_hw	dd ?		; indexes ever lent: [0, hw)
+	g_lend_low	dd ?		; the stack's lowest top this tick
+	g_lend_cold	dd ?		; entries below this given back to the kernel
 	g_hm:		rb HM_SIZE		; the message being parsed
 end bss
 
@@ -209,6 +215,27 @@ http_worker_init:
 	cmp	rax,-4096
 	ja	.done
 	mov	[g_hr_base],rax
+	mov	qword [g_lend_base],0
+	cmp	dword [g_plan_engine],2		; (`io_engine epoll`: g_engine is set later)
+	jne	@f
+	mov	ecx,HB_SHIFT			; epoll: buffers lent for an exchange
+	call	.reserve
+	cmp	rax,-4096
+	ja	.done
+	push	rax
+	mov	ecx,2				; and the stack of the free ones
+	call	.reserve
+	pop	rcx
+	cmp	rax,-4096
+	ja	.done
+	mov	[g_lend_stk],rax
+	mov	[g_lend_base],rcx
+	xor	eax,eax
+	mov	[g_lend_top],eax
+	mov	[g_lend_hw],eax
+	mov	[g_lend_low],eax
+	mov	[g_lend_cold],eax
+@@:
 	mov	eax,[g_sessions]
 	mov	[g_hr_cap],eax
 	mov	dword [g_hr_head],0
@@ -245,6 +272,118 @@ http_worker_init:
 @@:
 	ret
 
+; Buffers lent (epoll). A plain HTTP/1 client connection holds no buffers
+; while it waits for its next request: it takes one when its bytes come
+; (hep_recv, hep_event) and gives it back when a read finds nothing and the
+; exchange is over (hep_try_recv). Lent buffers are reused last in, first
+; out, so the few a worker needs at once stay in its caches, and an idle
+; connection costs its records only, whatever how many are held (a million
+; connections: no page each). One that turns into something that keeps state
+; in its own slot (HTTP/2) moves there (lend_unlend); TLS never borrows.
+
+; rax = a lent buffer, its exchange state reset. Keeps everything but rax,
+; rcx, rdx.
+lend_get:
+	mov	ecx,[g_lend_top]
+	test	ecx,ecx
+	jz	.new
+	dec	ecx
+	mov	[g_lend_top],ecx
+	cmp	ecx,[g_lend_low]
+	jae	@f
+	mov	[g_lend_low],ecx
+@@:
+	cmp	ecx,[g_lend_cold]
+	jae	@f
+	mov	[g_lend_cold],ecx		; (that one comes back cold: fine)
+@@:
+	mov	rdx,[g_lend_stk]
+	mov	eax,[rdx+rcx*4]
+	jmp	.got
+.new:
+	mov	eax,[g_lend_hw]			; at most one a session: never past them
+	inc	dword [g_lend_hw]
+.got:
+	shl	rax,HB_SHIFT
+	add	rax,[g_lend_base]
+	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
+	ret
+
+; rdi = a buffer: given back when it is a lent one (CF), else NC. Keeps
+; everything but rax, rcx, rdx.
+lend_put:
+	mov	rax,rdi
+	sub	rax,[g_lend_base]
+	jb	.not
+	shr	rax,HB_SHIFT
+	cmp	eax,[g_lend_hw]
+	jae	.not
+	mov	ecx,[g_lend_top]
+	mov	rdx,[g_lend_stk]
+	mov	[rdx+rcx*4],eax
+	inc	dword [g_lend_top]
+	stc
+	ret
+.not:
+	clc
+	ret
+
+; ebx = session, r15 = its record: when its buffer is a lent one, what it
+; read moves to its own slot, which it keeps from now on. Keeps rbx, r12-r15.
+lend_unlend:
+	mov	rdi,[r15+H_BUF]
+	mov	eax,ebx
+	shl	rax,HB_SHIFT
+	add	rax,[g_hbuf_base]
+	cmp	rdi,rax
+	je	.out
+	mov	[r15+H_BUF],rax
+	mov	dword [rax+HB_CW],0
+	test	rdi,rdi
+	jz	.out
+	push	rdi
+	mov	ecx,[r15+H_INLEN]
+	lea	rsi,[rdi+HB_IN]
+	lea	rdi,[rax+HB_IN]
+	rep	movsb
+	pop	rdi
+	call	lend_put
+.out:
+	ret
+
+; once a tick: lent buffers that waited in the stack the whole tick go back
+; to the kernel, a bounded number at a time (a burst's buffers do not stay)
+lend_tick:
+	cmp	qword [g_lend_base],0
+	je	.out
+	push	rbx
+	push	r12
+	mov	r12d,HR_MADV
+	mov	ebx,[g_lend_cold]
+.next:
+	cmp	ebx,[g_lend_low]
+	jae	.done
+	dec	r12d
+	js	.done
+	mov	rdx,[g_lend_stk]
+	mov	edi,[rdx+rbx*4]
+	shl	rdi,HB_SHIFT
+	add	rdi,[g_lend_base]
+	mov	esi,1 shl HB_SHIFT
+	mov	edx,MADV_DONTNEED
+	mov	eax,SYS_madvise
+	syscall
+	inc	ebx
+	jmp	.next
+.done:
+	mov	[g_lend_cold],ebx
+	mov	eax,[g_lend_top]
+	mov	[g_lend_low],eax
+	pop	r12
+	pop	rbx
+.out:
+	ret
+
 ; A session's buffers when it is freed: an idle connection gives its back
 ; 2 s after its last exchange (PH_TRIM), a closed one kept them, so the
 ; memory of a burst stayed (50000 connections come and gone: 290 MB). A
@@ -262,6 +401,25 @@ HR_LOOK		:= 65536			; entries looked at a tick, at most
 hbuf_freed:
 	cmp	qword [g_hr_base],0
 	je	.out
+	cmp	qword [g_lend_base],0
+	je	.own
+	mov	eax,[r12+S_LST]
+	imul	rax,rax,LS_SIZE
+	cmp	dword [g_listeners+rax+LS_KIND],LK_HTTP
+	jne	.own
+	mov	eax,ebx
+	shl	rax,H_SHIFT
+	add	rax,[g_http_base]
+	mov	rdi,[rax+H_BUF]
+	test	rdi,rdi
+	jz	.out				; (lent all along: its own slot untouched)
+	push	rax
+	call	lend_put
+	pop	rax
+	jnc	.own
+	mov	qword [rax+H_BUF],0
+	jmp	.out
+.own:
 	mov	eax,[r12+S_LST]
 	imul	rax,rax,LS_SIZE
 	cmp	dword [g_listeners+rax+LS_KIND],LK_HTTP
@@ -285,6 +443,7 @@ hbuf_freed:
 
 ; once a tick
 hbuf_tick:
+	call	lend_tick
 	cmp	qword [g_hr_base],0
 	je	.none
 	push	rbx
@@ -362,11 +521,15 @@ http_start:
 	call	session_ptr
 	mov	dword [rax+S_STATE],ST_OPEN	; no upstream yet: reading the request
 	h_rec
+	mov	qword [r15+H_BUF],0		; epoll: lent when its bytes come (lend_get)
+	cmp	qword [g_lend_base],0
+	jne	@f
 	mov	eax,ebx				; this slot's buffers
 	shl	rax,HB_SHIFT
 	add	rax,[g_hbuf_base]
 	mov	[r15+H_BUF],rax
 	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
+@@:
 	mov	dword [r15+H_PIPEN],0
 	xor	eax,eax
 	mov	[r15+H_INLEN],eax
@@ -383,8 +546,9 @@ http_start:
 	call	http_tls_cred
 	h_rec
 	test	rax,rax
-	jnz	http_tls_start			; HTTPS: the handshake first
-	jmp	http_next_request
+	jz	http_next_request
+	call	lend_unlend			; HTTPS: its own slot (the keys stay there),
+	jmp	http_tls_start			; the handshake first
 
 ; ----------------------------------------------------------- requests
 
@@ -396,6 +560,8 @@ http_next_request:
 	and	dword [r15+H_FLAGS],HX_CLOSE
 	mov	dword [r15+H_RIDLEN],0
 	mov	dword [r15+H_ACT],0
+	mov	dword [r15+H_LHLEN],0		; (the Host kept for `response rewrite`: this
+						; request's, not a slot's earlier one)
 	; the unconsumed bytes (a pipelined request) move to the front
 	mov	ecx,[r15+H_INLEN]
 	mov	eax,[r15+H_INOFF]
@@ -5440,6 +5606,8 @@ http_phase_expired:
 	cmp	dword [r15+H_INLEN],0
 	jne	.out
 	mov	rdi,[r15+H_BUF]
+	test	rdi,rdi
+	jz	.trimmed			; (none held: its lent one went back already)
 	mov	esi,1 shl HB_SHIFT
 	cmp	dword [r15+H_UTLS],0
 	je	@f
@@ -5459,6 +5627,7 @@ http_phase_expired:
 	mov	eax,SYS_madvise
 	syscall
 @@:
+.trimmed:
 	inc	qword [g_st_http_trimmed]
 	ret
 .response:

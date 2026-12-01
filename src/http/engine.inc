@@ -694,8 +694,20 @@ hep_recv:
 	mov	[r15+H_EPSIDE],ecx
 	mov	[r15+H_EPBUF],rdi
 	mov	[r15+H_EPLEN],esi
-	ret
+	jmp	hep_lend_back
 .try:
+	test	ecx,ecx				; a client with no buffer (lent ones,
+	jnz	@f				; proxy.inc lend_get): one for this read
+	cmp	qword [r15+H_BUF],0
+	jne	@f
+	push	rax
+	push	rcx
+	call	lend_get
+	mov	[r15+H_BUF],rax
+	add	rdi,rax
+	pop	rcx
+	pop	rax
+@@:
 	mov	[r15+H_EPPEEK],eax
 	mov	dword [g_h_peek],0
 	mov	dword [r15+H_EPOP],1
@@ -742,7 +754,7 @@ hep_try_recv:
 	mov	ecx,[r15+H_EPSIDE]
 	jmp	hep_queue
 .wait:
-	ret
+	jmp	hep_lend_back
 ; on a kTLS upstream, a NewSessionTicket: consume it with recvmsg (a
 ; control buffer makes the kernel hand the record over), discard it and
 ; read again (as http_updrain on io_uring)
@@ -778,6 +790,26 @@ hep_try_recv:
 	jns	hep_try_recv			; consumed: the read the proxy wanted
 	mov	rax,-5
 	jmp	.result
+
+; nothing yet: a client between requests gives its lent buffer back (the
+; event lends one again, hep_event). r15 = its record.
+hep_lend_back:
+	cmp	dword [r15+H_EPSIDE],SIDE_CLIENT
+	jne	.out
+	cmp	dword [r15+H_STATE],HS_HEAD
+	jne	.out
+	cmp	dword [r15+H_INLEN],0
+	jne	.out
+	cmp	dword [r15+H_PIPEN],0
+	jne	.out
+	test	dword [r15+H_EPPEEK],not HEP_DRY
+	jnz	.out
+	mov	rdi,[r15+H_BUF]
+	call	lend_put
+	jnc	.out
+	mov	qword [r15+H_BUF],0
+.out:
+	ret
 
 hep_send:
 	h_rec
@@ -1009,6 +1041,15 @@ hep_event:
 .recv:
 	test	edi,EPOLLIN or EPOLLRDHUP or EPOLLHUP or EPOLLERR
 	jz	.out
+	test	r8d,r8d
+	jnz	hep_try_recv
+	cmp	qword [r15+H_BUF],0
+	jne	hep_try_recv
+	call	lend_get			; its bytes came: a buffer for them
+	mov	[r15+H_BUF],rax
+	mov	ecx,[r15+H_INLEN]
+	lea	rax,[rax+rcx+HB_IN]
+	mov	[r15+H_EPBUF],rax
 	jmp	hep_try_recv
 .counted:					; the body by splice (counted.inc)
 	mov	dword [r15+H_EPOP],0
