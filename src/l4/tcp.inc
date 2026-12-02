@@ -1447,7 +1447,7 @@ peer_admit_pp:
 	stc
 	ret
 
-; edi = socket id: one multishot accept into direct descriptors.
+; edi = socket id: one accept (a normal descriptor).
 arm_accept_multi:
 	inc	dword [g_acc_live]
 	push	rbx
@@ -1462,15 +1462,15 @@ arm_accept_multi:
 	mov	ecx,eax
 	pop	rax
 	mov	[rax+SQE_FD],ecx
-	mov	dword [rax+SQE_FILE_INDEX],IORING_FILE_INDEX_ALLOC
-	mov	ecx,ebx
-	mov	rdx,OP_ACCEPT shl 56
+	mov	dword [rax+SQE_OP_FLAGS],SOCK_CLOEXEC	; a normal descriptor (SF_RAW):
+	mov	ecx,ebx				; an answer can be written at once from
+	mov	rdx,OP_ACCEPT shl 56		; a hot buffer when nothing is in flight
 	or	rcx,rdx
 	mov	[rax+SQE_USER_DATA],rcx
 	pop	rbx
 	ret
 
-; ebx = socket id, r14 = direct descriptor or -errno, r15d = flags.
+; ebx = socket id, r14 = the descriptor or -errno, r15d = flags.
 on_accept:
 	dec	dword [g_acc_live]
 	mov	edi,ebx
@@ -1506,7 +1506,7 @@ on_accept:
 	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING
 	mov	dword [rax+S_INFL],0
-	mov	dword [rax+S_FLAGS],0
+	mov	dword [rax+S_FLAGS],SF_RAW
 	mov	[rax+S_CLIENT],r14d
 	mov	[rax+S_LST],r13d
 	mov	dword [rax+S_TRIES],0
@@ -1528,12 +1528,12 @@ on_accept:
 .tls:
 	jmp	tcp_tls_start			; TLS first, then the upstream
 .refuse:
-	; no slot: close the new connection at once
+	; no slot: close the new connection at once (a normal descriptor: by
+	; its number, not a direct slot, which would be another's upstream)
 	inc	qword [g_st_l_full+rbx*8]
 	call	ring_get_sqe
 	mov	byte [rax+SQE_OPCODE],IORING_OP_CLOSE
-	lea	ecx,[r14+1]
-	mov	[rax+SQE_FILE_INDEX],ecx
+	mov	[rax+SQE_FD],r14d
 	mov	rcx,OP_IGNORE shl 56
 	mov	[rax+SQE_USER_DATA],rcx
 	ret
@@ -3105,6 +3105,7 @@ post_recv_c:
 	mov	byte [rax+SQE_FLAGS],IOSQE_FIXED_FILE or IOSQE_BUFFER_SELECT
 	mov	ecx,[rdx+S_CLIENT]
 	mov	[rax+SQE_FD],ecx
+	client_sqe rdx
 	movzx	ecx,byte [g_sbig+rsi]
 	and	ecx,1				; group 1: the large buffers
 	mov	[rax+SQE_BUF_GROUP],cx
