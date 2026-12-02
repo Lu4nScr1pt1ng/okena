@@ -710,7 +710,9 @@ http_next_request:
 	cmp	dword [rax+S_PH_KIND],PH_BODY	; (the answer's own clock: it is all sent)
 	jne	.read				; a new connection: its header clock runs
 @@:
-	mov	edi,ebx
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
+	jnz	.read				; (a stream: one exchange, its head queued
+	mov	edi,ebx				; whole, its connection's own clocks)
 	mov	esi,PH_TRIM
 	call	ph_arm
 	h_rec
@@ -2985,6 +2987,8 @@ http_recv_plain:
 	sess_ptr
 	cmp	dword [rax+S_PH_KIND],PH_HEAD
 	je	@f
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
+	jnz	@f				; (a stream's head comes whole)
 	mov	edi,ebx				; the first bytes of a request
 	mov	esi,PH_HEAD
 	call	ph_arm

@@ -3813,7 +3813,15 @@ h3s_send:
 	mov	[r15+H_H3PP],rdi
 	mov	[r15+H_H3PL],esi
 	or	dword [r15+H_H3F],H3F_SENDING
-	jmp	h3s_push
+	call	h3s_push
+	h_rec					; not all taken: its body clock runs
+	test	dword [r15+H_H3F],H3F_SENDING	; (h_send_clock leaves streams to this)
+	jz	@f
+	mov	edi,ebx
+	mov	esi,PH_BODY
+	call	ph_arm
+@@:
+	ret
 
 ; ebx = stream: what it has to say into its ring; the exchange hears its
 ; send completed once all of it went in; the connection sends

@@ -1213,6 +1213,11 @@ hep_connect:
 ; (or gives no window) for that long is closed, or its stream (a slow read holds
 ; the connection and its backend's). Keeps the registers.
 h_send_clock:
+	push	rax				; an HTTP/2 or 3 stream: armed only if
+	sess_ptr				; its answer has to wait (h2s_send,
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S	; h3s_send); nearly
+	pop	rax				; always it all goes at once
+	jnz	.out
 	mov	edx,[rax+H_STATE]
 	cmp	edx,HS_RESP_SEND
 	je	.arm

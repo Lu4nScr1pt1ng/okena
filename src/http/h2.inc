@@ -3711,7 +3711,15 @@ h2s_send:
 	mov	[r15+H_H2PP],rdi
 	mov	[r15+H_H2PL],esi
 	or	dword [r15+H_H2F],S2F_SENDING
-	jmp	h2s_kick
+	call	h2s_kick
+	h_rec					; not all taken: its body clock runs
+	test	dword [r15+H_H2F],S2F_SENDING	; (h_send_clock leaves streams to this)
+	jz	@f
+	mov	edi,ebx
+	mov	esi,PH_BODY
+	call	ph_arm
+@@:
+	ret
 
 ; ebx = stream: let its connection take what it has (response bytes,
 ; credit, END_STREAM), or put it in the connection's waiting list
