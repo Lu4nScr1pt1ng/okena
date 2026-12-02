@@ -91,6 +91,7 @@ IORING_CQE_F_SOCK_NONEMPTY := 1 shl 2		; (accept, 6.10+) more connections queued
 SQE_OPCODE	:= 0
 SQE_FLAGS	:= 1
 SQE_IOPRIO	:= 2
+IORING_RECVSEND_POLL_FIRST := 1	; SQE_IOPRIO of a recv: wait for data before trying
 SQE_FD		:= 4
 SQE_OFF		:= 8
 SQE_ADDR	:= 16

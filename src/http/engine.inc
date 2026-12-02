@@ -86,6 +86,12 @@ h_recv_raw:
 	mov	[rax+SQE_LEN],esi
 	mov	r8d,[g_h_peek]
 	mov	[rax+SQE_OP_FLAGS],r8d
+	test	ecx,ecx				; the client's next bytes: after our
+	jnz	@f				; answer they are rarely there yet, so
+	test	r8d,r8d				; the poll first, not a read that only
+	jnz	@f				; says EAGAIN (a peek reads what is there)
+	mov	word [rax+SQE_IOPRIO],IORING_RECVSEND_POLL_FIRST
+@@:
 	mov	dword [g_h_peek],0
 	jmp	h_sqe_fd
 
