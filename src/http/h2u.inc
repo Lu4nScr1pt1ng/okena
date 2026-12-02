@@ -336,6 +336,8 @@ h2u_ready:
 	mov	dword [r13+C2_SWIN],65535
 	mov	dword [r13+C2_PINIT],65535
 	mov	dword [r13+C2_PMAXF],16384
+	lea	rax,[r14+HB_H2OUT]
+	mov	[r13+C2_OPTR],rax
 	mov	dword [r13+C2_RWIN],H2_CONN_WIN
 	mov	dword [r13+C2_PMAXS],100	; until its SETTINGS say otherwise
 	mov	dword [r13+C2_NEXTSID],1

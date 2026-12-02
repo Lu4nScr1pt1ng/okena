@@ -136,7 +136,10 @@ C2_HTEV		:= C2_HTPEER + 12
 C2_HTSZ		:= C2_HTPEER + 16
 C2_HTSIZES	:= C2_HTPEER + 32
 C2_HTSLOT	:= C2_HTSIZES + 2 * HT_RING
-assert C2_HTSLOT + HT_SLOTS * HT_SLOT <= 4096
+assert C2_HTSLOT + HT_SLOTS * HT_SLOT <= 4000
+C2_OPTR		:= 4000				; q: where OUT is (HB_H2OUT, or an arena slot's
+						; tail on io_uring: h2_send)
+C2_OSLOT	:= 4008				; q: that slot, 0 none
 assert HPD_BYTES <= 8192
 assert HB_H2HB + H2_HBCAP <= 1 shl HB_SHIFT
 ; The last answer head h2_head_out encoded, and its block: the same head again
@@ -403,6 +406,8 @@ h2_start:
 	mov	dword [r13+C2_PINIT],65535
 	mov	dword [r13+C2_PMAXF],16384
 	mov	dword [r13+C2_HTPEER],4096
+	lea	rax,[r14+HB_H2OUT]
+	mov	[r13+C2_OPTR],rax
 	mov	dword [r13+C2_RWIN],H2_CONN_WIN
 	lea	rdi,[r14+HB_H2HP]
 	mov	esi,4096
@@ -436,7 +441,8 @@ h2_start:
 ; c2 registers.
 h2_out_raw:
 	mov	eax,[r13+C2_OUTLEN]
-	lea	rdi,[r14+HB_H2OUT+rax]
+	mov	rdi,[r13+C2_OPTR]
+	lea	rdi,[rdi+rax]
 	add	[r13+C2_OUTLEN],ecx
 	rep	movsb
 	ret
@@ -481,8 +487,10 @@ h2_merge:
 	push	rsi
 	push	rdi
 	mov	eax,[r13+C2_OUTLEN]
-	lea	rdi,[r14+HB_H2OUT+rax]
-	lea	rsi,[r14+HB_H2OUT+H2_T0]
+	mov	rdi,[r13+C2_OPTR]
+	lea	rdi,[rdi+rax]
+	mov	rsi,[r13+C2_OPTR]
+	lea	rsi,[rsi+H2_T0]
 	mov	ecx,[r13+C2_TAIL]
 	add	eax,ecx
 	mov	[r13+C2_OUTLEN],eax
@@ -520,14 +528,16 @@ h2_frame:
 	call	h2_merge			; anything else after what the tail holds
 .front:
 	mov	eax,[r13+C2_OUTLEN]
-	lea	rdi,[r14+HB_H2OUT+rax]
+	mov	rdi,[r13+C2_OPTR]
+	lea	rdi,[rdi+rax]
 	lea	eax,[rax+rsi+9]
 	mov	[r13+C2_OUTLEN],eax
 	jmp	.header
 .tail:
 	mov	byte [g_h2_totail],0
 	mov	eax,[r13+C2_TAIL]
-	lea	rdi,[r14+HB_H2OUT+H2_T0+rax]
+	mov	rdi,[r13+C2_OPTR]
+	lea	rdi,[rdi+H2_T0+rax]
 	lea	eax,[rax+rsi+9]
 	mov	[r13+C2_TAIL],eax
 .header:
@@ -725,6 +735,7 @@ h2_pump:
 	jne	.out
 	cmp	dword [r13+C2_CLEN],0
 	jne	.out
+	call	h2_oslot_free
 	mov	edi,ebx				; the GOAWAY is out
 	jmp	session_close
 .out:
@@ -798,11 +809,42 @@ h2_send:
 	call	h2_merge
 	cmp	dword [r15+H_UTLS],0
 	jne	.sealed
+	cmp	dword [r13+C2_CLEN],0
+	jne	.cipher				; (an arena slot's bytes still to go)
 	mov	esi,[r13+C2_OUTLEN]
 	test	esi,esi
 	jz	.out
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	.plain
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	.plain
+	; io_uring: OUT is the tail of an arena slot, sent from where it is;
+	; OUT goes on after it (h2_oroom), free at once for the streams as
+	; epoll's write leaves it, not held until the send completes
+	cmp	qword [r13+C2_OSLOT],0
+	jne	.from_slot
+	call	txa_take			; the first: OUT moves into one
+	jc	.plain
+	mov	[r13+C2_OSLOT],rax
+	mov	rdi,rax
+	mov	rsi,[r13+C2_OPTR]
+	mov	ecx,[r13+C2_OUTLEN]
+	rep	movsb
+	mov	[r13+C2_OPTR],rax
+.from_slot:
+	mov	rax,[r13+C2_OPTR]
+	mov	[r13+C2_CBASE],rax
+	mov	ecx,[r13+C2_OUTLEN]
+	mov	[r13+C2_CLEN],ecx
+	mov	dword [r13+C2_COFF],0
+	mov	dword [r13+C2_OUTLEN],0
+	add	rax,rcx
+	mov	[r13+C2_OPTR],rax
+	call	h2_oroom
+	jmp	.cipher
+.plain:
 	mov	[r13+C2_OSEND],esi
-	lea	rdi,[r14+HB_H2OUT]
+	mov	rdi,[r13+C2_OPTR]
 	jmp	h2_sock_send
 .sealed:
 	cmp	dword [r13+C2_CLEN],0
@@ -835,7 +877,8 @@ h2_send:
 	mov	edx,TLS_RECORD_MAX
 @@:
 	push	rdx
-	lea	r8,[r14+HB_H2OUT+rbp]		; (sealed from OUT, not copied first)
+	mov	r8,[r13+C2_OPTR]
+	lea	r8,[r8+rbp]		; (sealed from OUT, not copied first)
 	lea	rdi,[r14+HB_TS]
 	mov	rsi,r12
 	mov	ecx,23
@@ -853,7 +896,7 @@ h2_send:
 	sub	ecx,ebp
 	mov	[r13+C2_OUTLEN],ecx
 	jz	@f
-	lea	rdi,[r14+HB_H2OUT]
+	mov	rdi,[r13+C2_OPTR]
 	lea	rsi,[rdi+rbp]
 	rep	movsb
 @@:
@@ -940,7 +983,7 @@ h2_out_now:
 	push	r11
 	call	h2_fd
 	mov	edi,eax
-	lea	rsi,[r14+HB_H2OUT]
+	mov	rsi,[r13+C2_OPTR]
 	mov	edx,[r13+C2_OUTLEN]
 	push	r8
 	push	r9
@@ -962,7 +1005,7 @@ h2_out_now:
 	mov	ecx,[r13+C2_OUTLEN]		; what went leaves OUT
 	sub	ecx,eax
 	mov	[r13+C2_OUTLEN],ecx
-	lea	rdi,[r14+HB_H2OUT]
+	mov	rdi,[r13+C2_OPTR]
 	lea	rsi,[rdi+rax]
 	rep	movsb
 	clc
@@ -996,7 +1039,7 @@ h2_append:
 	shl	rax,H_SHIFT
 	add	rax,[g_http_base]
 	cmp	dword [rax+H_UTLS],0
-	je	.no
+	je	.plain
 	mov	rax,[r13+C2_CBASE]		; its bytes in an arena slot (from its start)
 	sub	rax,[g_txa_base]
 	jb	.no
@@ -1024,7 +1067,8 @@ h2_append:
 	mov	edx,TLS_RECORD_MAX
 @@:
 	push	rdx
-	lea	r8,[r14+HB_H2OUT+rbp]
+	mov	r8,[r13+C2_OPTR]
+	lea	r8,[r8+rbp]
 	lea	rdi,[r14+HB_TS]
 	mov	rsi,r12
 	mov	ecx,23
@@ -1040,7 +1084,7 @@ h2_append:
 	sub	ecx,ebp
 	mov	[r13+C2_OUTLEN],ecx
 	jz	@f
-	lea	rdi,[r14+HB_H2OUT]
+	mov	rdi,[r13+C2_OPTR]
 	lea	rsi,[rdi+rbp]
 	rep	movsb
 @@:
@@ -1066,6 +1110,33 @@ h2_append:
 .no:
 	stc
 	ret
+.plain:
+	; cleartext: OUT goes on right after the queued send's bytes in its
+	; slot (h2_send): the send grows over them, nothing copied
+	cmp	qword [r13+C2_OSLOT],0
+	je	.no
+	call	h2_merge
+	mov	ecx,[r13+C2_OUTLEN]
+	test	ecx,ecx
+	jz	.no
+	mov	rax,[r13+C2_CBASE]
+	mov	edx,[r13+C2_CLEN]
+	add	rax,rdx
+	cmp	rax,[r13+C2_OPTR]
+	jne	.no
+	add	[g_sq_sbytes],rcx		; (ring_get_sqe: submitted while hot)
+	add	[r13+C2_CLEN],ecx
+	add	[r13+C2_OPTR],rcx
+	mov	dword [r13+C2_OUTLEN],0
+	mov	eax,[r13+C2_CLEN]
+	mov	ecx,[r13+C2_SQI]
+	and	ecx,[g_sq_mask]
+	shl	rcx,6
+	add	rcx,[g_sqes]
+	mov	[rcx+SQE_LEN],eax
+	call	h2_oroom
+	clc
+	ret
 .first:
 	; no send queued yet: this OUT starts one (sealed into a slot), the
 	; next ones grow it while it waits in the queue
@@ -1074,8 +1145,6 @@ h2_append:
 	mov	eax,ebx
 	shl	rax,H_SHIFT
 	add	rax,[g_http_base]
-	cmp	dword [rax+H_UTLS],0
-	je	.no
 	cmp	dword [r13+C2_OUTLEN],0
 	je	.no
 	cmp	dword [r13+C2_CLEN],0		; (sealed bytes still to go: not now)
@@ -1152,12 +1221,12 @@ h2_sent:
 	and	dword [r13+C2_FLAGS],not (C2F_SEND or C2F_EPOUT)
 	test	rax,rax
 	js	.gone_free
-	cmp	dword [r15+H_UTLS],0
-	jne	.cipher
+	cmp	dword [r13+C2_CLEN],0		; sealed bytes, or a cleartext copy in
+	jne	.cipher				; an arena slot (h2_send)
 	mov	ecx,[r13+C2_OUTLEN]		; plain: what went out leaves OUT
 	sub	ecx,eax
 	mov	[r13+C2_OUTLEN],ecx
-	lea	rdi,[r14+HB_H2OUT]
+	mov	rdi,[r13+C2_OPTR]
 	lea	rsi,[rdi+rax]
 	rep	movsb
 	jmp	.more
@@ -1168,6 +1237,14 @@ h2_sent:
 	jb	.more
 	mov	dword [r13+C2_CLEN],0
 	call	h2_txa_free			; (its arena slot, if it had one)
+	cmp	qword [r13+C2_OSLOT],0		; OUT empty in its slot: back to the
+	je	.more				; slot's start, lines still in the cache
+	cmp	dword [r13+C2_OUTLEN],0		; (not on through the slot's cold ones)
+	jne	.more
+	cmp	dword [r13+C2_TAIL],0
+	jne	.more
+	mov	rax,[r13+C2_OSLOT]
+	mov	[r13+C2_OPTR],rax
 .more:
 	call	h2_unblock			; room again: the streams waiting
 	cmp	dword [g_engine],ENGINE_EPOLL
@@ -1184,17 +1261,75 @@ h2_sent:
 	jmp	h2_pump
 .gone_free:
 	call	h2_txa_free
+	call	h2_oslot_free
 .gone:
 	jmp	h2_drop
 
+; c2 registers, OUT empty: room for a whole OUT after C2_OPTR in its slot,
+; else a fresh slot (the one before goes when its send is done: h2_txa_free),
+; else HB_H2OUT. Keeps all but rax.
+h2_oroom:
+	mov	rax,[r13+C2_OSLOT]
+	test	rax,rax
+	jz	.out
+	add	rax,(1 shl TXA_SHIFT) - 64 - H2_OUTCAP
+	cmp	[r13+C2_OPTR],rax
+	jbe	.out
+	mov	rax,[r13+C2_CBASE]		; the slot's start, when the send in
+	sub	rax,[r13+C2_OSLOT]		; flight leaves room before it (a ring)
+	cmp	rax,H2_OUTCAP + 64
+	jb	.fresh
+	mov	rax,[r13+C2_OSLOT]
+	mov	[r13+C2_OPTR],rax
+	ret
+.fresh:
+	call	txa_take
+	jnc	@f
+	lea	rax,[r14+HB_H2OUT]		; (none free: the connection's own)
+	mov	[r13+C2_OPTR],rax
+	xor	eax,eax
+	mov	[r13+C2_OSLOT],rax
+	ret
+@@:
+	mov	[r13+C2_OSLOT],rax
+	mov	[r13+C2_OPTR],rax
+.out:
+	ret
+
+; c2 registers: OUT's slot given back (the connection ends), OUT its own
+h2_oslot_free:
+	push	rdi
+	mov	rdi,[r13+C2_OSLOT]
+	test	rdi,rdi
+	jz	@f
+	call	txa_release
+	mov	qword [r13+C2_OSLOT],0
+	lea	rdi,[r14+HB_H2OUT]
+	mov	[r13+C2_OPTR],rdi
+@@:
+	pop	rdi
+	ret
+
 ; c2 registers: the sealed bytes' arena slot freed (none: no effect), and
-; C2_CBASE no longer names it
+; C2_CBASE no longer names it; not while OUT is in that slot still
 h2_txa_free:
 	push	rdi
+	push	rax
 	mov	rdi,[r13+C2_CBASE]
+	mov	rax,[r13+C2_OSLOT]
+	test	rax,rax
+	jz	.free
+	cmp	rdi,rax
+	jb	.free
+	add	rax,1 shl TXA_SHIFT
+	cmp	rdi,rax
+	jb	.kept
+.free:
 	call	txa_release
+.kept:
 	lea	rdi,[r14+HB_TXC]
 	mov	[r13+C2_CBASE],rdi
+	pop	rax
 	pop	rdi
 	ret
 
@@ -1402,6 +1537,10 @@ h2_received:
 h2_drop:
 	c2_regs
 	or	dword [r13+C2_FLAGS],C2F_CLOSING
+	test	dword [r13+C2_FLAGS],C2F_SEND	; (a send from it still in flight:
+	jnz	@f				; its completion gives it back)
+	call	h2_oslot_free
+@@:
 	call	h2_streams_close
 	mov	edi,ebx
 	jmp	session_close
@@ -1439,6 +1578,7 @@ on_h2_send:
 .closing:
 	c2_regs					; a send in flight held its arena slot
 	call	h2_txa_free
+	call	h2_oslot_free			; (and OUT's, h2_send)
 	mov	edi,ebx
 	jmp	session_maybe_free
 .out:

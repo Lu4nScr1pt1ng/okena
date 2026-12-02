@@ -1158,8 +1158,11 @@ utls_post_handshake:
 ; instead, the last freed one first (the one still in the cache). A slot is
 ; held from the seal until its send is done: whatever points into it names
 ; it (a send of up to UTLS_TX_CAP bytes never reaches the slot's end). No
-; slot free: the connection's own area, as before.
-TXA_N		:= 64
+; slot free: the connection's own area, as before. Cleartext HTTP/2 on
+; io_uring takes them too (h2_send): OUT copied into one is free at once
+; for the streams, as epoll's write leaves it; a slot a connection, so as
+; many as a worker's busy connections.
+TXA_N		:= 1024
 TXA_SHIFT	:= 18			; 256 KiB a slot: up to TXA_RECS records
 TXA_RECS	:= ((1 shl TXA_SHIFT) - 64) / (TLS_RECORD_MAX + 29)
 assert UTLS_TX_CAP + 64 <= 1 shl TXA_SHIFT
