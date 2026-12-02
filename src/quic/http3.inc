@@ -1594,10 +1594,18 @@ hq_req_bytes:
 	mov	r14,rcx
 	cmp	dword [r12+QST_PHASE],0
 	jne	.ok
+	test	rcx,rcx				; no bytes (an empty STREAM frame, legal):
+	jnz	@f				; nothing to look at unless it ends the stream
+	cmp	dword [r12+QST_FINHERE],0
+	je	.ok
+@@:
+	xor	r10d,r10d			; (repne leaves ZF alone when rcx is 0)
 	mov	rdi,r13				; complete in these bytes?
 	mov	al,10
+	jrcxz	@f
 	repne	scasb
 	setz	r10b			; (rbx is the connection's session)
+@@:
 	cmp	dword [r12+QST_FINHERE],0
 	setne	al
 	or	r10b,al

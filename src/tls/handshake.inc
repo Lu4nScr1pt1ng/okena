@@ -272,7 +272,8 @@ HL_SIV		:= HL_SKEY + 32			; and IV (12)
 HL_ECH		:= HL_SIV + 16			; d: ECH (ech.inc): 0 none, 1 opened, 2 not (retry_configs)
 HL_ECHRND	:= HL_ECH + 16			; the ClientHelloInner's random (32)
 HL_HRRLEN	:= HL_ECHRND + 32		; d: a HelloRetryRequest's length
-HL_SIZE		:= ((HL_HRRLEN + 4 + 15) and not 15) + 8	; rsp 16-aligned at calls
+HL_HQFIRST	:= HL_HRRLEN + 4		; d: ALPN lists hq-interop before h3
+HL_SIZE		:= ((HL_HQFIRST + 4 + 15) and not 15) + 8	; rsp 16-aligned at calls
 
 G_TLS13		:= 1
 G_SUITE		:= 2
@@ -950,6 +951,10 @@ tls_hello:
 	jne	.protocol_next
 	cmp	word [rsi+8],'op'
 	jne	.protocol_next
+	test	dword [rbp+HL_GOT],G_H3
+	jnz	.hq_after
+	mov	dword [rbp+HL_HQFIRST],1	; (the client's preference, before h3)
+.hq_after:
 	or	dword [rbp+HL_GOT],G_HQ
 	jmp	.protocol_next
 @@:
@@ -1094,11 +1099,18 @@ tls_hello:
 	jz	.missing_ext
 	mov	rcx,[rbx+TS_QT]
 	mov	dword [rcx+QT_HQ],0
-	test	eax,G_H3			; h3, or hq-interop when only that
-	jnz	@f
-	test	eax,G_HQ
-	jz	.no_alpn
+	test	eax,G_HQ			; h3, or hq-interop when the client lists it
+	jz	.h3_only			; first (the interop runner's clients offer
+	test	eax,G_H3			; both, and speak what they listed first)
+	jz	.hq
+	cmp	dword [rbp+HL_HQFIRST],0
+	je	@f
+.hq:
 	mov	dword [rcx+QT_HQ],1
+	jmp	@f
+.h3_only:
+	test	eax,G_H3
+	jz	.no_alpn
 @@:
 	mov	edx,[rbx+TS_SUITE]
 	mov	[rcx+QT_AEAD],edx
