@@ -352,7 +352,8 @@ ws_frames:
 	mov	esi,H_IN_CAP
 	sub	esi,eax
 	mov	ecx,SIDE_CLIENT
-	jmp	h_recv
+	mov	byte [g_h_pf],1			; (its echoes are out: the next frame is
+	jmp	h_recv				; rarely there yet, io_uring polls first)
 .send:
 	mov	dword [r15+H_STATE],HS_WS_SEND
 .out_send:

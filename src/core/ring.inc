@@ -596,6 +596,8 @@ ring_reap:
 	add	rax,[g_http_base]
 	prefetcht0 [rax]
 	prefetcht0 [rax+64]
+	prefetcht0 [rax+128]			; (H_READY, H_LT0)
+	prefetcht0 [rax+320]			; (H_BUF)
 @@:
 	mov	rax,rbx
 	shr	rax,56
