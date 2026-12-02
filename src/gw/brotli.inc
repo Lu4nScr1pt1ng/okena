@@ -81,6 +81,8 @@ rodata
 	br_clorder	db 1,2,3,4,0,5,17,6,16,7,8,9,10,11,12,13,14,15
 	br_clval	db 0,7,3,2,1,15			; a code length's code length, as written
 	br_clbits	db 2,4,3,2,2,4
+	align 2
+	br_gaps		dw 301,132,57,23,10,4,1		; (Ciura's)
 end rodata
 
 ; zip_feed, a br context: r12, rbp as there, r8/r9d = the piece. Ends in zip_feed's
@@ -1083,34 +1085,67 @@ br_huff:
 	push	rcx
 	rep	stosb
 	pop	rcx
-	; the used ones, sorted by count (insertion: a few hundred at most)
+	; the used ones, sorted by count (then symbol): count << 10 | symbol keys
+	; (a count is a piece's at most: 2^22 leaves room), Shell's sort with
+	; Ciura's gaps, then the two apart
 	xor	r9d,r9d				; m
 	xor	ecx,ecx
 .collect:
 	cmp	ecx,r13d
-	jae	.sorted
+	jae	.collected
 	mov	eax,[r12+rcx*4]
 	test	eax,eax
 	jz	.c_next
-	mov	edx,r9d
-@@:
-	test	edx,edx
-	jz	@f
-	cmp	[g_bh_k+rdx*4-4],eax
-	jbe	@f
-	mov	esi,[g_bh_k+rdx*4-4]
-	mov	[g_bh_k+rdx*4],esi
-	mov	si,[g_bh_s+rdx*2-2]
-	mov	[g_bh_s+rdx*2],si
-	dec	edx
-	jmp	@b
-@@:
-	mov	[g_bh_k+rdx*4],eax
-	mov	[g_bh_s+rdx*2],cx
+	shl	eax,10
+	or	eax,ecx
+	mov	[g_bh_k+r9*4],eax
 	inc	r9d
 .c_next:
 	inc	ecx
 	jmp	.collect
+.collected:
+	xor	r8d,r8d				; the gap's index
+.gap:
+	movzx	ebx,word [br_gaps+r8*2]
+	inc	r8d
+	cmp	ebx,r9d
+	jae	.gap_next			; (wider than the list)
+	mov	ecx,ebx				; i
+.gi:
+	cmp	ecx,r9d
+	jae	.gap_next
+	mov	eax,[g_bh_k+rcx*4]
+	mov	edx,ecx				; j
+@@:
+	cmp	edx,ebx
+	jb	@f
+	mov	esi,edx
+	sub	esi,ebx
+	mov	edi,[g_bh_k+rsi*4]
+	cmp	edi,eax
+	jbe	@f
+	mov	[g_bh_k+rdx*4],edi
+	mov	edx,esi
+	jmp	@b
+@@:
+	mov	[g_bh_k+rdx*4],eax
+	inc	ecx
+	jmp	.gi
+.gap_next:
+	cmp	ebx,1
+	jne	.gap
+	xor	ecx,ecx
+@@:
+	cmp	ecx,r9d
+	jae	.sorted
+	mov	eax,[g_bh_k+rcx*4]
+	mov	edx,eax
+	and	edx,1023
+	mov	[g_bh_s+rcx*2],dx
+	shr	eax,10
+	mov	[g_bh_k+rcx*4],eax
+	inc	ecx
+	jmp	@b
 .sorted:
 	mov	eax,r9d
 	cmp	r9d,1

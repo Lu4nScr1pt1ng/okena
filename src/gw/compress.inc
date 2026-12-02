@@ -1,10 +1,11 @@
 ; `compress gzip min=1KiB` on a listener or a route (`compress off` undoes it there):
 ; gzip as the answer goes out, in pieces, its length unknown until it ends.
 ;
-; DEFLATE (RFC 1951) with one fixed-code block: LZ77 over a 32 KiB window, a single
-; candidate for each place from a hash of three bytes, so it costs little and is
-; about what gzip -1 gets with worse luck. What it reads goes through the window, so
-; a match reaches back across pieces.
+; DEFLATE (RFC 1951), a block a piece: LZ77 over a 32 KiB window, a single
+; candidate for each place from a hash of three bytes (it costs little), each block
+; in Huffman codes made for it or in the fixed ones, whichever is shorter: about
+; what gzip -1 gets. What it reads goes through the window, so a match reaches back
+; across pieces. The CRC-32 by carry-less products, 64 bytes a step.
 ;
 ; Only 200s of text the client said it takes; not what is encoded already, nor
 ; `Cache-Control: no-transform`, nor a HEAD, nor HTTP/1.0, which has no chunks. With
@@ -63,18 +64,32 @@ rodata
 	z_head		db 0x1F,0x8B,8,0,0,0,0,0,0,0xFF
 end rodata
 
-; edi = a code, esi = how many bits: eax = it reversed
+; edi = a code, esi = how many bits (1 to 16): eax = it reversed (each byte
+; through z_rev8, then the two swapped and shifted down). Keeps all but rax.
 z_rev:
-	xor	eax,eax
-@@:
-	add	eax,eax
-	mov	edx,edi
-	and	edx,1
+	push	rcx
+	push	rdx
+	mov	eax,edi
+	movzx	edx,al
+	movzx	edx,byte [z_rev8+rdx]
+	shl	edx,8
+	movzx	eax,ah
+	movzx	eax,byte [z_rev8+rax]
 	or	eax,edx
-	shr	edi,1
-	dec	esi
-	jnz	@b
+	mov	ecx,16
+	sub	ecx,esi
+	shr	eax,cl
+	pop	rdx
+	pop	rcx
 	ret
+
+rodata
+	z_rev8:
+	repeat 256, i:0
+		db ((i and 1) shl 7) or ((i and 2) shl 5) or ((i and 4) shl 3) or ((i and 8) shl 1) \
+		   or ((i and 16) shr 1) or ((i and 32) shr 3) or ((i and 64) shr 5) or ((i and 128) shr 7)
+	end repeat
+end rodata
 
 ; a worker, at its start
 zip_init:
@@ -155,6 +170,11 @@ zip_tables:
 	mov	esi,5
 	call	z_rev
 	mov	[g_z_dist+rbx],al
+	cmp	ebx,30
+	jae	.dnext
+	or	eax,5 shl 16			; (as z_put_code wants it)
+	mov	[g_zf_dist+rbx*4],eax
+.dnext:
 	inc	ebx
 	cmp	ebx,32
 	jb	@b
@@ -453,8 +473,8 @@ zip_head:
 	; only places in this window are looked at: Z_ABS starts past them)
 	mov	dword [rax+Z_POS],0
 	mov	dword [rax+Z_END],0
-	mov	dword [rax+Z_NBITS],3
-	mov	qword [rax+Z_BITS],2		; a block, not the last, of fixed codes
+	mov	dword [rax+Z_NBITS],0		; (each piece a block of its own)
+	mov	qword [rax+Z_BITS],0
 	mov	dword [rax+Z_CRC],-1
 	mov	dword [rax+Z_ISIZE],0
 	mov	dword [rax+Z_DONE],0
@@ -534,6 +554,9 @@ zip_feed:
 ; eax = a CRC-32 so far (inverted), rsi/ecx = bytes: eax = it over them too. Eight
 ; bytes a step (slicing-by-8), the rest one at a time. rax-rdx, rsi, rdi go.
 z_crc32:
+	cmp	ecx,64
+	jae	z_crc32_fold
+.table:
 	cmp	ecx,8
 	jb	.tail
 	push	rbx
@@ -631,8 +654,8 @@ zlib_oneshot:
 	mov	[r12+Z_POS],eax
 	mov	[r12+Z_END],eax
 	mov	[r12+Z_ABS],eax
-	mov	dword [r12+Z_NBITS],3
-	mov	qword [r12+Z_BITS],2		; a block, not the last, of fixed codes
+	mov	dword [r12+Z_NBITS],0
+	mov	qword [r12+Z_BITS],0
 	call	z_window
 	call	zip_block
 	call	zip_close
@@ -682,14 +705,12 @@ zlib_oneshot:
 	pop	rbx
 	ret
 
-; r12 = context, rbp = out: the block ended, an empty last one, to a whole byte,
+; r12 = context, rbp = out: an empty last block (the others are closed), to a whole byte,
 ; out
 zip_close:
 	mov	r10,[r12+Z_BITS]
 	mov	r11d,[r12+Z_NBITS]
-	mov	eax,[g_z_lit+256*4]		; the end of the block
-	call	z_put_code
-	mov	eax,3				; another, the last, empty
+	mov	eax,3				; the last block, empty (fixed codes)
 	mov	ecx,3
 	call	z_put
 	mov	eax,[g_z_lit+256*4]
@@ -715,14 +736,118 @@ zip_close:
 .closed:
 	ret
 
-; r12 = context, rbp = out, the window filled: its LZ77 in fixed codes, from Z_POS
-; to Z_END, out (Z_BITS, Z_NBITS kept). rax-r11, r13, r14 and rbx are free.
+; z_crc32 for 64 bytes and more: the whole 16-byte blocks folded four at a time
+; with carry-less products, then to one, then Barrett's reduction to 32 bits (as
+; Linux's crc32-pclmul, the bit-reflected polynomial); the rest by the table.
+; Same registers, and xmm0-xmm8 go.
+z_crc32_fold:
+	mov	edx,ecx
+	and	edx,15				; (the rest, for the table)
+	and	ecx,not 15
+	vmovd	xmm0,eax
+	vmovdqu	xmm1,[rsi]
+	vmovdqu	xmm2,[rsi+16]
+	vmovdqu	xmm3,[rsi+32]
+	vmovdqu	xmm4,[rsi+48]
+	vpxor	xmm1,xmm1,xmm0
+	add	rsi,64
+	sub	ecx,64
+	vmovdqu	xmm0,xword [zc_k1k2]
+.four:
+	cmp	ecx,64
+	jb	.one
+	vpclmulqdq xmm5,xmm1,xmm0,0x11
+	vpclmulqdq xmm6,xmm2,xmm0,0x11
+	vpclmulqdq xmm7,xmm3,xmm0,0x11
+	vpclmulqdq xmm8,xmm4,xmm0,0x11
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpclmulqdq xmm2,xmm2,xmm0,0x00
+	vpclmulqdq xmm3,xmm3,xmm0,0x00
+	vpclmulqdq xmm4,xmm4,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm5
+	vpxor	xmm2,xmm2,xmm6
+	vpxor	xmm3,xmm3,xmm7
+	vpxor	xmm4,xmm4,xmm8
+	vpxor	xmm1,xmm1,[rsi]
+	vpxor	xmm2,xmm2,[rsi+16]
+	vpxor	xmm3,xmm3,[rsi+32]
+	vpxor	xmm4,xmm4,[rsi+48]
+	add	rsi,64
+	sub	ecx,64
+	jmp	.four
+.one:
+	vmovdqu	xmm0,xword [zc_k3k4]
+	vpclmulqdq xmm5,xmm1,xmm0,0x11
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm5
+	vpxor	xmm1,xmm1,xmm2
+	vpclmulqdq xmm5,xmm1,xmm0,0x11
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm5
+	vpxor	xmm1,xmm1,xmm3
+	vpclmulqdq xmm5,xmm1,xmm0,0x11
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm5
+	vpxor	xmm1,xmm1,xmm4
+.sixteen:
+	cmp	ecx,16
+	jb	.to64
+	vpclmulqdq xmm5,xmm1,xmm0,0x11
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm5
+	vpxor	xmm1,xmm1,[rsi]
+	add	rsi,16
+	sub	ecx,16
+	jmp	.sixteen
+.to64:
+	vpclmulqdq xmm0,xmm0,xmm1,0x01		; k4 * the low half
+	vpsrldq	xmm1,xmm1,8
+	vpxor	xmm1,xmm1,xmm0
+	vpsrldq	xmm2,xmm1,4			; to 32: k5 * the low 32 bits
+	vmovdqu	xmm3,xword [zc_mask32]
+	vpand	xmm1,xmm1,xmm3
+	vmovdqu	xmm0,xword [zc_k5]
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm2
+	vmovdqu	xmm0,xword [zc_poly]		; Barrett: mu, then P
+	vmovdqa	xmm2,xmm1
+	vpand	xmm1,xmm1,xmm3
+	vpclmulqdq xmm1,xmm1,xmm0,0x10
+	vpand	xmm1,xmm1,xmm3
+	vpclmulqdq xmm1,xmm1,xmm0,0x00
+	vpxor	xmm1,xmm1,xmm2
+	vpextrd	eax,xmm1,1
+	mov	ecx,edx				; the rest
+	jmp	z_crc32.table
+
+rodata
+	align 16
+	zc_k1k2		dq 0x154442BD4, 0x1C6E41596
+	zc_k3k4		dq 0x1751997D0, 0x0CCAA009E
+	zc_k5		dq 0x163CD6124, 0
+	zc_mask32	dq 0xFFFFFFFF, 0
+	zc_poly		dq 0x1DB710641, 0x1F7011641
+end rodata
+
+; r12 = context, rbp = out, the window filled: Z_POS to Z_END as a block of its
+; own, not the last. LZ77 first (a candidate a place, from a hash of three bytes),
+; its copies kept as brotli.inc's commands (g_br_cmd: insert | copy << 16 |
+; distance << 32; the literals stay in the window) and its symbols counted; then
+; the block in whichever codes make it shorter, its own (dynamic Huffman, RFC
+; 1951 3.2.7) or the fixed ones (zd_block). Z_BITS, Z_NBITS kept. rax-r11, r13,
+; r14 and rbx are free.
 zip_block:
-	; rbx = the place, r13 = the end, r10/r11 = the bits waiting, rbp = out
 	mov	ebx,[r12+Z_POS]
 	mov	r13d,[r12+Z_END]
-	mov	r10,[r12+Z_BITS]
-	mov	r11d,[r12+Z_NBITS]
+	cmp	ebx,r13d
+	jae	.none
+	mov	[g_zd_start],ebx
+	lea	rdi,[g_zd_lf]			; (and g_zd_df, after it)
+	mov	ecx,286 + 30
+	xor	eax,eax
+	rep	stosd
+	xor	r10d,r10d			; the literals since the last copy
+	xor	r11d,r11d			; the commands
 .next:
 	mov	eax,r13d
 	sub	eax,ebx
@@ -784,12 +909,15 @@ zip_block:
 	cmp	ecx,3
 	jb	.literal
 	mov	r9d,ecx				; the length, for after
-	; the length's code and extra bits (one entry), then the distance's
-	; symbol (a table, as zlib's), its 5-bit code and extra bits: one put
-	mov	eax,[g_z_lput+rcx*4]
-	mov	r8d,eax
-	shr	r8d,16				; their bits
-	and	eax,0xFFFF
+	mov	eax,ecx				; the command
+	shl	eax,16
+	or	eax,r10d
+	mov	dword [g_br_cmd+r11*8],eax
+	mov	dword [g_br_cmd+r11*8+4],edx
+	inc	r11d
+	xor	r10d,r10d
+	movzx	eax,byte [g_z_lcode+rcx*2]	; its symbols counted
+	inc	dword [g_zd_lf+(257*4)+rax*4]
 	lea	ecx,[rdx-1]
 	cmp	ecx,256
 	jb	@f
@@ -797,27 +925,7 @@ zip_block:
 	add	ecx,256
 @@:
 	movzx	ecx,byte [g_z_dsym+rcx]
-	movzx	r14d,word [z_dbase+rcx*2]
-	sub	edx,r14d			; the distance's extra value
-	movzx	r14d,byte [z_dext+rcx]
-	shl	edx,5
-	movzx	esi,byte [g_z_dist+rcx]
-	or	edx,esi
-	mov	ecx,r8d
-	shl	rdx,cl
-	or	rax,rdx
-	lea	r8d,[r8+r14+5]			; all the bits
-	mov	ecx,r11d
-	shl	rax,cl
-	or	r10,rax
-	add	r11d,r8d
-	cmp	r11d,32
-	jb	@f
-	mov	[rbp],r10d
-	add	rbp,4
-	shr	r10,32
-	sub	r11d,32
-@@:
+	inc	dword [g_zd_df+rcx*4]
 	; the places it covers go in the hash, while there are three bytes, for
 	; a short match only (as zlib's fastest levels: a long one's places are
 	; most of the work and rarely what a later match needs)
@@ -852,14 +960,360 @@ zip_block:
 	jmp	.cover
 .literal:
 	movzx	eax,byte [r12+Z_WIN+rbx]
-	mov	eax,[g_z_lit+rax*4]
-	mov	r8d,eax
-	shr	r8d,16
-	and	eax,0xFFFF
+	inc	dword [g_zd_lf+rax*4]
+	inc	r10d
+	inc	ebx
+	inc	dword [r12+Z_ABS]
+	jmp	.next
+.fed:
+	mov	[r12+Z_POS],ebx
+	test	r10d,r10d			; the literals after the last copy
+	jz	@f
+	mov	dword [g_br_cmd+r11*8],r10d		; (copy 0)
+	mov	dword [g_br_cmd+r11*8+4],0
+	inc	r11d
+@@:
+	mov	[g_zd_ncmd],r11d
+	mov	dword [g_zd_lf+256*4],1		; the end of the block
+	jmp	zd_block
+.none:
+	ret
+
+; zip_block's block: g_br_cmd (g_zd_ncmd of them) over the bytes from g_zd_start,
+; g_zd_lf and g_zd_df their symbols' counts. r12 = context, rbp = out. Keeps r12,
+; r15, rbp past what it wrote.
+zd_block:
+	; at least two distance codes (as zlib: a decoder may want a bit sent)
+	xor	ecx,ecx
+	xor	edx,edx
+@@:
+	cmp	dword [g_zd_df+rcx*4],0
+	je	.dz
+	inc	edx
+.dz:
+	inc	ecx
+	cmp	ecx,30
+	jb	@b
+	cmp	edx,2
+	jae	.codes
+	cmp	dword [g_zd_df],0
+	jne	@f
+	mov	dword [g_zd_df],1
+@@:
+	cmp	dword [g_zd_df+4],0
+	jne	.codes
+	mov	dword [g_zd_df+4],1
+.codes:
+	lea	rsi,[g_zd_lf]
+	mov	ecx,286
+	mov	edx,15
+	lea	rdi,[g_zd_ll]
+	call	br_huff
+	lea	rsi,[g_zd_df]
+	mov	ecx,30
+	mov	edx,15
+	lea	rdi,[g_zd_dl]
+	call	br_huff
+	; how many of each are written: the last used
+	mov	ecx,286
+@@:
+	cmp	byte [g_zd_ll+rcx-1],0
+	jne	@f
+	dec	ecx
+	jmp	@b				; (the end of the block is used: 257 at least)
+@@:
+	mov	[g_zd_nlit],ecx
+	mov	ecx,30
+@@:
+	cmp	ecx,1
+	je	@f
+	cmp	byte [g_zd_dl+rcx-1],0
+	jne	@f
+	dec	ecx
+	jmp	@b
+@@:
+	mov	[g_zd_ndist],ecx
+	; the lengths, one sequence, in runs: 16 repeats the last 3-6 times, 17
+	; and 18 are 3-10 and 11-138 zeros
+	lea	rdi,[g_zd_all]
+	lea	rsi,[g_zd_ll]
+	mov	ecx,[g_zd_nlit]
+	rep	movsb
+	lea	rsi,[g_zd_dl]
+	mov	ecx,[g_zd_ndist]
+	rep	movsb
+	lea	rdi,[g_zd_cf]
+	mov	ecx,19
+	xor	eax,eax
+	rep	stosd
+	mov	dword [g_zd_nseq],0
+	mov	r13d,[g_zd_nlit]
+	add	r13d,[g_zd_ndist]		; how many
+	xor	ecx,ecx
+.run:
+	cmp	ecx,r13d
+	jae	.ran
+	movzx	eax,byte [g_zd_all+rcx]
+	mov	edx,ecx
+@@:
+	inc	edx
+	cmp	edx,r13d
+	jae	@f
+	cmp	[g_zd_all+rdx],al
+	je	@b
+@@:
+	sub	edx,ecx				; its run
+	add	ecx,edx
+	test	eax,eax
+	jnz	.value
+.zeros:
+	cmp	edx,11
+	jb	.zeros_short
+	mov	r8d,edx
+	cmp	r8d,138
+	jbe	@f
+	mov	r8d,138
+@@:
+	sub	edx,r8d
+	sub	r8d,11
+	mov	r9d,18
+	call	.emit
+	jmp	.zeros
+.zeros_short:
+	cmp	edx,3
+	jb	.zeros_one
+	lea	r8d,[rdx-3]
+	mov	r9d,17
+	call	.emit
+	jmp	.run
+.zeros_one:
+	test	edx,edx
+	jz	.run
+	xor	r8d,r8d
+	xor	r9d,r9d
+	call	.emit
+	dec	edx
+	jmp	.zeros_one
+.value:
+	xor	r8d,r8d
+	mov	r9d,eax
+	call	.emit
+	dec	edx
+.again:
+	cmp	edx,3
+	jb	.value_one
+	mov	r8d,edx
+	cmp	r8d,6
+	jbe	@f
+	mov	r8d,6
+@@:
+	sub	edx,r8d
+	sub	r8d,3
+	mov	r9d,16
+	call	.emit
+	jmp	.again
+.value_one:
+	test	edx,edx
+	jz	.run
+	xor	r8d,r8d
+	mov	r9d,eax
+	call	.emit
+	dec	edx
+	jmp	.value_one
+; r9d = a code length's symbol, r8d = its extra value. Keeps all but r8.
+.emit:
+	push	rax
+	mov	eax,[g_zd_nseq]
+	shl	r8d,8
+	or	r8d,r9d
+	mov	[g_zd_seq+rax*2],r8w
+	inc	dword [g_zd_nseq]
+	inc	dword [g_zd_cf+r9*4]
+	pop	rax
+	ret
+.ran:
+	lea	rsi,[g_zd_cf]
+	mov	ecx,19
+	mov	edx,7
+	lea	rdi,[g_zd_cl]
+	call	br_huff
+	mov	ecx,19				; HCLEN: the last used, in their order
+@@:
+	cmp	ecx,4
+	je	@f
+	movzx	eax,byte [z_clorder+rcx-1]
+	cmp	byte [g_zd_cl+rax],0
+	jne	@f
+	dec	ecx
+	jmp	@b
+@@:
+	mov	[g_zd_ncl],ecx
+	; what each way costs, in bits (the extra bits of copies are the same)
+	lea	r13d,[rcx*2+rcx+17]		; dynamic: the header, its code lengths
+	mov	ecx,[g_zd_nseq]
+	xor	edx,edx
+.c_seq:
+	test	ecx,ecx
+	jz	.c_sym
+	movzx	eax,word [g_zd_seq+rdx*2]
+	movzx	esi,al
+	movzx	edi,byte [g_zd_cl+rsi]
+	add	r13d,edi
+	movzx	edi,byte [z_clxbits+rsi]
+	add	r13d,edi
+	inc	edx
+	dec	ecx
+	jmp	.c_seq
+.c_sym:
+	mov	r14d,3				; fixed: the header
+	xor	ecx,ecx
+.c_lit:
+	mov	eax,[g_zd_lf+rcx*4]
+	test	eax,eax
+	jz	.c_lnext
+	movzx	edx,byte [g_zd_ll+rcx]
+	imul	edx,eax
+	add	r13d,edx
+	mov	edx,8				; fixed: 0-143 8 bits, 144-255 9, 256-279 7, 280-287 8
+	cmp	ecx,144
+	jb	@f
+	mov	edx,9
+	cmp	ecx,256
+	jb	@f
+	mov	edx,7
+	cmp	ecx,280
+	jb	@f
+	mov	edx,8
+@@:
+	imul	edx,eax
+	add	r14d,edx
+.c_lnext:
+	inc	ecx
+	cmp	ecx,286
+	jb	.c_lit
+	xor	ecx,ecx
+.c_dist:
+	mov	eax,[g_zd_df+rcx*4]
+	movzx	edx,byte [g_zd_dl+rcx]
+	imul	edx,eax
+	add	r13d,edx
+	lea	edx,[rax*4+rax]
+	add	r14d,edx
+	inc	ecx
+	cmp	ecx,30
+	jb	.c_dist
+	mov	r10,[r12+Z_BITS]
+	mov	r11d,[r12+Z_NBITS]
+	cmp	r13d,r14d
+	jb	.dynamic
+	mov	eax,2				; not the last; fixed codes
+	mov	ecx,3
+	call	z_put
+	lea	rsi,[g_z_lit]
+	lea	rdi,[g_zf_dist]
+	jmp	.symbols
+.dynamic:
+	mov	eax,4				; not the last; its own codes
+	mov	ecx,3
+	call	z_put
+	mov	eax,[g_zd_nlit]
+	sub	eax,257
+	mov	ecx,5
+	call	z_put
+	mov	eax,[g_zd_ndist]
+	dec	eax
+	mov	ecx,5
+	call	z_put
+	mov	eax,[g_zd_ncl]
+	sub	eax,4
+	mov	ecx,4
+	call	z_put
+	xor	ebx,ebx
+@@:
+	movzx	eax,byte [z_clorder+rbx]
+	movzx	eax,byte [g_zd_cl+rax]
+	mov	ecx,3
+	call	z_put
+	inc	ebx
+	cmp	ebx,[g_zd_ncl]
+	jb	@b
+	lea	rsi,[g_zd_cl]
+	mov	ecx,19
+	lea	rdi,[g_zd_clc]
+	call	br_canon
+	xor	ebx,ebx
+.w_seq:
+	cmp	ebx,[g_zd_nseq]
+	jae	.w_seqd
+	movzx	edx,word [g_zd_seq+rbx*2]
+	movzx	r8d,dl				; the symbol
+	mov	eax,[g_zd_clc+r8*4]
+	call	z_put_code
+	movzx	ecx,byte [z_clxbits+r8]
+	test	ecx,ecx
+	jz	@f
+	movzx	eax,dh				; its extra value
+	call	z_put
+@@:
+	inc	ebx
+	jmp	.w_seq
+.w_seqd:
+	lea	rsi,[g_zd_ll]
+	mov	ecx,286
+	lea	rdi,[g_zd_lit]
+	call	br_canon
+	lea	rsi,[g_zd_dl]
+	mov	ecx,30
+	lea	rdi,[g_zd_dist]
+	call	br_canon
+	lea	rsi,[g_zd_lit]
+	lea	rdi,[g_zd_dist]
+.symbols:
+	; rsi = the literal and length codes, rdi = the distance codes. A length's
+	; code and extra bits as one value (g_zd_lval, g_zd_lcnt bits), for this block
+	mov	ecx,3
+.lv:
+	movzx	edx,word [g_z_lcode+rcx*2]	; symbol | extra bits << 8
+	movzx	eax,dl
+	movzx	r8d,word [z_lbase+rax*2]
+	mov	eax,[rsi+(257*4)+rax*4]		; its code | length << 16
+	mov	r9d,eax
+	shr	r9d,16
+	movzx	eax,ax
+	mov	r13d,ecx
+	sub	r13d,r8d			; the extra value
+	push	rcx
+	mov	ecx,r9d
+	shl	r13d,cl
+	pop	rcx
+	or	eax,r13d
+	mov	[g_zd_lval+rcx*4],eax
+	movzx	edx,dh
+	add	edx,r9d
+	mov	[g_zd_lcnt+rcx],dl
+	inc	ecx
+	cmp	ecx,258
+	jbe	.lv
+	; the commands
+	mov	ebx,[g_zd_start]
+	xor	r8d,r8d
+.cmd:
+	cmp	r8d,[g_zd_ncmd]
+	jae	.end
+	mov	r13,[g_br_cmd+r8*8]
+	inc	r8d
+	movzx	edx,r13w			; its literals
+.lit:
+	test	edx,edx
+	jz	.copy
+	movzx	eax,byte [r12+Z_WIN+rbx]
+	mov	eax,[rsi+rax*4]			; (z_put_code, inline)
 	mov	ecx,r11d
-	shl	rax,cl
-	or	r10,rax
-	add	r11d,r8d
+	movzx	r14d,ax
+	shr	eax,16
+	shl	r14,cl
+	or	r10,r14
+	add	r11d,eax
 	cmp	r11d,32
 	jb	@f
 	mov	[rbp],r10d
@@ -868,13 +1322,92 @@ zip_block:
 	sub	r11d,32
 @@:
 	inc	ebx
-	inc	dword [r12+Z_ABS]
-	jmp	.next
-.fed:
-	mov	[r12+Z_POS],ebx
+	dec	edx
+	jmp	.lit
+.copy:
+	mov	r9,r13
+	shr	r9d,16				; its length
+	jz	.cmd
+	add	ebx,r9d
+	mov	eax,[g_zd_lval+r9*4]		; its code and extra bits, at once
+	mov	ecx,r11d
+	shl	rax,cl
+	or	r10,rax
+	movzx	eax,byte [g_zd_lcnt+r9]
+	add	r11d,eax
+	cmp	r11d,32
+	jb	@f
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
+@@:
+	shr	r13,32				; its distance
+	lea	ecx,[r13-1]
+	cmp	ecx,256
+	jb	@f
+	shr	ecx,7
+	add	ecx,256
+@@:
+	movzx	edx,byte [g_z_dsym+rcx]
+	mov	eax,[rdi+rdx*4]			; code | length << 16
+	movzx	r9d,word [z_dbase+rdx*2]
+	sub	r13d,r9d			; the extra value
+	mov	r9d,eax
+	shr	r9d,16
+	movzx	eax,ax
+	mov	ecx,r9d
+	shl	r13d,cl
+	or	eax,r13d			; code, then extra bits
+	movzx	edx,byte [z_dext+rdx]
+	add	r9d,edx				; (28 bits at most)
+	mov	ecx,r11d
+	shl	rax,cl
+	or	r10,rax
+	add	r11d,r9d
+	cmp	r11d,32
+	jb	.cmd
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
+	jmp	.cmd
+.end:
+	mov	eax,[rsi+256*4]			; the end of the block
+	call	z_put_code
 	mov	[r12+Z_BITS],r10
 	mov	[r12+Z_NBITS],r11d
 	ret
+
+rodata
+	z_clorder	db 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15
+	z_clxbits	db 16 dup 0, 2,3,7
+end rodata
+
+bss
+	align 4
+	g_zd_lf		rd 286			; zip_block: the literal and length symbols' counts
+	g_zd_df		rd 30			; (right after: cleared together) the distances'
+	g_zd_cf		rd 19			; the code lengths' symbols' counts
+	g_zd_lit	rd 286			; the codes, as z_put_code wants them
+	g_zd_dist	rd 30
+	g_zd_clc	rd 19
+	g_zf_dist	rd 30			; the fixed distance codes, so
+	g_zd_lval	rd 259			; a length's code and extra bits, this block's
+	g_zd_lcnt	rb 260			; (how many bits)
+	g_zd_seq	rw 320			; the code lengths as written: symbol | extra << 8
+	g_zd_ll		rb 288			; code lengths
+	g_zd_dl		rb 32
+	g_zd_cl		rb 20
+	g_zd_all	rb 320			; (the two, one after the other)
+	g_zd_start	dd ?
+	g_zd_ncmd	dd ?
+	g_zd_nlit	dd ?
+	g_zd_ndist	dd ?
+	g_zd_ncl	dd ?
+	g_zd_nseq	dd ?
+end bss
+assert BR_CMDS >= H_UP_CAP / 3 + 1
 
 ; eax = code | bits << 16: out. Keeps rcx-rdx, rsi, r8, r9.
 z_put_code:
