@@ -3699,7 +3699,7 @@ http_resp_head:
 	je	.send_head
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
-	jnz	.send_head			; (http_resp_pump takes it from UP)
+	jnz	.zip_whole			; (else http_resp_pump takes it from UP)
 	mov	ecx,[r15+H_UPLEN]
 	sub	ecx,[r15+H_UPOFF]
 	jz	.mem_body
@@ -3744,6 +3744,53 @@ http_resp_head:
 .bad:
 	mov	edi,502
 	jmp	http_error
+.zip_whole:
+	; compressed, and the whole body is here (a module's answer, a short one
+	; from a backend): head, body and the last chunk go out in one write, not
+	; three (each its own packet)
+	test	dword [r15+H_FLAGS],HX_CHUNKOUT
+	jz	.send_head			; (a stream frames its own)
+	call	pace_route
+	jc	.send_head
+	mov	ecx,[r15+H_UPLEN]
+	sub	ecx,[r15+H_UPOFF]
+	mov	rax,[r15+H_RREMAIN]
+	test	rax,rax
+	jz	.send_head
+	cmp	rax,rcx
+	ja	.send_head			; more to come
+	mov	edx,eax				; room in OUT for it, at its worst (stored
+	shr	edx,3				; blocks), with the chunks' lines and the end
+	add	edx,eax
+	add	edx,128
+	add	edx,[r15+H_OUTLEN]
+	cmp	edx,H_OUT_CAP
+	ja	.send_head
+	mov	ecx,eax
+	mov	eax,[r15+H_UPOFF]
+	mov	rsi,[r15+H_BUF]
+	lea	rsi,[rsi+HB_UP+rax]
+	call	cache_tee
+	add	[r15+H_UPOFF],ecx
+	mov	qword [r15+H_RREMAIN],0
+	mov	r8,rsi
+	mov	r9d,ecx
+	call	zip_feed
+	call	.out_append
+	call	zip_finish
+	call	.out_append
+	mov	dword [r15+H_RBODY],BK_NONE	; (sent, the exchange is over)
+	jmp	.send_head
+; rdi/esi: after what OUT holds
+.out_append:
+	mov	ecx,esi
+	mov	rsi,rdi
+	mov	rdi,[r15+H_BUF]
+	mov	eax,[r15+H_OUTLEN]
+	lea	rdi,[rdi+rax+HB_OUT]
+	add	[r15+H_OUTLEN],ecx
+	rep	movsb
+	ret
 
 ; OUT = the response head okena sends the client. CF when it does not fit.
 http_write_response_head:
