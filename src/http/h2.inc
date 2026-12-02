@@ -392,6 +392,18 @@ h2_start:
 	push	rdi
 	h_rec
 	call	lend_unlend			; (its tables live in its own slot)
+	bt	qword [g_sops+rbx*8],OP_H_POLL	; io_uring: its HTTP/1 poll goes (the
+	jnc	@f				; connection reads by the ring now)
+	push	r12
+	sess_ptr
+	mov	r12,rax
+	mov	edx,1
+	shl	rdx,OP_H_POLL
+	mov	ecx,OP_IGNORE
+	call	sess_cancel_ops
+	pop	r12
+	h_rec
+@@:
 	sess_ptr
 	or	dword [rax+S_FLAGS],SF_H2C
 	mov	edi,ebx

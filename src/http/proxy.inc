@@ -218,9 +218,8 @@ http_worker_init:
 	ja	.done
 	mov	[g_hr_base],rax
 	mov	qword [g_lend_base],0
-	cmp	dword [g_plan_engine],2		; (`io_engine epoll`: g_engine is set later)
-	jne	@f
-	mov	ecx,HB_SHIFT			; epoll: buffers lent for an exchange
+	mov	ecx,HB_SHIFT			; buffers lent for an exchange (both engines:
+						; io_uring reads a plain client as epoll does)
 	call	.reserve
 	cmp	rax,-4096
 	ja	.done

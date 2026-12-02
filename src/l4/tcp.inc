@@ -1295,7 +1295,7 @@ arm_accept_slot:
 	mov	[rax+SQE_ADDR],rdx
 	lea	rdx,[g_acc+rcx+AC_LEN]
 	mov	[rax+SQE_OFF],rdx
-	mov	dword [rax+SQE_OP_FLAGS],SOCK_CLOEXEC
+	mov	dword [rax+SQE_OP_FLAGS],SOCK_CLOEXEC or SOCK_NONBLOCK
 	push	rax
 	mov	edi,[g_acc+rcx+AC_SID]
 	call	listener_fd
@@ -1462,7 +1462,7 @@ arm_accept_multi:
 	mov	ecx,eax
 	pop	rax
 	mov	[rax+SQE_FD],ecx
-	mov	dword [rax+SQE_OP_FLAGS],SOCK_CLOEXEC	; a normal descriptor (SF_RAW):
+	mov	dword [rax+SQE_OP_FLAGS],SOCK_CLOEXEC or SOCK_NONBLOCK	; a normal descriptor (SF_RAW):
 	mov	ecx,ebx				; an answer can be written at once from
 	mov	rdx,OP_ACCEPT shl 56		; a hot buffer when nothing is in flight
 	or	rcx,rdx

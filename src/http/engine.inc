@@ -60,6 +60,24 @@ h_recv_up:
 h_recv_raw:
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	hep_recv
+	; io_uring, a plain HTTP/1 client on a normal descriptor: read as epoll
+	; does, into a lent buffer (hot, last in first out) when its bytes are
+	; there, a poll of the ring standing for epoll's event (h_poll_arm)
+	test	ecx,ecx
+	jnz	.ring
+	cmp	qword [g_lend_base],0
+	je	.ring
+	mov	eax,ebx
+	shl	rax,H_SHIFT
+	add	rax,[g_http_base]
+	cmp	dword [rax+H_UTLS],0
+	jne	.ring
+	push	rax
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW
+	pop	rax
+	jnz	hep_recv
+.ring:
 	test	ecx,ecx				; remember an upstream recv, for a kTLS drain retry
 	jz	@f
 	mov	eax,ebx
@@ -778,6 +796,7 @@ hep_recv:
 	mov	[r15+H_EPSIDE],ecx
 	mov	[r15+H_EPBUF],rdi
 	mov	[r15+H_EPLEN],esi
+	call	h_poll_arm
 	jmp	hep_lend_back
 .try:
 	test	ecx,ecx				; a client with no buffer (lent ones,
@@ -837,6 +856,7 @@ hep_try_recv:
 	mov	ecx,[r15+H_EPSIDE]
 	jmp	hep_queue
 .wait:
+	call	h_poll_arm
 	jmp	hep_lend_back
 ; on a kTLS upstream, a NewSessionTicket: consume it with recvmsg (a
 ; control buffer makes the kernel hand the record over), discard it and
@@ -873,6 +893,74 @@ hep_try_recv:
 	jns	hep_try_recv			; consumed: the read the proxy wanted
 	mov	rax,-5
 	jmp	.result
+
+; io_uring: a client's read waits (hep_recv, hep_try_recv): a poll on its
+; socket brings hep_event as epoll's event would. Multishot, armed once and
+; left armed (as an epoll registration is): each arrival of bytes completes
+; it again, ignored when no read waits (the next read tries at once, as on
+; epoll). ebx, r15. Keeps all but rax, rdx, r8.
+h_poll_arm:
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	.out
+	cmp	dword [r15+H_EPSIDE],SIDE_CLIENT
+	jne	.out
+	bt	qword [g_sops+rbx*8],OP_H_POLL
+	jc	.out
+	push	rdi
+	push	rsi
+	push	rcx
+	mov	edi,OP_H_POLL
+	mov	esi,ebx
+	call	sess_sqe			; (rdx = the session)
+	mov	byte [rax+SQE_OPCODE],IORING_OP_POLL_ADD
+	mov	ecx,[rdx+S_CLIENT]		; (a normal descriptor: SF_RAW)
+	mov	[rax+SQE_FD],ecx
+	mov	dword [rax+SQE_OP_FLAGS],POLLIN or EPOLLRDHUP
+	mov	dword [rax+SQE_LEN],IORING_POLL_ADD_MULTI
+	pop	rcx
+	pop	rsi
+	pop	rdi
+.out:
+	ret
+
+; its completion: r14 = the events or -errno, r15d = the CQE's flags (more
+; to come: it is still armed, nothing in flight changes)
+on_h_poll:
+	test	r15d,IORING_CQE_F_MORE
+	jz	.last
+	sess_ptr
+	mov	ecx,[rax+S_GEN]
+	and	ecx,0xFFFFFF
+	cmp	ecx,r12d
+	jne	.out
+	jmp	.got
+.last:
+	call	sess_complete
+	jc	.out
+.got:
+	cmp	dword [rax+S_STATE],ST_CLOSING
+	je	.closing
+	cmp	dword [rax+S_STATE],ST_FREE
+	je	.out
+	h_rec
+	cmp	dword [r15+H_STATE],HS_H2	; (HTTP/2 now: the ring reads it)
+	je	.out
+	mov	edi,r14d
+	test	r14,r14
+	jns	@f
+	cmp	r14,-ECANCELED			; (cancelled: nothing to tell)
+	je	.out
+	mov	edi,EPOLLERR			; (failed: the read says why)
+@@:
+	xor	r8d,r8d
+	jmp	hep_event
+.closing:
+	test	r15d,IORING_CQE_F_MORE
+	jnz	.out				; (its last completion frees it)
+	mov	edi,ebx
+	jmp	session_maybe_free
+.out:
+	ret
 
 ; nothing yet: a client between requests gives its lent buffer back (the
 ; event lends one again, hep_event). r15 = its record.
