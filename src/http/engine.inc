@@ -124,6 +124,32 @@ h_send:
 	mov	edx,2
 	xor	ecx,ecx
 	jmp	hep_queue
+; rax = record (HS_SELF_SEND), ebx = its session, esi = the answer's
+; length: CF when h_pipe_send will hold it (an HTTP/1 client's, another
+; request read behind it, room). Keeps all but rdx.
+h_pipe_holds:
+	cmp	dword [rax+H_UTLS],0
+	jne	.no
+	test	dword [rax+H_FLAGS],HX_CLOSE
+	jnz	.no
+	mov	edx,[rax+H_INLEN]
+	cmp	edx,[rax+H_INOFF]
+	jbe	.no
+	mov	edx,[rax+H_PIPEN]
+	add	edx,esi
+	cmp	edx,PIPE_CAP
+	ja	.no
+	push	rax
+	call	session_ptr
+	test	dword [rax+S_FLAGS],SF_H3S or SF_MIR or SF_H2S
+	pop	rax
+	jnz	.no
+	stc
+	ret
+.no:
+	clc
+	ret
+
 ; ebx = an HTTP/1 client session, rdi = bytes, esi = how many: okena's own
 ; answer, with another request read behind it and room, is held at HB_PIPED
 ; and its send completes at once (CF). Else the bytes held go first: with
@@ -149,7 +175,7 @@ h_pipe_send:
 	mov	rsi,rdi
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_PIPED+rax]
-	rep	movsb
+	call	copy_small
 	pop	rax
 	add	[r15+H_PIPEN],eax		; held: as if sent
 	mov	edx,2
@@ -168,7 +194,7 @@ h_pipe_send:
 	mov	rsi,rdi
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_PIPED+rax]
-	rep	movsb
+	call	copy_small
 	pop	rcx
 	mov	rdi,[r15+H_BUF]
 	add	rdi,HB_PIPED
@@ -1121,13 +1147,17 @@ h_send_clock:
 	cmp	edx,HS_ERROR_SEND
 	je	.arm
 	cmp	edx,HS_SELF_SEND
-	je	.arm
+	je	.self
 	cmp	edx,HS_ADSEND
 	je	.arm
 	cmp	edx,HS_SELF_TAIL
 	je	.arm
 	cmp	edx,HS_INTERIM_SEND
 	jne	.out
+	jmp	.arm
+.self:
+	call	h_pipe_holds			; held for pipelined requests: done at once,
+	jc	.out				; no clock (the next request's stops it)
 .arm:
 	push	rax
 	push	rcx

@@ -685,7 +685,18 @@ http_next_request:
 	mov	[r15+H_INLEN],ecx
 	rep	movsb
 	mov	dword [r15+H_INOFF],0
-	mov	edi,ebx				; a pipelined request: its clock starts now
+	; a pipelined request whose head is all here goes on at once: its
+	; header clock would be stopped (http_request) before it could run
+	mov	rdi,[r15+H_BUF]
+	lea	rdi,[rdi+HB_IN]
+	cmp	word [rdi],0x0A0D
+	je	.pipe_clock			; (empty lines first: the long way)
+	mov	esi,[r15+H_INLEN]
+	call	http_head_end
+	test	eax,eax
+	jg	http_request
+.pipe_clock:
+	mov	edi,ebx				; else its clock starts now
 	mov	esi,PH_HEAD
 	call	ph_arm
 	h_rec
@@ -1812,7 +1823,61 @@ route_regex:
 ;   as servlet containers drop them: /admin;x/y is /admin/y, "..;" is "..";
 ;   overlong UTF-8 (%C0%AE is a '.' to a careless decoder) is refused.
 ; The target forwarded is still the original one.
+; A path of up to 32 bytes with none of '%', '\', ';', "//", "/." is its own
+; form: looked at all at once (one load, inside its page), then copied.
 path_normalize:
+	cmp	esi,32
+	ja	.slow
+	mov	eax,edi
+	and	eax,4095
+	cmp	eax,4096-32
+	ja	.slow
+	vmovdqu	ymm0,[rdi]
+	vpbroadcastb ymm1,byte [.c_pct]
+	vpcmpeqb ymm2,ymm0,ymm1
+	vpbroadcastb ymm1,byte [.c_bsl]
+	vpcmpeqb ymm3,ymm0,ymm1
+	vpor	ymm2,ymm2,ymm3
+	vpbroadcastb ymm1,byte [.c_semi]
+	vpcmpeqb ymm3,ymm0,ymm1
+	vpor	ymm2,ymm2,ymm3
+	vpmovmskb r10d,ymm2			; bytes that change or refuse it
+	vpbroadcastb ymm1,byte [.c_slash]
+	vpcmpeqb ymm3,ymm0,ymm1
+	vpmovmskb r11d,ymm3			; '/'
+	vpbroadcastb ymm1,byte [.c_dot]
+	vpcmpeqb ymm3,ymm0,ymm1
+	vpmovmskb eax,ymm3			; '.'
+	vzeroupper
+	mov	ecx,esi				; (only the path's own bytes)
+	mov	edx,-1
+	cmp	ecx,32
+	je	@f
+	mov	edx,1
+	shl	edx,cl
+	dec	edx
+@@:
+	and	r10d,edx
+	and	r11d,edx
+	and	eax,edx
+	or	eax,r11d
+	shr	eax,1				; the byte after is a '/' or a '.'
+	and	eax,r11d			; ... after a '/'
+	or	eax,r10d
+	jnz	.slow
+	mov	r9d,esi
+	mov	ecx,esi
+	mov	rsi,rdi
+	lea	rdi,[g_npath]
+	call	copy_small
+	lea	r8,[g_npath]
+	jmp	.ok
+.c_pct	db '%'
+.c_bsl	db '\'
+.c_semi	db ';'
+.c_slash db '/'
+.c_dot	db '.'
+.slow:
 	lea	r8,[g_npath]
 	xor	ecx,ecx				; input index
 	xor	r9d,r9d				; output length
@@ -2642,21 +2707,20 @@ bss
 	g_rid_next	dq ?
 end bss
 
-; r15 = record: a fresh id in H_RID. Keeps rbx and r12-r15.
+; r15 = record: a fresh id in H_RID, 16 hex digits (the nibbles side by
+; side, each looked up in hex_digits at once). Keeps all but rax, xmm14 and
+; xmm15.
 rid_new:
 	mov	rax,[g_rid_next]
 	inc	qword [g_rid_next]
-	lea	rdi,[r15+H_RID+15]
-	mov	ecx,16
-@@:
-	mov	edx,eax
-	and	edx,15
-	mov	dl,[hex_digits+rdx]
-	mov	[rdi],dl
-	dec	rdi
-	shr	rax,4
-	dec	ecx
-	jnz	@b
+	bswap	rax				; (the high byte first)
+	vmovq	xmm14,rax
+	vpsrlw	xmm15,xmm14,4			; each byte's high nibble, low
+	vpunpcklbw xmm14,xmm15,xmm14		; high, low, high, low ...
+	vpand	xmm14,xmm14,xword [http_cls_lo4]
+	vmovdqu	xmm15,xword [hex_digits]
+	vpshufb	xmm14,xmm15,xmm14
+	vmovdqu	xword [r15+H_RID],xmm14
 	mov	dword [r15+H_RIDLEN],16
 	ret
 
@@ -5207,7 +5271,7 @@ http_redirect:
 	test	ecx,ecx
 	jz	@f
 	mov	rsi,[r12+RA_RTYPE]
-	rep	movsb
+	call	copy_small
 	jmp	.typed
 @@:
 	memit_hot 'text/plain; charset=utf-8'
@@ -5226,7 +5290,7 @@ http_redirect:
 .rid:
 	lea	rsi,[r15+H_RID]
 	mov	ecx,[r15+H_RIDLEN]
-	rep	movsb
+	call	copy_small
 	memit_hot 13,10
 	test	dword [r15+H_FLAGS],HX_CLOSE
 	jz	@f
@@ -5240,7 +5304,7 @@ http_redirect:
 	mov	rsi,[r12+RA_RBODY]
 	cmp	ecx,RESPOND_INLINE
 	ja	.tail
-	rep	movsb
+	call	copy_small
 @@:
 .sendit:
 	mov	rsi,[r15+H_BUF]

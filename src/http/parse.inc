@@ -233,9 +233,10 @@ http_parse_request:
 	mov	r12d,esi
 	mov	r13,rdx
 	call	hm_reset
-	; 32 bytes a check while they lie in the head: the first byte outside
-	; the set must be the SP that ends the method, the target (a byte at a
-	; time near the head's end)
+	; 32 bytes a check while they lie in the head or its page (the request
+	; line's CR is inside the head): the first byte outside the set must be
+	; the SP that ends the method, the target (a byte at a time near the
+	; page's end)
 	http_cls_load ymm11, http_cls_tchar
 	vmovdqu	ymm12,yword [http_cls_target]
 	vpbroadcastb ymm13,byte [.qmark]
@@ -244,7 +245,12 @@ http_parse_request:
 .method:
 	lea	eax,[rcx+32]
 	cmp	eax,r12d
+	jbe	.method_v
+	lea	eax,[rbx+rcx]			; (in the page: the line's end stops it)
+	and	eax,4095
+	cmp	eax,4096-32
 	ja	.method_b
+.method_v:
 	vmovdqu	ymm0,[rbx+rcx]
 	http_cls_out ymm1, ymm2, ymm11
 	vpmovmskb eax,ymm1
@@ -279,7 +285,12 @@ http_parse_request:
 .target:
 	lea	eax,[rcx+32]
 	cmp	eax,r12d
+	jbe	.target_v
+	lea	eax,[rbx+rcx]			; (in the page: the line's end stops it)
+	and	eax,4095
+	cmp	eax,4096-32
 	ja	.target_b
+.target_v:
 	vmovdqu	ymm0,[rbx+rcx]
 	http_cls_out ymm1, ymm2, ymm12
 	vpmovmskb r9d,ymm1
@@ -531,8 +542,9 @@ hm_fields:
 	push	r14
 	push	r15
 	mov	ecx,edi
-	; for the values, 32 bytes at a time (r12d = the head's length: whole
-	; blocks inside it only): a control byte but HTAB, or DEL, stops it
+	; for the values, 32 bytes at a time (r12d = the head's length; a block
+	; past it only inside the page, as every line's CR is inside the head):
+	; a control byte but HTAB, or DEL, stops it
 	vpbroadcastb ymm5,byte [.c20]
 	vpbroadcastb ymm6,byte [.c7f]
 	vpxor	ymm7,ymm7,ymm7
@@ -562,7 +574,12 @@ hm_fields:
 	; the ':' (a byte at a time near the head's end)
 	lea	eax,[rcx+32]
 	cmp	eax,r12d
+	jbe	.name_v
+	lea	eax,[rbx+rcx]			; past the head's end: a block that
+	and	eax,4095			; stays in the page (the ':' or the
+	cmp	eax,4096-32			; CR stops it inside the head)
 	ja	.name_b
+.name_v:
 	vmovdqu	ymm0,[rbx+rcx]
 	http_cls_out ymm1, ymm2, ymm11
 	vpmovmskb eax,ymm1
@@ -605,7 +622,12 @@ hm_fields:
 .vblock:
 	lea	eax,[rcx+32]
 	cmp	eax,r12d
+	jbe	.vblock_v
+	lea	eax,[rbx+rcx]			; (the line's CR, inside the head,
+	and	eax,4095			; stops a block in the page)
+	cmp	eax,4096-32
 	ja	.vchar
+.vblock_v:
 	vmovdqu	ymm0,[rbx+rcx]
 	vpcmpgtb ymm1,ymm5,ymm0			; below 0x20, or (signed) 0x80 and up
 	vpcmpgtb ymm2,ymm7,ymm0			; 0x80 and up (obs-text, allowed)
@@ -1344,9 +1366,37 @@ hm_response_rules:
 
 ; rdi = Host field. CF when its value is not a host with an optional port
 ; (RFC 9110 7.2): reg-name characters or an IP literal in brackets.
+; The last valid one (8 to 32 bytes: a name and its port) is kept: the same
+; bytes again are not looked at one by one. Keeps rdi and r9-r15.
 hf_valid_host:
 	mov	rsi,[rdi+HF_VALUE]
 	mov	edx,[rdi+HF_VLEN]
+	cmp	edx,[g_vhost_len]
+	jne	.scan
+	cmp	edx,8				; (0: none kept yet)
+	jb	.scan
+	cmp	edx,16
+	ja	.memo32
+	mov	rax,[rsi]			; 8..16: two 8s, overlapping
+	cmp	rax,qword [g_vhost]
+	jne	.scan
+	mov	rax,[rsi+rdx-8]
+	cmp	rax,qword [g_vhost+rdx-8]
+	jne	.scan
+	clc
+	ret
+.memo32:
+	vmovdqu	xmm14,[rsi]			; 17..32: two 16s
+	vpcmpeqb xmm14,xmm14,xword [g_vhost]
+	vmovdqu	xmm15,[rsi+rdx-16]
+	vpcmpeqb xmm15,xmm15,xword [g_vhost+rdx-16]
+	vpand	xmm14,xmm14,xmm15
+	vpmovmskb eax,xmm14
+	cmp	eax,0xFFFF
+	jne	.scan
+	clc
+	ret
+.scan:
 	test	edx,edx
 	jz	.bad
 	xor	ecx,ecx
@@ -1424,8 +1474,27 @@ hf_valid_host:
 	inc	ecx
 	jmp	.port_digits
 .ok:
+	cmp	edx,8				; kept for the next request
+	jb	@f
+	cmp	edx,32
+	ja	@f
+	push	rdi
+	push	rsi
+	mov	[g_vhost_len],edx
+	lea	rdi,[g_vhost]
+	mov	ecx,edx
+	call	copy_small
+	pop	rsi
+	pop	rdi
+@@:
 	clc
 	ret
 .bad:
 	stc
 	ret
+
+bss
+	align 16
+	g_vhost		rb 32			; hf_valid_host: the last valid Host
+	g_vhost_len	dd ?
+end bss
