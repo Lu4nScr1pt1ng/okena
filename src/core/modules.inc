@@ -768,7 +768,7 @@ mod_answer:
 	lea	rdi,[rdi+HB_UP]
 	call	status_line
 	call	.fields
-	memit_x 13,10
+	memit_hot 13,10
 	mov	rsi,r14
 	mov	ecx,r12d
 	rep	movsb
@@ -810,7 +810,7 @@ mod_answer:
 	call	hdrop_emit
 	pop	r13
 	call	cors_emit
-	memit_x 13,10
+	memit_hot 13,10
 	mov	rcx,rdi
 	lea	rsi,[g_mod_head]
 	sub	rcx,rsi				; the head's length
@@ -924,19 +924,20 @@ mod_answer:
 	jmp	h_send
 ; its fields, at rdi, and the empty line
 .fields:
-	memit_x 'Content-Type: '
 	test	r13,r13
 	jz	.plain
+	memit_hot 'Content-Type: '
 	mov	rsi,r13
 	call	fmt_cstr
+	memit_hot 13,10
 	jmp	.typed
 .plain:
-	memit_x 'text/plain'
+	memit_hot 'Content-Type: text/plain',13,10
 .typed:
-	memit_x 13,10,'Content-Length: '
+	memit_hot 'Content-Length: '
 	mov	eax,r12d
 	call	fmt_u64
-	memit_x 13,10
+	memit_hot 13,10
 	test	dword [r15+H_FLAGS],HX_CLOSE
 	jz	@f
 	memit_x 'Connection: close',13,10
