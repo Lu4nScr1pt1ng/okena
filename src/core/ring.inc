@@ -21,6 +21,7 @@ bss
 	g_sqes		dq ?
 	g_cq_head_ptr	dq ?
 	g_sq_sbytes	dq ?		; bytes of sends queued since the last submit
+	g_cq_batch	dd ?		; completions ring_reap found at its start
 	g_sq_gen	dd ?		; enters so far: an SQE taken at this count has
 					; not reached the kernel while it holds
 	g_cq_tail_ptr	dq ?
@@ -554,6 +555,12 @@ ring_reap:
 	push	r14
 	push	r15
 	mov	ebp,REAP_BUDGET
+	mov	rax,[g_cq_head_ptr]		; this batch's size (h_send_sock: a
+	mov	ecx,[rax]			; light one writes even short answers
+	mov	rdx,[g_cq_tail_ptr]		; at once, nothing to batch them with)
+	mov	eax,[rdx]
+	sub	eax,ecx
+	mov	[g_cq_batch],eax
 .next:
 	mov	rax,[g_cq_head_ptr]
 	mov	ecx,[rax]

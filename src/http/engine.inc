@@ -280,7 +280,10 @@ h_send_sock:
 	test	ecx,ecx
 	jnz	h_send_more
 	cmp	esi,H_SEND_NOW			; (a short one: the ring's batch is
-	jb	h_send_more			; cheaper than a call of its own)
+	jae	@f				; cheaper than a call of its own, when
+	cmp	dword [g_cq_batch],2		; there is a batch: a light load's
+	ja	h_send_more			; answer goes now)
+@@:
 	mov	r8,rax
 	mov	rax,[r8+H_BUF]			; (a request with a hedge alive: its
 	cmp	dword [rax+HB_HLIVE],0		; copy's answer goes its own way)
