@@ -86,10 +86,13 @@ h_recv_raw:
 	mov	[rax+SQE_LEN],esi
 	mov	r8d,[g_h_peek]
 	mov	[rax+SQE_OP_FLAGS],r8d
-	test	ecx,ecx				; the client's next bytes: after our
-	jnz	@f				; answer they are rarely there yet, so
-	test	r8d,r8d				; the poll first, not a read that only
-	jnz	@f				; says EAGAIN (a peek reads what is there)
+	cmp	byte [g_h_pf],0			; the client's next bytes after our
+	je	@f				; answer: rarely there yet, so the poll
+	mov	byte [g_h_pf],0			; first, not a read that only says
+	test	ecx,ecx				; EAGAIN (a new connection's request is
+	jnz	@f				; there already: read at once; a peek
+	test	r8d,r8d				; reads what is there)
+	jnz	@f
 	mov	word [rax+SQE_IOPRIO],IORING_RECVSEND_POLL_FIRST
 @@:
 	mov	dword [g_h_peek],0
@@ -247,6 +250,7 @@ h_send_raw:
 	call	h_pipe_send
 	jnc	h_send_sock
 	ret
+H_SEND_NOW	:= 1024
 h_send_sock:
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	hep_send
@@ -256,6 +260,52 @@ h_send_sock:
 	mov	[rax+H_SPTR],rdi
 	mov	[rax+H_SLEN],esi
 	mov	[rax+H_SSIDE],ecx
+	; io_uring, a client's normal descriptor: written now while the bytes
+	; are hot, the completion queued as on epoll; what the socket will not
+	; take yet goes to the ring
+	test	ecx,ecx
+	jnz	h_send_more
+	cmp	esi,H_SEND_NOW			; (a short one: the ring's batch is
+	jb	h_send_more			; cheaper than a call of its own)
+	mov	r8,rax
+	mov	rax,[r8+H_BUF]			; (a request with a hedge alive: its
+	cmp	dword [rax+HB_HLIVE],0		; copy's answer goes its own way)
+	jne	h_send_more
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW
+	jz	h_send_more
+	mov	edi,[rax+S_CLIENT]
+.try:
+	push	rdi
+	push	r8
+	mov	rsi,[r8+H_SPTR]
+	mov	edx,[r8+H_SLEN]
+	mov	r10d,MSG_NOSIGNAL or MSG_DONTWAIT
+	xor	r9d,r9d
+	push	r8
+	xor	r8d,r8d
+	mov	eax,SYS_sendto
+	syscall
+	pop	r8
+	pop	r8
+	pop	rdi
+	cmp	rax,-EAGAIN
+	je	h_send_more			; (the ring sends the rest)
+	cmp	rax,-EINTR
+	je	.try
+	test	rax,rax
+	jle	.failed
+	add	[r8+H_SPTR],rax
+	sub	[r8+H_SLEN],eax
+	jnz	.try
+	xor	eax,eax
+	jmp	.queue
+.failed:
+	mov	rax,-1
+.queue:
+	mov	edx,2
+	xor	ecx,ecx
+	jmp	hep_queue
 
 ; post (the rest of) the session's pending send
 h_send_more:
@@ -676,6 +726,7 @@ bss
 						; shedding)
 	g_force_server	dd ?		; NIL, or the server the next connect uses
 	g_h_peek	dd ?		; MSG_PEEK for the next h_recv, once
+	g_h_pf		db ?		; the next h_recv follows an answer (http_next_request)
 	g_up_first	dd ?		; the next h_recv_up is an answer's first read
 	g_up_cur	dd ?		; (h_recv_up: this one is)
 end bss

@@ -1260,8 +1260,14 @@ utls_tx_step:
 	mov	r12,[r15+H_BUF]
 	add	r12,HB_TXC			; r12 = the next record
 	cmp	dword [g_engine],ENGINE_EPOLL	; epoll: in the worker's scratch, written at
-	jne	.arena				; once (the connection's own is a cold place
-	lea	r12,[g_utx_scr]			; to write each record in and read it from)
+	je	.scr				; once (the connection's own is a cold place
+	push	rax				; to write each record in and read it from);
+	sess_ptr				; io_uring too with a normal descriptor
+	test	dword [rax+S_FLAGS],SF_RAW
+	pop	rax
+	jz	.arena
+.scr:
+	lea	r12,[g_utx_scr]
 	jmp	@f
 .arena:
 	call	txa_take			; io_uring: a slot of the send arena
@@ -1337,7 +1343,7 @@ utls_tx_step:
 	push	r8
 	push	r9
 	push	r10
-	mov	r10d,MSG_NOSIGNAL		; send, not write (past the files' layer)
+	mov	r10d,MSG_NOSIGNAL or MSG_DONTWAIT	; send, not write (past the files' layer)
 	xor	r8d,r8d
 	xor	r9d,r9d
 	mov	eax,SYS_sendto
