@@ -312,6 +312,8 @@ bss
 	g_h2_now	dd ?			; h2_stream_new: the stream it starts + 1, while it does
 	g_h2_nowc	dd ?			; (its connection)
 	g_h2_procc	dd ?			; h2_process_all: the connection + 1, while it runs
+	g_h2_sync	db ?			; h2_flush: io_uring sends written at once (h2_sock_send)
+	g_h2_inl	db ?			; h2_append: and h2_sent only counts what went
 	g_h2_sh		dd ?			; and the queue it set aside
 	g_h2_st		dd ?
 	g_h2_pk		dd ?			; and the delivery hep_queue kept for it: its kind (0 none),
@@ -791,7 +793,9 @@ h2_flush:
 	jz	.next
 	c2_regs
 	and	dword [r13+C2_FLAGS],not C2F_FLUSHQ
+	mov	byte [g_h2_sync],1		; (io_uring: written at once, as on epoll)
 	call	h2_send
+	mov	byte [g_h2_sync],0
 	jmp	.next
 .done:
 	mov	dword [g_h2fl_n],0
@@ -857,7 +861,17 @@ h2_send:
 	push	rbp
 	lea	r12,[r14+HB_TXC]
 	cmp	dword [g_engine],ENGINE_EPOLL	; epoll: sealed in the worker's scratch
-	jne	.arena				; and written at once (tls.inc's g_utx_scr)
+	je	.scr				; and written at once (tls.inc's g_utx_scr);
+	cmp	byte [g_h2_sync],0		; io_uring too in the loop's flush, a
+	je	.arena				; client's normal descriptor (h2_sock_send)
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	.arena
+	push	rax
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW
+	pop	rax
+	jz	.arena
+.scr:
 	lea	r12,[g_utx_scr]
 	jmp	@f
 .arena:
@@ -920,7 +934,7 @@ h2_send:
 	push	r8
 	push	r9
 	push	r10
-	mov	r10d,MSG_NOSIGNAL		; send, not write (past the files' layer)
+	mov	r10d,MSG_NOSIGNAL or MSG_DONTWAIT	; send, not write (past the files' layer)
 	xor	r8d,r8d
 	xor	r9d,r9d
 	mov	eax,SYS_sendto
@@ -939,7 +953,17 @@ h2_send:
 	pop	rax
 	cmp	rax,-EAGAIN
 	jne	h2_sent				; (part of it, or an error)
+	cmp	dword [g_engine],ENGINE_EPOLL
+	jne	.ring_rest			; io_uring: the ring sends it from HB_TXC
 	or	dword [r13+C2_FLAGS],C2F_EPOUT	; again when it is writable
+	ret
+.ring_rest:
+	and	dword [r13+C2_FLAGS],not C2F_SEND
+	mov	rdi,[r13+C2_CBASE]
+	mov	esi,[r13+C2_CLEN]
+	mov	byte [g_h2_sync],0		; (not written again now: the ring's)
+	call	h2_sock_send
+	mov	byte [g_h2_sync],1
 	ret
 .own_place:
 	sub	r12,[r13+C2_CBASE]		; (HB_TXC, or an arena slot)
@@ -965,7 +989,24 @@ h2_send:
 ; Keeps all but rax, rcx, rdx, rsi, rdi.
 h2_out_now:
 	cmp	dword [g_engine],ENGINE_EPOLL
-	jne	h2_append			; io_uring: into the send not gone yet
+	je	.now
+	test	dword [r13+C2_FLAGS],C2F_SEND or C2F_CLIENT
+	jnz	h2_append			; io_uring: into the send not gone yet
+	push	rax
+	mov	eax,ebx				; (user-space TLS: its own way, h2_append)
+	shl	rax,H_SHIFT
+	add	rax,[g_http_base]
+	cmp	dword [rax+H_UTLS],0
+	jne	.ring
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW	; a client's normal descriptor, nothing
+	pop	rax				; in flight, cleartext: as on epoll,
+	jz	h2_append			; written now
+	jmp	.now
+.ring:
+	pop	rax
+	jmp	h2_append
+.now:
 	test	dword [r13+C2_FLAGS],C2F_SEND or C2F_EPOUT or C2F_CLIENT
 	jnz	.no
 	call	h2_merge
@@ -988,7 +1029,7 @@ h2_out_now:
 	push	r8
 	push	r9
 	push	r10
-	mov	r10d,MSG_NOSIGNAL		; send, not write (past the files' layer)
+	mov	r10d,MSG_NOSIGNAL or MSG_DONTWAIT	; send, not write (past the files' layer)
 	xor	r8d,r8d
 	xor	r9d,r9d
 	mov	eax,SYS_sendto
@@ -1153,7 +1194,15 @@ h2_append:
 		push	r
 	end irp
 	mov	r15,rax				; (h2_send works on the connection's
-	call	h2_send				; record: r15 is a stream's here)
+	sess_ptr				; record: r15 is a stream's here)
+	test	dword [rax+S_FLAGS],SF_RAW	; a normal descriptor: written now from
+	jz	@f				; the scratch, as on epoll (h2_sent only
+	mov	byte [g_h2_sync],1		; counts it: g_h2_inl)
+	mov	byte [g_h2_inl],1
+@@:
+	call	h2_send
+	mov	byte [g_h2_sync],0
+	mov	byte [g_h2_inl],0
 	irp r, r15,r11,r10,r9,r8
 		pop	r
 	end irp
@@ -1167,6 +1216,38 @@ h2_sock_send:
 	or	dword [r13+C2_FLAGS],C2F_SEND
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.epoll
+	; io_uring, the loop's flush, a client's normal descriptor: written now
+	; while the bytes are in the cache (OUT, the scratch, a slot taken back
+	; at once), as epoll does; what the socket will not take yet goes to
+	; the ring (the bytes stay where they are until it is done)
+	cmp	byte [g_h2_sync],0
+	je	.ring
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	.ring
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW
+	jz	.ring
+	push	rdi
+	push	rsi
+	push	r8
+	push	r9
+	push	r10
+	mov	edx,esi
+	mov	rsi,rdi
+	mov	edi,[rax+S_CLIENT]
+	mov	r10d,MSG_NOSIGNAL or MSG_DONTWAIT
+	xor	r8d,r8d
+	xor	r9d,r9d
+	mov	eax,SYS_sendto
+	syscall
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rsi
+	pop	rdi
+	cmp	rax,-EAGAIN
+	jne	h2_sent				; (all, part, or an error: as a completion)
+.ring:
 	push	rdi
 	push	rsi
 	mov	edi,OP_H2_SEND
@@ -1246,7 +1327,9 @@ h2_sent:
 	mov	rax,[r13+C2_OSLOT]
 	mov	[r13+C2_OPTR],rax
 .more:
-	call	h2_unblock			; room again: the streams waiting
+	cmp	byte [g_h2_inl],0		; written from within a stream's answer
+	jne	h2_want_send			; (h2_append): no stream run from here,
+	call	h2_unblock			; the rest at the loop's flush
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.ep
 	jmp	h2_pump
