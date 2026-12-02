@@ -660,6 +660,7 @@ bss
 	g_hlater_head	dd ?			; hep_later: for the next turn
 	g_hlater_tail	dd ?
 	g_hr_left	dd ?			; ep_http_ready: deliveries left this turn
+	g_hr_nolater	db ?			; (h2_process_all's: the later list stays for the next turn)
 	g_hq_later	dd ?			; 1: hep_queue delivers on the next turn of the
 						; loop, not in this one's ep_http_ready: a body
 						; sent a share at a time (zero copy with epoll) to
@@ -1116,6 +1117,8 @@ ep_http_ready_n:
 	call	http_send_plain
 	jmp	.next
 .done:
+	cmp	byte [g_hr_nolater],0
+	jne	.none_later			; (h2_process_all's: the turn goes on)
 	mov	eax,[g_hlater_head]		; what waited for this turn: the next one's
 	cmp	eax,NIL
 	je	.none_later

@@ -41,6 +41,7 @@ H2_CHEAP_BUDGET	:= 2000				; frames that ask work and carry nothing, a second
 H2_CHEAP_CREDIT	:= 4				; more of them for each DATA or HEADERS sent
 H2_CONT_MAX	:= 64				; CONTINUATION frames in one header block
 H2_INLINE	:= 8				; h2_stream_new: a new stream's deliveries made at once
+H2_LOCAL	:= 1024				; h2_process_all: what its frames delivered, made at once
 
 ; frame types and flags
 H2F_DATA	:= 0
@@ -307,6 +308,9 @@ bss
 	g_h2fl_n	dd ?			; connections whose send waits for the iteration's end
 	g_h2_now	dd ?			; h2_stream_new: the stream it starts + 1, while it does
 	g_h2_nowc	dd ?			; (its connection)
+	g_h2_procc	dd ?			; h2_process_all: the connection + 1, while it runs
+	g_h2_sh		dd ?			; and the queue it set aside
+	g_h2_st		dd ?
 	g_h2_pk		dd ?			; and the delivery hep_queue kept for it: its kind (0 none),
 	g_h2_ps		dd ?			; side
 	g_h2_pr		dq ?			; and result
@@ -418,7 +422,7 @@ h2_start:
 	call	h2_out_raw
 	call	mg_new_conn			; near the memory limit (memguard.inc):
 	jc	.calm				; GOAWAY before it asks anything
-	call	h2_process
+	call	h2_process_all
 	jmp	h2_pump
 .calm:
 	c2_regs
@@ -1369,7 +1373,7 @@ h2_received:
 	rep	movsb
 	jmp	.open
 .process:
-	call	h2_process
+	call	h2_process_all
 	c2_regs
 	cmp	dword [r15+H_UTLS],0
 	je	@f
@@ -1515,6 +1519,53 @@ h2_ep_event:
 	ret
 
 ; ------------------------------------------------------------- frames
+
+; h2_process, then what its frames delivered (its streams' heads, bodies and
+; answers) made before anything queued earlier: each turn's streams of a
+; connection end while it is in the cache, not after every other connection's
+; read (with 1024 clients of 100 streams, all of them alive at once). Its
+; pump waits for the end (h2s_kick). c2 registers (kept).
+h2_process_all:
+	cmp	dword [g_h2_procc],0
+	jne	h2_process			; (within another's: as it comes)
+	lea	eax,[rbx+1]
+	mov	[g_h2_procc],eax
+	mov	eax,[g_hready_head]		; the queue so far waits
+	mov	[g_h2_sh],eax
+	mov	eax,[g_hready_tail]
+	mov	[g_h2_st],eax
+	mov	dword [g_hready_head],NIL
+	mov	dword [g_hready_tail],NIL
+	call	h2_process
+	push	rbx
+	mov	eax,[g_hr_left]
+	push	rax
+	mov	byte [g_hr_nolater],1
+	mov	eax,H2_LOCAL
+	call	ep_http_ready_n
+	mov	byte [g_hr_nolater],0
+	pop	rax
+	mov	[g_hr_left],eax
+	pop	rbx
+	mov	dword [g_h2_procc],0
+	mov	eax,[g_h2_sh]			; then what waited, after what is left
+	cmp	eax,NIL
+	je	.joined
+	mov	ecx,[g_hready_tail]
+	cmp	dword [g_hready_head],NIL
+	jne	@f
+	mov	[g_hready_head],eax
+	jmp	.tail
+@@:
+	shl	rcx,H_SHIFT
+	add	rcx,[g_http_base]
+	mov	[rcx+H_RNEXT],eax
+.tail:
+	mov	eax,[g_h2_st]
+	mov	[g_hready_tail],eax
+.joined:
+	c2_regs
+	ret
 
 ; Every whole frame in IN, in order. c2 registers (kept).
 h2_process:
@@ -3765,11 +3816,10 @@ h2s_kick:
 .first:
 	mov	[r13+C2_BLKH],edx
 .pumped:
-	cmp	dword [g_h2_now],0		; within its connection's frames (a
-	je	@f				; stream h2_stream_new starts): the
-	cmp	ebx,[g_h2_nowc]			; pump comes after them (h2_process's
-	je	.out				; callers), not a receive in the middle
-@@:
+	mov	eax,[g_h2_procc]		; within its connection's frames and what
+	dec	eax				; they deliver (h2_process_all): the pump
+	cmp	eax,ebx				; comes after them, not a receive in the
+	je	.out				; middle
 	call	h2_pump
 	jmp	.out
 .orphan:
@@ -3914,10 +3964,13 @@ h2_stream_out:
 	test	dword [r15+H_H2F],S2F_CREDIT
 	jz	.response
 	mov	rax,[r15+H_BUF]
+	cmp	dword [rax+HB_H2Q+Q_ENDED],0	; the client ended it: nothing more
+	jne	.credited			; to send there, no WINDOW_UPDATE
 	mov	edx,[rax+HB_H2Q+Q_PEND]
 	mov	esi,[r15+H_H2SID]
 	call	h2_out_window
 	jc	.wait
+.credited:
 	mov	rax,[r15+H_BUF]
 	mov	edx,[rax+HB_H2Q+Q_PEND]
 	add	[rax+HB_H2Q+Q_RWIN],edx
@@ -4334,7 +4387,7 @@ hpack_encode_dyn:
 ht_names db 4,'date',12,'content-type',6,'server',16,'content-encoding',4,'vary'
 	db 13,'cache-control',13,'accept-ranges',27,'access-control-allow-origin'
 	db 22,'x-content-type-options',25,'strict-transport-security',7,'alt-svc'
-	db 13,'grpc-encoding',0
+	db 13,'grpc-encoding',11,'grpc-status',12,'grpc-message',0
 
 ; rsi = bytes, ecx = their length: edx = where the first CR LF CR LF begins
 ; (a head's end). CF: none. Thirty-two bytes a step: every CR a candidate.
@@ -4980,6 +5033,14 @@ h2_trailers_out:
 	mov	rbx,[r15+H_BUF]
 	add	rbx,HB_TRAIL			; rbx = the lines
 	mov	r12d,[r15+H_RCK+CK_TLEN]	; r12d = their length
+	mov	eax,[r13+C2_HTINS]		; the encoder's table as it was: back
+	mov	[g_ht_save],eax			; to it if the block does not go
+	mov	eax,[r13+C2_HTEV]
+	mov	[g_ht_save+4],eax
+	mov	eax,[r13+C2_HTSZ]
+	mov	[g_ht_save+8],eax
+	mov	eax,[r13+C2_HTMAX]
+	mov	[g_ht_save+12],eax
 	lea	rdi,[g_h2tmp]
 	xor	ecx,ecx				; a line's start
 .line:
@@ -5042,7 +5103,7 @@ h2_trailers_out:
 	sub	edx,ecx				; name length
 	lea	rcx,[rbx+r9]			; value
 	mov	r8d,eax
-	call	hpack_encode
+	call	hpack_encode_dyn		; (grpc-status: one byte once it is in the table)
 	mov	rdi,rax
 	pop	rdx
 .next:
@@ -5067,6 +5128,7 @@ h2_trailers_out:
 	clc
 	jmp	.out
 .full:
+	call	ht_rollback
 	stc
 .out:
 	pop	r12
@@ -5117,11 +5179,10 @@ h2s_closing:
 	pop	rbp
 	mov	edi,r12d
 	call	h2_unwait
-	cmp	dword [g_h2_now],0		; (within its connection's frames: the
-	je	@f				; pump comes after them, as in h2s_kick)
-	cmp	ebx,[g_h2_nowc]
+	mov	eax,[g_h2_procc]		; (within its connection's frames: the
+	dec	eax				; pump comes after them, as in h2s_kick)
+	cmp	eax,ebx
 	je	.out
-@@:
 	call	h2_pump
 .out:
 	pop	r15
