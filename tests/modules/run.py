@@ -91,6 +91,7 @@ http 127.0.0.1:{LST} {{
     route /raw {{ handler raw }}
     route /w/* {{ handler wait }}
     route /z/* {{ handler echo; compress br gzip min=10B; response header set x-route z }}
+    route /zm/* {{ handler echo; compress br gzip min=10B memo=on }}
 }}
 http 127.0.0.1:{TLS} {{
     tls {{ cert {tmp}/c.pem; key {tmp}/k.pem }}
@@ -199,8 +200,8 @@ http 127.0.0.1:{TLS} {{
         check("a route with compress: the handler's answer compressed by okena", b"content-encoding: gzip" in head.lower()
               and b"x-route: z" in head.lower()
               and plain == f"GET {long}|||hello", head[:200])
-        # compressed once, sent again: the same body, and one as long that differs
-        # in a byte, in turn on one connection (one worker), each its own
+        # memo=on: compressed once, sent again: the same body, and one as long
+        # that differs in a byte, in turn on one connection (one worker), each its own
         try:
             import brotli
         except ImportError:
@@ -226,7 +227,7 @@ http 127.0.0.1:{TLS} {{
                 out += rest[:n]
                 rest = rest[n + 2:]
             return head.lower(), out
-        a, b = "/z/" + "abc" * 600, "/z/" + "abc" * 599 + "abd"
+        a, b = "/zm/" + "abc" * 600, "/zm/" + "abc" * 599 + "abd"
         good = True
         for enc in (["gzip", "br"] if brotli else ["gzip"]):
             for t in (a, a, b, a, b, b):

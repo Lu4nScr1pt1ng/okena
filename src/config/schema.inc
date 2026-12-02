@@ -177,7 +177,7 @@ keysdef k_jwks, 'trust', T_ANY, 'refresh', T_DURATION, 'stale', T_DURATION
 keysdef k_cache, 'stale-while-revalidate', T_DURATION, 'vary', T_ANY, 'max', T_SIZE, 'shared', T_ANY, 'stale-if-error', T_DURATION, 'query', T_ANY, 'host', T_ANY, 'slice', T_SIZE
 keysdef k_files, 'index', T_ANY, 'fallback', T_ANY, 'precompressed', T_ANY, 'cache', T_ANY, 'browse', e_onoff, 'memory', T_SIZE
 keysdef k_php, 'index', T_ANY
-keysdef k_compress, 'min', T_SIZE
+keysdef k_compress, 'min', T_SIZE, 'memo', T_ANY
 keysdef k_headers, 'preset', T_ANY
 keysdef k_rmap, 'code', T_ANY
 keysdef k_idem, 'header', T_ANY, 'ttl', T_DURATION, 'lock', T_DURATION

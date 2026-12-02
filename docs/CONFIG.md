@@ -1117,6 +1117,10 @@ listener; a route's are tried first, and the first that applies is used.
   about 2.2:1 at 95 MiB/s; gzip 3.8:1 and 2:1 at 155 and 86); browsers
   that don't take it get br or gzip. Leave routes that mix secrets with user
   input out of it (BREACH).
+* `compress ... memo=on` compresses a whole answer once per worker: an answer
+  whose body is byte for byte one sent before in the same encoding gets what
+  went out then (64 kept a worker, bodies up to 24 KiB). For handlers and
+  backends that give the same few answers over and over; off by default.
 
 ### Retries, timeouts and the tail
 

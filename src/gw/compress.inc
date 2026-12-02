@@ -15,10 +15,10 @@
 ; A context is big, so there are Z_N per worker, reserved only when used. An answer
 ; holds one from its head to its end.
 ;
-; A whole body (a module's answer, a short one from a backend) is compressed once:
-; ZM_N slots per worker keep the body and what went out for it, chunk lines and
-; all, and the same bytes in the same encoding get them again, compared byte for
-; byte first (a hash only picks the two slots it may be in).
+; With memo=on, a whole body (a module's answer, a short one from a backend) is
+; compressed once: ZM_N slots per worker keep the body and what went out for it,
+; chunk lines and all, and the same bytes in the same encoding get them again,
+; compared byte for byte first (a hash only picks the two slots it may be in).
 
 SF_ZIP		:= 67108864			; S_FLAGS: it goes out compressed
 
@@ -56,6 +56,7 @@ ZM_BODYCAP	:= 24576
 ZM_OUT		:= ZM_BODY + ZM_BODYCAP
 ZM_OUTCAP	:= ZM_SIZE - ZM_OUT
 ZM_MIN		:= 64				; shorter bodies are not kept
+ZENC_MEMO	:= 1 shl 31			; RA_ZENC: memo=on
 
 bss
 	align 8
@@ -1599,6 +1600,13 @@ zip_finish:
 ; holds what went out for it (CF clear), or the one to keep it in (CF; 0 when it
 ; is not to be kept). Keeps rsi, rcx, rbx, r12-r15.
 zmemo_find:
+	mov	eax,[r15+H_ACT]			; the route's memo=on
+	test	eax,eax
+	jz	.none
+	dec	eax
+	imul	rax,rax,RA_SIZE
+	test	dword [g_acts+rax+RA_ZENC],ZENC_MEMO
+	jz	.none
 	cmp	ecx,ZM_MIN
 	jb	.none
 	cmp	ecx,ZM_BODYCAP
@@ -1774,6 +1782,28 @@ compile_compress:
 	jnz	.word
 	test	edx,edx
 	jz	plan_bad_compress
+	push	rdx
+	mov	rdi,r14
+	lea	rsi,[.k_memo]
+	call	node_option
+	pop	rdx
+	test	rax,rax
+	jz	.memo_set
+	mov	rcx,[rax+A_VAL]
+	cmp	dword [rax+A_VLEN],2
+	jne	@f
+	cmp	word [rcx],'on'
+	jne	plan_bad_compress
+	or	edx,ZENC_MEMO
+	jmp	.memo_set
+@@:
+	cmp	dword [rax+A_VLEN],3
+	jne	plan_bad_compress
+	cmp	word [rcx],'of'
+	jne	plan_bad_compress
+	cmp	byte [rcx+2],'f'
+	jne	plan_bad_compress
+.memo_set:
 	mov	[r13+RA_ZENC],edx
 .size:
 	mov	dword [r13+RA_ZMIN],256
@@ -1799,10 +1829,11 @@ compile_compress:
 	pop	r14
 	ret
 cstring .k_min, 'min',0
+cstring .k_memo, 'memo',0
 
 plan_bad_compress:
 	call	log_begin
-	out_lit 'compress takes zstd, br, gzip or several (the first the client takes, in that order), or off, and min=SIZE'
+	out_lit 'compress takes zstd, br, gzip or several (the first the client takes, in that order), or off, and min=SIZE, memo=on|off'
 	call	log_end
 	mov	edi,EXIT_CONFIG
 	jmp	exit_process
