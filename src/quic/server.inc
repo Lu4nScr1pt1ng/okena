@@ -2470,6 +2470,22 @@ qc_peer_moved:
 	cmp	eax,[rdi+24]
 	ret
 
+; r15 = connection, ebx = its session: packets go to g_qd_sa from now on (the
+; connection's address, and its streams' session's). rax, rcx, rsi, rdi go.
+qc_peer_set:
+	mov	rsi,[g_qd_sa]
+	lea	rdi,[r15+QC_PEER]
+	mov	ecx,28
+	rep	movsb
+	mov	eax,[g_qd_salen]
+	mov	[r15+QC_PEERLEN],eax
+	call	peer_ptr			; new streams see the new address
+	mov	rdi,rax
+	mov	rsi,[g_qd_sa]
+	mov	ecx,28
+	rep	movsb
+	ret
+
 ; r15 = connection, ebx = its session, edi = the datagram's length: the
 ; client is at g_qd_sa now (RFC 9000 9). Packets go there; until a
 ; PATH_CHALLENGE comes back, three times what came from it at most; a new
@@ -2496,16 +2512,7 @@ qc_migrate:
 	or	al,cl
 .copy:
 	push	rax
-	lea	rdi,[r15+QC_PEER]
-	mov	ecx,28
-	rep	movsb
-	mov	eax,[g_qd_salen]
-	mov	[r15+QC_PEERLEN],eax
-	call	peer_ptr			; new streams see the new address
-	mov	rdi,rax
-	mov	rsi,[g_qd_sa]
-	mov	ecx,28
-	rep	movsb
+	call	qc_peer_set
 	pop	rax
 	test	eax,eax
 	jz	@f
@@ -2952,7 +2959,7 @@ qc_packet:
 	; to another of our sockets (NAT rebinding, our preferred address): the
 	; connection moves there, the path validated (RFC 9000 9)
 	cmp	dword [rsp+QP_LEVEL],QL_APP
-	jne	.stays
+	jne	.handshaking
 	cmp	dword [rsp+QP_EARLY],0
 	jne	.stays
 	cmp	dword [rsp+QP_NONPROBE],0
@@ -2970,7 +2977,28 @@ qc_packet:
 	mov	[r15+QC_SOCK],eax
 	mov	edi,[rsp+QP_DGRAM]
 	call	qc_migrate			; (a probe's answer pending stays on
-.stays:						; its own path: QC_ALT_*)
+	jmp	.stays				; its own path: QC_ALT_*)
+.handshaking:
+	; an Initial or Handshake packet, the newest of its space, from another
+	; address on the same socket: a NAT rebinding during the handshake (the
+	; client does not migrate before it is confirmed, RFC 9000 9). The
+	; answers go there, or the handshake never ends; the new path is
+	; validated as any (an Initial is anyone's to forge who saw the IDs):
+	; three times what came from it until it answers a PATH_CHALLENGE, which
+	; goes first there, in a 1-RTT packet of its own (our keys are there once
+	; our flight is; the client takes it when it has them, or it is sent
+	; again as lost)
+	mov	rax,[rsp+QP_PN]
+	cmp	rax,[rsp+QP_LARGEST]
+	jle	.stays
+	mov	eax,[g_qd_slot]
+	cmp	eax,[r15+QC_SOCK]
+	jne	.stays
+	call	qc_peer_moved			; ZF: same address
+	jz	.stays
+	or	dword [r15+QC_FL2],QF2_PFIRST
+	jmp	.moved
+.stays:
 	cmp	dword [rsp+QP_ACKEL],0
 	je	.out
 	; the client's Initial or Handshake again (its hello retransmitted, a
@@ -3778,6 +3806,12 @@ qc_send:
 	push	r14
 	push	r15
 	qc_regs
+	test	dword [r15+QC_FL2],QF2_PFIRST	; a new path during the handshake: its
+	jz	@f				; challenge first (qc_packet's .handshaking)
+	and	dword [r15+QC_FL2],not QF2_PFIRST
+	mov	ecx,QL_APP
+	call	qc_build
+@@:
 	xor	r12d,r12d
 .level:
 	cmp	r12d,3

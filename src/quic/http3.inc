@@ -210,6 +210,7 @@ QF2_PCHAL	:= 16				; PATH_CHALLENGE (a new path to validate)
 QF2_MSD		:= 8				; some stream has a MAX_STREAM_DATA
 QF2_NCID	:= 32				; NEW_CONNECTION_IDs (QC_CIDS)
 QF2_PALT	:= 64				; PATH_RESPONSE on another path (QC_ALT_*)
+QF2_PFIRST	:= 128				; that PATH_CHALLENGE before the other levels' packets
 
 H3_WINDOW	:= 49152			; a request stream's window (the queue holds it)
 QC_WINDOW	:= 1048576			; the connection's
