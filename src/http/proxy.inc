@@ -851,7 +851,7 @@ http_line_one:
 ; due (few, and only on routes that ask for this). Their heads wait where they
 ; were read, so they are parsed again; no read is posted meanwhile: a client
 ; that goes is seen after.
-FD_MAX		:= 1024
+FD_MAX		:= 16384			; (32000 clients each held 10 ms: 4000 a worker)
 FD_GRAIN	:= 200				; µs: looks through the table no more often
 FD_AT		:= 0				; q: µs
 FD_SESS		:= 8				; d
