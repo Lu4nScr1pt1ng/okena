@@ -3825,7 +3825,9 @@ http_resp_head:
 	call	.out_append
 .zipped:
 	mov	dword [r15+H_RBODY],BK_NONE	; (sent, the exchange is over)
-	jmp	.send_head
+	call	zip_done			; its context back now, not when the send
+	jmp	.send_head			; completes (io_uring): the next answer
+						; takes it while it is in the cache
 ; rdi/esi: after what OUT holds
 .out_append:
 	mov	ecx,esi
