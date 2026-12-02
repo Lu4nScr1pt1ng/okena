@@ -52,7 +52,7 @@ alx_rec:
 	cmp	qword [g_alx_base],0
 	je	.none
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	cmp	dword [g_listeners+rcx+LS_ALOG],0

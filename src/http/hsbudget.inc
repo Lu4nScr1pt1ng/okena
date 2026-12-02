@@ -84,7 +84,7 @@ http_tls_hello_budget:
 	shl	eax,HSQ_SHIFT
 	lea	rcx,[g_hs_queue+rax]
 	mov	[rcx],ebx
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[rcx+4],eax
 	push	rcx
@@ -140,7 +140,7 @@ hs_drain:
 	shl	eax,HSQ_SHIFT
 	lea	r12,[g_hs_queue+rax]
 	mov	ebx,[r12]
-	call	session_ptr			; still the session that queued?
+	sess_ptr			; still the session that queued?
 	mov	ecx,[r12+4]
 	cmp	ecx,[rax+S_GEN]
 	jne	.next

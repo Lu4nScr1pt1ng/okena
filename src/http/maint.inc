@@ -255,7 +255,7 @@ maint_check:
 	jne	.route
 .applies:
 	; the listener's own rules: who and what still goes through
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	eax,[g_listeners+rax+LS_MAINT]
@@ -321,7 +321,7 @@ maint_check:
 	; its page and its Retry-After, for http_error
 	mov	dword [g_ep_retry],MAINT_RETRY
 	mov	qword [g_ep_force],g_eps	; (the text, g_eps[0])
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	eax,[g_listeners+rax+LS_MAINT]

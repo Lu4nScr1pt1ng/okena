@@ -959,7 +959,7 @@ cd_serve:
 	mov	dword [rax+HB_ZCP],0		; (no pipe yet: zc.inc)
 	inc	qword [g_st_cd_hits]
 	mov	qword [rax+HB_HT0],0
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_CACHED
 	mov	dword [rax+S_SERVER],NIL
 	mov	qword [r15+H_UPT0],0

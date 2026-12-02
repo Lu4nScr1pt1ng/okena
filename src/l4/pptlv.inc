@@ -281,7 +281,7 @@ ppt_take:
 	rep	movsq
 	pop	rdi
 	push	rdi
-	call	session_ptr
+	sess_ptr
 	pop	rdi
 	mov	eax,[rax+S_GEN]
 	mov	[rdi+PV_GEN],eax
@@ -299,7 +299,7 @@ ppt_rec:
 	cmp	dword [rax+PV_HAS],0
 	je	.none
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	pop	rax
 	cmp	ecx,[rax+PV_GEN]
@@ -328,7 +328,7 @@ ppt_inherit:
 	mov	rsi,rax
 	mov	ecx,PV_SIZE / 8
 	rep	movsq
-	call	session_ptr
+	sess_ptr
 	pop	rdi
 	mov	eax,[rax+S_GEN]
 	mov	[rdi+PV_GEN],eax

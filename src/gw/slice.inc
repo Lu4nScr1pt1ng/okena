@@ -144,7 +144,7 @@ slice_prepare:
 	lea	rsi,[g_ck]
 	mov	ecx,32
 	rep	movsb
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_SLICE
 	clc
 	ret
@@ -216,7 +216,7 @@ slice_fetch:
 ; for, and g_c_skip, g_c_take for this slice. Keeps rbx, r12-r15.
 slice_fix:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SLICE
 	pop	rax
 	jz	.none
@@ -619,7 +619,7 @@ slice_try:
 	mov	[g_fd_next],rax
 .armed:
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	mov	eax,[rax+S_GEN]
 	mov	[g_fd+rcx+FD_GEN],eax
@@ -659,7 +659,7 @@ slice_try:
 
 ; fault_flush: a read that waits for its slice (ebx, r15)
 slice_poll:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SLICE
 	jz	.none
 	jmp	slice_try
@@ -810,7 +810,7 @@ slice_copy_key:
 	mov	eax,[rax+HB_SPLIT]
 	test	eax,eax
 	jz	.none
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_CREF
 	jz	.none
 	cmp	dword [r12+CA_SLICE],0

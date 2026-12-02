@@ -338,7 +338,7 @@ idem_check:
 	mov	[rdx+HB_CW],eax
 	mov	dword [rdx+HB_CPOS],0
 	mov	dword [rdx+HB_CPASS],0
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_IDEMF
 .on:
 	xor	eax,eax
@@ -391,7 +391,7 @@ idem_replay:
 	jnz	@f
 	or	dword [r15+H_FLAGS],HX_CLOSE	; (its body is not read)
 @@:
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_IDEMS
 	mov	dword [rax+S_SERVER],NIL
 	mov	qword [r15+H_UPT0],0
@@ -441,7 +441,7 @@ idem_mine:
 
 ; g_hm = the answer's head: ebx, r15
 idem_head:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_IDEMF
 	jz	.none
 	mov	eax,[g_hm+HM_STATUS]
@@ -584,7 +584,7 @@ idem_tee:
 
 ; the answer has gone: ebx, r15. It is kept for its ttl.
 idem_commit:
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_IDEMF
 	call	idem_mine
 	jne	.out
@@ -639,7 +639,7 @@ idem_commit:
 
 ; the backend surely did not do it: ebx, r15. The key is free again.
 idem_release:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_IDEMF
 	jz	.none
 	and	dword [rax+S_FLAGS],not SF_IDEMF

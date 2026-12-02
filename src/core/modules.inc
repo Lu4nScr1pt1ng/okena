@@ -276,7 +276,7 @@ mod_buf_of:
 	cmp	[g_mod_bown+rax*4],ecx
 	jne	.none
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	pop	rax
 	cmp	[g_mod_bgen+rax*4],ecx
@@ -311,7 +311,7 @@ mod_buf_get:
 	jz	.take
 	push	rbx
 	lea	ebx,[rax-1]
-	call	session_ptr
+	sess_ptr
 	mov	edx,[rax+S_GEN]
 	cmp	edx,[g_mod_bgen+rcx*4]
 	jne	.stale
@@ -336,7 +336,7 @@ mod_buf_get:
 .take:
 	lea	eax,[rbx+1]
 	mov	[g_mod_bown+rcx*4],eax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[g_mod_bgen+rcx*4],eax
 	mov	dword [g_mod_bfill+rcx*4],0
@@ -457,7 +457,7 @@ mod_request:
 	add	rdi,HB_OUT + MOD_HEAD_ROOM	; after the head's room (no copy after)
 	push	rax				; an HTTP/2 stream: in the worker's g_mod_scr
 	push	rdi				; instead, written and taken while in the
-	call	session_ptr			; cache (each stream's own buffer is a cold
+	sess_ptr			; cache (each stream's own buffer is a cold
 	test	dword [rax+S_FLAGS],SF_H2S	; one; what its connection cannot take at
 	pop	rdi				; once moves there after)
 	pop	rax
@@ -718,7 +718,7 @@ mod_unchunk:
 ; response's trailers go (HB_TRAIL, CK_TLEN: h2_trailers_out sends them)
 MOD_TR_MAX	:= CK_TRAIL_MAX - 256		; (HB_TRAIL's end holds a request's validators)
 mod_trailers:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S
 	jz	.out
 	mov	ecx,[g_mod_trlen]
@@ -782,7 +782,7 @@ mod_answer:
 	push	rax
 	cmp	dword [r15+H_RIDLEN],0		; an id, for what reads it: the access
 	jne	@f				; log, a trace, an addon (the answer
-	call	session_ptr			; itself carries none)
+	sess_ptr			; itself carries none)
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	cmp	dword [g_listeners+rax+LS_ALOG],0

@@ -255,7 +255,7 @@ mkdir_p:
 acme_redirect:
 	cmp	dword [g_plan_acme+ACM_REDIRN],0
 	je	.no
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	cmp	dword [g_listeners+rcx+LS_TLS],0

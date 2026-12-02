@@ -85,7 +85,7 @@ end macro
 ; ebx = session: session_uncount for it (that one wants r12 = its record)
 h2u_uncount:
 	push	r12
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	call	session_uncount
 	pop	r12
@@ -99,7 +99,7 @@ h2u_uncount:
 h2u_connect:
 	push	r12
 	push	r13
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	h_rec
 	call	pick_key_http
@@ -191,7 +191,7 @@ h2u_find:
 	test	ebx,ebx
 	jz	.next
 	dec	ebx
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[g_h2ug+r12*4]
 	cmp	[rax+S_GEN],ecx
 	jne	.stale
@@ -252,7 +252,7 @@ h2u_new:
 	jnz	@b
 	jmp	.none
 @@:
-	call	session_ptr
+	sess_ptr
 	mov	r14,rax				; the asking session
 	call	session_alloc
 	cmp	eax,NIL
@@ -261,7 +261,7 @@ h2u_new:
 	mov	ecx,[r14+S_LST]
 	inc	dword [g_ls_active+rcx*4]
 	inc	dword [g_active]
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING
 	mov	dword [rax+S_INFL],0
 	mov	dword [rax+S_FLAGS],SF_H2U
@@ -486,7 +486,7 @@ h2uc_closing:
 ; its stream is reset unless it ended both ways, it leaves the table and
 ; the waiting list. Keeps rbx and r12-r15.
 h2u_detach:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jz	.ret
 	and	dword [rax+S_FLAGS],not SF_UPH2
@@ -1140,7 +1140,7 @@ h2u_head_out:
 	mov	[r8+S2_SESS],ebp
 	push	rbx
 	mov	ebx,ebp
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	ecx,[rax+S_GEN]
 	mov	[r8+S2_GEN],ecx
@@ -1345,7 +1345,7 @@ h2u_block_done:
 	cmp	edi,NIL
 	je	.out				; reset or gone: decoded, dropped
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r8+S2_GEN]
 	jne	.stale

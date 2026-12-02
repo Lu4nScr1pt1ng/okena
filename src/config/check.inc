@@ -2305,19 +2305,68 @@ RM_OTHER	:= 128
 enumdef e_logdest, 'stdout', 'stderr', 'off'
 enumdef method_names, 'GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'
 
-; rdi/esi = method name. eax = its bit.
+; rdi/esi = method name. eax = its bit (method_names, compared whole: twice
+; a request). Keeps all but rax, rdx.
 method_bit:
-	lea	rdx,[method_names]
-	call	list_index
-	test	eax,eax
-	js	.other
-	mov	ecx,eax
-	mov	eax,1
-	shl	eax,cl
+	cmp	esi,3
+	je	.l3
+	cmp	esi,4
+	je	.l4
+	cmp	esi,6
+	je	.l6
+	cmp	esi,7
+	je	.l7
+	cmp	esi,5
+	jne	.other
+	cmp	dword [rdi],'PATC'
+	jne	.other
+	cmp	byte [rdi+4],'H'
+	jne	.other
+	mov	eax,RM_PATCH
+	ret
+.l3:
+	movzx	eax,word [rdi]
+	movzx	edx,byte [rdi+2]
+	shl	edx,16
+	or	eax,edx
+	cmp	eax,'GET'
+	je	.get
+	cmp	eax,'PUT'
+	jne	.other
+	mov	eax,RM_PUT
+	ret
+.get:
+	mov	eax,RM_GET
+	ret
+.l4:
+	mov	eax,[rdi]
+	cmp	eax,'HEAD'
+	je	.head
+	cmp	eax,'POST'
+	jne	.other
+	mov	eax,RM_POST
+	ret
+.head:
+	mov	eax,RM_HEAD
+	ret
+.l6:
+	cmp	dword [rdi],'DELE'
+	jne	.other
+	cmp	word [rdi+4],'TE'
+	jne	.other
+	mov	eax,RM_DELETE
+	ret
+.l7:
+	cmp	dword [rdi],'OPTI'
+	jne	.other
+	cmp	dword [rdi+3],'IONS'
+	jne	.other
+	mov	eax,RM_OPTIONS
 	ret
 .other:
 	mov	eax,RM_OTHER
 	ret
+assert RM_GET = 1 & RM_HEAD = 2 & RM_POST = 4 & RM_PUT = 8 & RM_DELETE = 16 & RM_PATCH = 32 & RM_OPTIONS = 64
 
 ; rdi = route node. eax = the methods it names, 0 when none (any).
 route_methods:

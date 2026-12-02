@@ -390,7 +390,7 @@ queue_wait:
 	jnz	.no
 	cmp	dword [g_fd_n],FD_MAX - 1
 	jae	.no
-	call	session_ptr
+	sess_ptr
 	mov	r8d,[rax+S_POOL]
 	mov	r9d,[rax+S_GEN]
 	; its time
@@ -436,7 +436,7 @@ queue_wait:
 	push	r10
 	call	h_upclose
 	h_rec
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	rax,[rsp]
 	call	fault_hold			; until its time is up, if nothing comes
@@ -567,7 +567,7 @@ queue_serve:
 	mov	r8,rdx
 	shr	r8,32
 	push	rax
-	call	session_ptr
+	sess_ptr
 	cmp	[rax+S_GEN],r8d
 	jne	.dead
 	cmp	dword [rax+S_STATE],ST_OPEN

@@ -375,7 +375,7 @@ h2_start:
 	push	rdi
 	h_rec
 	call	lend_unlend			; (its tables live in its own slot)
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_H2C
 	mov	edi,ebx
 	call	ph_disarm
@@ -652,7 +652,7 @@ h2_drain_tick:
 .next:
 	cmp	ebx,[g_sess_hwm]
 	jae	.done
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2C
 	jz	.skip
 	cmp	dword [rax+S_STATE],ST_OPEN
@@ -679,7 +679,7 @@ h2_drain_tick:
 ; close the connection when it is over. ebx = the connection.
 h2_pump:
 	c2_regs
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	call	h2_want_send
@@ -737,7 +737,7 @@ h2_want_send:
 	inc	dword [g_h2fl_n]
 	or	dword [r13+C2_FLAGS],C2F_FLUSHQ
 	mov	[g_h2fl+rax*8],ebx
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	mov	eax,[g_h2fl_n]
 	mov	[g_h2fl+rax*8-4],ecx
@@ -759,7 +759,7 @@ h2_flush:
 	mov	ebx,[g_h2fl+r12*8]
 	mov	ecx,[g_h2fl+r12*8+4]
 	inc	r12d
-	call	session_ptr
+	sess_ptr
 	cmp	[rax+S_GEN],ecx
 	jne	.next				; gone (or another session now)
 	cmp	dword [rax+S_STATE],ST_OPEN
@@ -1236,7 +1236,7 @@ h2_side:
 
 ; c2 registers: eax = the socket (epoll), keeps the rest but rdx
 h2_fd:
-	call	session_ptr
+	sess_ptr
 	test	dword [r13+C2_FLAGS],C2F_CLIENT
 	jnz	@f
 	mov	eax,[rax+S_CLIENT]
@@ -1445,7 +1445,7 @@ h2_ep_event:
 	and	dword [r13+C2_FLAGS],not (C2F_EPOUT or C2F_SEND)
 	call	h2_send
 	pop	rdi
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	c2_regs
@@ -1496,7 +1496,7 @@ h2_ep_event:
 	jmp	h2_drop
 .data:
 	call	h2_received
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	c2_regs
@@ -1512,7 +1512,7 @@ h2_ep_event:
 h2_process:
 	push	r12
 .next:
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.done
 	test	dword [r13+C2_FLAGS],C2F_CLOSING
@@ -2390,7 +2390,7 @@ http_parse_head:
 	mov	rbp,rdx
 	; the connection's buffer, when it is still the stream's
 	mov	ebx,[r15+H_H2C]
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r15+H_H2CG]
 	jne	.parse_plain
@@ -3040,7 +3040,7 @@ h2_stream_new:
 	cmp	eax,NIL
 	je	.refused
 	mov	[rsp+H2N_SESS],eax
-	call	session_ptr			; the connection's
+	sess_ptr			; the connection's
 	mov	r12,rax
 	mov	ecx,[r12+S_LST]
 	inc	dword [g_ls_active+rcx*4]
@@ -3048,7 +3048,7 @@ h2_stream_new:
 	mov	edi,[rsp+H2N_SESS]
 	push	rbx
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	dword [rax+S_INFL],0
@@ -3350,7 +3350,7 @@ h2_stream_new:
 	mov	[r8+S2_SESS],eax
 	push	rbx
 	mov	ebx,eax
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	ecx,[rax+S_GEN]
 	mov	[r8+S2_GEN],ecx

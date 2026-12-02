@@ -517,7 +517,7 @@ ep_dispatch:
 	and	r9d,0xFFFFFF
 	mov	ebx,esi
 	mov	[g_cur_sess],ebx		; (for quarantine.inc, should it crash)
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	and	ecx,0xFFFFFF
 	cmp	ecx,r9d
@@ -543,7 +543,7 @@ ep_dispatch:
 	mov	edi,ebx
 	mov	esi,r13d			; destination side
 	call	ep_resume
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.stale
 .readable:
@@ -715,7 +715,7 @@ ep_accept:
 	mov	dword [g_ep_acc_n+r13*4],0	; load comes): they go round the workers
 	call	ep_lrotate
 @@:
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING
 	mov	dword [rax+S_FLAGS],0
 	mov	[rax+S_CLIENT],r14d
@@ -740,7 +740,7 @@ ep_accept:
 	imul	rax,r13,LS_SIZE
 	test	dword [g_listeners+rax+LS_FLAGS],LSF_PEER
 	jz	.connect
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_PEER
 	call	peer_ptr
 	mov	rdi,rax
@@ -815,7 +815,7 @@ ep_accept:
 ; ebx = session, edx = kind. rdx = epoll data. Keeps edi, esi.
 ep_session_data:
 	shl	rdx,56
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	and	eax,0xFFFFFF
 	shl	rax,32
@@ -845,7 +845,7 @@ ep_connect:
 	push	r12
 	push	r13
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	inc	dword [r12+S_TRIES]
 	call	session_uncount
@@ -1043,7 +1043,7 @@ ep_connect_deadlines:
 	mov	ebx,[g_cl_head+r12*4]
 	cmp	ebx,NIL
 	je	.next
-	call	session_ptr
+	sess_ptr
 	mov	rcx,[rax+S_DEADLINE]
 	cmp	rcx,[g_now_ms]
 	ja	.next
@@ -1063,7 +1063,7 @@ ep_connect_deadlines:
 ep_connect_result:
 	push	rbx
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	sub	rsp,16
 	mov	dword [rsp],0
 	mov	dword [rsp+8],4
@@ -1103,12 +1103,12 @@ ep_connected:
 	push	rbx
 	mov	ebx,edi
 	call	connect_list_remove
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	edi,[rax+S_SERVER]
 	call	server_ok
 	call	sv_connect_sample
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	cmp	dword [g_listeners+rcx+LS_KIND],LK_HTTP
@@ -1120,7 +1120,7 @@ ep_connected:
 	mov	byte [g_uptls_ok+rbx],0
 	; a PROXY protocol header goes first; on a fresh connection it fits
 	; the send buffer, so one write sends it all or the session ends
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	test	dword [g_listeners+rcx+LS_FLAGS],LSF_PP_V1 or LSF_PP_V2
@@ -1142,7 +1142,7 @@ ep_connected:
 .relay:
 	; a TLS pool: its handshake now (after the PROXY header, in the clear),
 	; then back here (ep_l4_go)
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_POOL]
 	imul	rcx,rcx,PL_SIZE
 	cmp	dword [g_pools+rcx+PL_TLS],0
@@ -1155,7 +1155,7 @@ ep_connected:
 @@:
 	; tls passthrough: the ClientHello read before connecting goes first
 	; (a fresh connection's buffer takes it whole, as the PROXY header)
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_PREFIX
 	jz	.pump
 	and	dword [rax+S_FLAGS],not SF_PREFIX
@@ -1179,7 +1179,7 @@ ep_connected:
 	mov	edi,ebx
 	mov	esi,EK_CLIENT
 	call	ep_pump
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	@f
 	mov	edi,ebx
@@ -1200,7 +1200,7 @@ ep_connect_failed:
 	push	r12
 	mov	ebx,edi
 	call	connect_list_remove
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	mov	edi,[r12+S_SERVER]
 	call	server_failed
@@ -1215,7 +1215,7 @@ ep_connect_failed:
 	call	ep_connect
 	jmp	.out
 .give_up:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	cmp	dword [g_listeners+rcx+LS_KIND],LK_HTTP
@@ -1311,7 +1311,7 @@ ep_wake_waiters:
 	je	.upstream
 	call	ep_buf_available
 	jc	.done
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_WAIT_C]
 	mov	[g_waitq_c_head],ecx
 	test	dword [rax+S_FLAGS],SF_C_WAIT
@@ -1327,7 +1327,7 @@ ep_wake_waiters:
 	je	.done
 	call	ep_buf_available
 	jc	.done
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_WAIT_U]
 	mov	[g_waitq_u_head],ecx
 	test	dword [rax+S_FLAGS],SF_U_WAIT
@@ -1360,7 +1360,7 @@ ep_buf_available:
 ;   r15 = offset of the direction's BID field (LEN at +4, OFF at +8),
 ;   ebp = its EOF flag, and the waiting flag in [rsp] (pushed).
 macro ep_direction
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	mov	r13d,[r12+S_CLIENT]
 	mov	r14d,[r12+S_UPFD]
@@ -1794,7 +1794,7 @@ ep_close:
 	push	rbx
 	push	r12
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	mov	eax,[r12+S_STATE]
 	cmp	eax,ST_FREE

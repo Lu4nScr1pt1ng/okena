@@ -334,7 +334,7 @@ errpage_find:
 	call	.look
 	jnz	.out
 .listener:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	r8d,[g_listeners+rax+LS_EFIRST]

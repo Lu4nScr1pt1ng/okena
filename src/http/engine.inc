@@ -14,7 +14,7 @@ h_recv:
 	jnz	addon_replay			; (a body an addon held: from its buffer first)
 	test	byte [g_ad_rep+rbx],ADREP_F
 	jnz	fcgi_replay			; (a chunked body for FastCGI: from its spool)
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S
 	jnz	h2s_recv			; an HTTP/2 stream: its connection serves it
 	test	dword [rax+S_FLAGS],SF_H3S
@@ -34,7 +34,7 @@ h_recv_up:
 	mov	[g_up_cur],eax
 	test	byte [g_ad_rep+rbx],ADREP_P
 	jnz	addon_replay
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_CACHED
 	jnz	cache_recv			; the backend is a block of memory
 	test	dword [rax+S_FLAGS],SF_FILE
@@ -100,7 +100,7 @@ h_send:
 	add	[rax+H_XBYTES],r8
 	call	h_send_clock			; (HTTP/2 and 3 streams too: their windows)
 	push	rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H3S
 	jnz	.h3
 	test	dword [rax+S_FLAGS],SF_MIR
@@ -117,7 +117,7 @@ h_send:
 	jmp	h3s_send			; an HTTP/3 stream: frames on its connection
 .copy:
 	pop	rax				; a copy's answer: as if sent
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_HEDGE
 	jnz	hedge_send			; (or to the client, if it wins)
 	xor	eax,eax
@@ -140,7 +140,7 @@ h_pipe_holds:
 	cmp	edx,PIPE_CAP
 	ja	.no
 	push	rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H3S or SF_MIR or SF_H2S
 	pop	rax
 	jnz	.no
@@ -218,7 +218,7 @@ h_pipe_send:
 
 ; the upstream side: a socket, or a stream on an HTTP/2 connection
 h_send_up:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jz	@f
 	mov	eax,ebx				; gRPC-Web text: its body decoded first
@@ -295,7 +295,7 @@ h_sqe_fd:
 ; that server's pool when there is one.
 h_connect:
 	mov	byte [g_up_peek+rbx],0
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_POOL]
 	imul	rcx,rcx,PL_SIZE
 	lea	rdx,[g_pools]
@@ -306,7 +306,7 @@ h_connect:
 @@:
 	push	r12
 	push	r13
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	mov	dword [r12+S_STATE],ST_CONNECTING
 	h_rec
@@ -419,11 +419,11 @@ h_connect:
 ; ebx = session: its upstream connection goes to its server's pool (or
 ; is closed when the pool is full). Keeps rbx.
 h_park:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	h2u_detach			; a stream: it leaves its connection
 	push	r12
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	test	dword [r12+S_FLAGS],SF_UP_OPEN
 	jz	.done
@@ -468,11 +468,11 @@ h_stamp_gen:
 ; ebx = session: close its upstream connection (nothing in flight on it).
 ; Keeps rbx.
 h_upclose:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	h2u_detach
 	push	r12
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	test	dword [r12+S_FLAGS],SF_UP_OPEN
 	jz	.done
@@ -689,7 +689,7 @@ ep_mod:
 
 ; ebx = session, ecx = side: the socket.
 hep_fd:
-	call	session_ptr
+	sess_ptr
 	test	ecx,ecx
 	jnz	@f
 	mov	eax,[rax+S_CLIENT]
@@ -788,7 +788,7 @@ hep_try_recv:
 	je	.result
 	cmp	dword [r15+H_UPKTLS],0
 	je	.result
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_UPFD]
 	mov	r8,[r15+H_BUF]
 	lea	rax,[r8+HB_UDISC]		; iovec -> the discard buffer
@@ -854,7 +854,7 @@ hep_lend_back:
 	mov	rdi,[r15+H_BUF]
 	test	dword [rdi+HB_TS+TS_FLAGS],TF_T12 or TF_KTLS
 	jnz	.out
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2C or SF_TUNNEL
 	jnz	.out
 	add	rdi,HB_TS
@@ -930,7 +930,7 @@ hep_queue:
 	mov	[r15+H_READY],edx		; before its delivery): it carries this one
 	mov	[r15+H_RSIDE],ecx
 	mov	[r15+H_RESULT],rax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[r15+H_RGEN],eax
 	xor	r9d,r9d
@@ -1006,7 +1006,7 @@ ep_http_ready_n:
 @@:
 	mov	edx,[r15+H_READY]
 	mov	dword [r15+H_READY],0
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r15+H_RGEN]
 	jne	.next				; that session is gone

@@ -42,7 +42,7 @@ http_counted_try:
 	mov	rax,[r15+H_BUF]
 	cmp	byte [r15+H_GWEB],0
 	jne	.no
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_MIR or SF_UPH2 or SF_ZIP or SF_CFILL \
 		or SF_FILE or SF_CACHED or SF_IDEMS or SF_IDEMF or SF_SLICE or SF_HEDGE or SF_FWD \
 		or SF_CREF or SF_H2C or SF_QC or SF_TUNNEL
@@ -60,7 +60,7 @@ http_counted_try:
 	or	byte [g_sbig+rbx],SX_BIG_U	; (large buffers from the first)
 	push	r13
 	push	r14
-	call	session_ptr
+	sess_ptr
 	mov	r13,rax
 	call	bulk_want			; and reads in the loop once it can
 	pop	r14

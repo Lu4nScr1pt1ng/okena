@@ -79,7 +79,7 @@ pp_in_wanted:
 ; PROXY header. Its admission (per_source, the header sent on) waits for
 ; the address the header gives. Both engines.
 pp_in_start:
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN	; on the http machinery meanwhile,
 	or	dword [rax+S_FLAGS],SF_TLS_HS	; as a tcp session's handshake is
 	h_rec
@@ -129,7 +129,7 @@ pp_look_now:
 	call	pp_room
 	mov	edx,esi
 	mov	rsi,rdi
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_CLIENT]
 	mov	r10d,MSG_PEEK or MSG_DONTWAIT
 	xor	r8d,r8d
@@ -146,7 +146,7 @@ pp_take:
 	mov	edx,eax
 	mov	esi,[r15+H_INLEN]
 	add	rsi,[r15+H_BUF]
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_CLIENT]
 	mov	r10d,MSG_DONTWAIT
 	xor	r8d,r8d
@@ -195,7 +195,7 @@ pp_in_recv:
 	jae	.close
 	jmp	pp_in_wait
 .bad:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	inc	qword [g_st_l_ppbad+rax*8]
 .close:
@@ -211,7 +211,7 @@ pp_in_done:
 	h_rec
 	mov	dword [r15+H_STATE],0
 	mov	dword [r15+H_INLEN],0
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_TLS_HS
 	mov	r13d,[rax+S_LST]
 	call	pp_apply
@@ -224,7 +224,7 @@ pp_in_done:
 	call	tcp_tls_wanted
 	test	rax,rax
 	jnz	tcp_tls_start			; TLS first, then the upstream
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING	; as accept leaves it: the connect's
 	mov	edi,ebx					; completion is told apart by it
 	cmp	dword [g_engine],ENGINE_EPOLL

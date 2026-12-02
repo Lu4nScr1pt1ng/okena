@@ -606,7 +606,7 @@ od_park:
 	lea	rcx,[g_odw+rax]
 	mov	[rcx],ebx
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	mov	eax,[rax+S_GEN]
 	mov	[rcx+4],eax
@@ -650,7 +650,7 @@ od_tick:
 	shl	eax,4
 	lea	r12,[g_odw+rax]
 	mov	ebx,[r12]
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[r12+4]
 	cmp	ecx,[rax+S_GEN]
 	jne	.next

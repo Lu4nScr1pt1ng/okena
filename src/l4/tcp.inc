@@ -103,7 +103,7 @@ skip:
 end macro
 
 macro if_http target
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	cmp	dword [g_listeners+rax+LS_KIND],LK_HTTP
@@ -626,7 +626,7 @@ buf_release:
 	mov	ebx,[g_waitq_c_head]
 	cmp	ebx,NIL
 	je	.upstream
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_WAIT_C]
 	mov	[g_waitq_c_head],ecx
 	test	dword [rax+S_FLAGS],SF_C_WAIT
@@ -640,7 +640,7 @@ buf_release:
 	mov	ebx,[g_waitq_u_head]
 	cmp	ebx,NIL
 	je	.done
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_WAIT_U]
 	mov	[g_waitq_u_head],ecx
 	test	dword [rax+S_FLAGS],SF_U_WAIT
@@ -1351,7 +1351,7 @@ on_accept_a:
 	inc	dword [g_ls_active+r13*4]
 	inc	qword [g_st_l_accepted+r13*8]
 	inc	dword [g_active]
-	call	session_ptr
+	sess_ptr
 	mov	r15,rax
 	mov	dword [r15+S_STATE],ST_CONNECTING
 	mov	dword [r15+S_INFL],0
@@ -1434,7 +1434,7 @@ peer_admit_pp:
 	jz	.ok
 	cmp	byte [g_pp_local],0
 	jne	.build
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_CLIENT]
 	call	peer_local
 .build:
@@ -1503,7 +1503,7 @@ on_accept:
 	inc	dword [g_active]
 	mov	r13d,ebx			; listener
 	mov	ebx,r12d
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING
 	mov	dword [rax+S_INFL],0
 	mov	dword [rax+S_FLAGS],0
@@ -1714,7 +1714,7 @@ idle_expire:
 	mov	ebx,[g_ls_head+r12*4]
 	cmp	ebx,NIL
 	je	.next
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[g_tick]
 	sub	ecx,[rax+S_LAST]
 	jz	.fresh
@@ -1921,7 +1921,7 @@ sv_connect_sample:
 	push	rdx
 	push	rsi
 	push	rdi
-	call	session_ptr
+	sess_ptr
 	mov	rdx,rax
 	mov	rax,[rdx+S_T0]
 	test	rax,rax
@@ -2641,7 +2641,7 @@ session_connect:
 	push	r12
 	push	r13
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	inc	dword [r12+S_TRIES]
 	; release the previous attempt's server count
@@ -2793,7 +2793,7 @@ start_relay:
 ; ebx = session, its PROXY header (if any) sent: tls passthrough's
 ; ClientHello next, then bytes both ways.
 relay_after_pp:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_POOL]		; a TLS pool: the handshake first, then
 	imul	rcx,rcx,PL_SIZE			; the relay over kTLS (uptls.inc)
 	cmp	dword [g_pools+rcx+PL_TLS],0
@@ -2928,7 +2928,7 @@ session_uncount:
 ; Check the generation and count the completion. ebx = index,
 ; r12d = generation. rax = session, CF when stale.
 sess_complete:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	and	ecx,0xFFFFFF
 	cmp	ecx,r12d
@@ -3559,7 +3559,7 @@ on_s_send_u:
 	push	rbx
 	call	buf_release
 	pop	rbx
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_C_EOF
 	jnz	.out
 	cmp	dword [rax+S_STATE],ST_OPEN
@@ -3608,7 +3608,7 @@ on_s_send_c:
 	push	rbx
 	call	buf_release
 	pop	rbx
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_U_EOF
 	jnz	.out
 	cmp	dword [rax+S_STATE],ST_OPEN
@@ -3624,7 +3624,7 @@ on_s_send_c:
 	test	byte [g_sbig+rbx],SX_FDS
 	jz	@f
 	or	byte [g_sbig+rbx],SX_SYNC_U	; the descriptors had: reads in the loop
-	call	session_ptr
+	sess_ptr
 	mov	r13,rax
 	jmp	bulk_arm_rd_u
 @@:
@@ -3678,7 +3678,7 @@ session_close:
 	push	rbx
 	push	r12
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	cmp	dword [r12+S_STATE],ST_CLOSING
 	je	.done
@@ -3869,7 +3869,7 @@ session_maybe_free:
 	push	rbx
 	push	r12
 	mov	ebx,edi
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax
 	cmp	dword [r12+S_STATE],ST_CLOSING
 	jne	.done
@@ -3943,7 +3943,7 @@ sessions_close_all:
 .next:
 	cmp	ebx,[g_sess_hwm]
 	jae	.done
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_STATE]
 	cmp	ecx,ST_CONNECTING
 	je	.close

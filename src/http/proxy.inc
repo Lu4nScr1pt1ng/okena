@@ -581,7 +581,7 @@ hbuf_tick:
 	mov	[g_hr_head],ecx
 	mov	ebx,r8d
 	shr	r8,32
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_FREE
 	jne	.next				; taken again
 	cmp	[rax+S_GEN],r8d
@@ -627,7 +627,7 @@ end macro
 ; A new client connection: wait for its first request.
 http_start:
 	call	alx_conn_start			; (access log: no TLS seen yet)
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN	; no upstream yet: reading the request
 	h_rec
 	mov	qword [r15+H_BUF],0		; epoll: lent when its bytes come (lend_get)
@@ -704,7 +704,7 @@ http_next_request:
 .empty:
 	mov	dword [r15+H_INLEN],0
 	mov	dword [r15+H_INOFF],0
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_PH_KIND],0
 	je	@f
 	cmp	dword [rax+S_PH_KIND],PH_BODY	; (the answer's own clock: it is all sent)
@@ -884,7 +884,7 @@ fault_hold:
 	mov	[g_fd_next],rax
 .kept:
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	mov	eax,[rax+S_GEN]
 	mov	[g_fd+rcx+FD_GEN],eax
@@ -943,7 +943,7 @@ fault_flush:
 	push	r8
 	push	r9
 	push	r10
-	call	session_ptr
+	sess_ptr
 	pop	r10
 	pop	r9
 	pop	r8
@@ -1061,7 +1061,7 @@ on_fdelay:
 http_request:
 	cmp	eax,18				; "PRI * HTTP/2.0\r\n\r\n": HTTP/2 by prior
 	jne	.h1				; knowledge, where the listener takes it
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	test	dword [g_listeners+rcx+LS_FLAGS],LSF_H2
@@ -1224,7 +1224,7 @@ http_request:
 	jc	.misdirected
 	test	dword [r15+H_FLAGS],HX_MIRROR	; `auth forward` asks: not a route's
 	jz	.routing
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_FWD
 	jz	.routing
 	mov	dword [r15+H_ACT],0
@@ -1255,7 +1255,7 @@ http_request:
 	jz	.not_copy
 	mov	rax,[r15+H_BUF]
 	mov	r13d,[rax+HB_MIRS]
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_CREF
 	jz	.pool_chosen
 	call	cache_refetch
@@ -1550,7 +1550,7 @@ http_request:
 	mov	[g_retry_tokens+r13*4],ecx
 	mov	eax,r13d			; FastCGI: HB_FCGI (fastcgi.inc)
 	call	fcgi_mark
-	call	session_ptr
+	sess_ptr
 	mov	[rax+S_POOL],r13d
 	mov	dword [rax+S_TRIES],0
 	test	dword [r15+H_FLAGS],HX_HEDGE	; (a hedge: S_SERVER, the one to avoid)
@@ -1586,7 +1586,7 @@ http_request:
 	; a cleartext listener that takes HTTP/2 by prior knowledge: a first line
 	; with no HTTP version is no HTTP/1.1 either (a broken preface): closed,
 	; as RFC 9113 3.4 asks, not answered in a protocol it did not speak
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	test	dword [g_listeners+rcx+LS_FLAGS],LSF_H2
@@ -1657,7 +1657,7 @@ http_request:
 ; prefix, a longer prefix beats a shorter one, methods must match.
 ; ebx = session. eax = pool or -1.
 http_route:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	lea	rax,[g_listeners+rax]
@@ -1710,6 +1710,44 @@ http_route_on:
 	mov	esi,[r13+HM_MLEN]
 	call	method_bit
 	mov	r13d,eax			; method bit
+	; the last answer again: the same route set, method and path (up to 32
+	; bytes) find the same route (a worker's routes never change; regexes
+	; set captures, so not with any)
+	xor	r12d,r12d
+	cmp	dword [g_plan_rxroutes],0
+	jne	.lookup
+	cmp	r15d,32
+	ja	.lookup
+	inc	r12d				; (kept once found)
+	cmp	r15d,[g_rm_len]
+	jne	.lookup
+	mov	eax,[g_rset_first]
+	cmp	eax,[g_rm_first]
+	jne	.lookup
+	cmp	r13d,[g_rm_method]
+	jne	.lookup
+	vmovdqu	xmm14,[r14]			; (r14 = g_npath: room past the path)
+	vpcmpeqb xmm14,xmm14,xword [g_rm_path]
+	vmovdqu	xmm15,[r14+16]
+	vpcmpeqb xmm15,xmm15,xword [g_rm_path+16]
+	vpmovmskb eax,xmm14
+	vpmovmskb edx,xmm15
+	shl	edx,16
+	or	eax,edx
+	not	eax				; the bytes that differ
+	mov	ecx,r15d
+	mov	edx,-1
+	cmp	ecx,32
+	je	@f
+	mov	edx,1
+	shl	edx,cl
+	dec	edx
+@@:
+	test	eax,edx				; among the path's own
+	jnz	.lookup
+	mov	eax,[g_rm_route]
+	jmp	.done
+.lookup:
 	; one pass over the path: the hash state after each '/' is the hash
 	; of that prefix; the exact path is the full one
 	mov	edi,[g_rset_first]
@@ -1738,14 +1776,14 @@ http_route_on:
 	call	route_lookup
 	pop	r10
 	cmp	eax,-1
-	jne	.done
+	jne	.found
 	cmp	dword [g_plan_rxroutes],0	; then regexes, in the order written
 	je	.pfx
 	push	r10
 	call	route_regex
 	pop	r10
 	cmp	eax,-1
-	jne	.done
+	jne	.found
 .pfx:
 	dec	r10d				; then prefixes, the longest first
 	js	.none
@@ -1757,9 +1795,21 @@ http_route_on:
 	pop	r10
 	cmp	eax,-1
 	je	.pfx
-	jmp	.done
+	jmp	.found
 .none:
 	mov	eax,-1
+.found:
+	test	r12d,r12d			; kept for the next request
+	jz	.done
+	mov	[g_rm_route],eax
+	mov	[g_rm_len],r15d
+	mov	[g_rm_method],r13d
+	mov	edx,[g_rset_first]
+	mov	[g_rm_first],edx
+	vmovdqu	xmm14,[r14]
+	vmovdqu	xmm15,[r14+16]
+	vmovdqu	xword [g_rm_path],xmm14
+	vmovdqu	xword [g_rm_path+16],xmm15
 .done:
 	pop	r15
 	pop	r14
@@ -1767,6 +1817,15 @@ http_route_on:
 	pop	r12
 	pop	rbx
 	ret
+
+bss
+	align 16
+	g_rm_path	rb 32			; http_route_on: the last path looked up,
+	g_rm_len	dd ?			; its length (0: none: a path has its '/'),
+	g_rm_first	dd ?			; route set, method bit
+	g_rm_method	dd ?
+	g_rm_route	dd ?			; and what it found
+end bss
 
 ; In http_route_on: the first route of the set whose regex (~) matches the
 ; normalized path and whose methods the request's are; r13d = the method bit.
@@ -2560,7 +2619,7 @@ http_write_request_head:
 	call	copy_small
 	jmp	.host_done
 @@:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	rsi,[g_listeners+rax+LS_TEXT]
@@ -2753,7 +2812,7 @@ rid_valid:
 
 ; The upstream is connected: send the request head.
 http_connected:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2U
 	jnz	h2u_ready			; an upstream HTTP/2 connection is up
 	call	tun_connected			; a CONNECT's: 200, then the tunnel
@@ -2787,7 +2846,7 @@ http_retry_fresh:
 
 ; No server could be reached.
 http_connect_failed:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS	; a tcp session's upstream TLS: no HTTP
 	jz	@f				; to answer with, the connection goes
 	mov	edi,ebx
@@ -2802,14 +2861,14 @@ http_connect_failed:
 	jnc	@f
 	ret
 @@:
-	call	session_ptr			; no connect under way any more: the client's
+	sess_ptr			; no connect under way any more: the client's
 	mov	dword [rax+S_STATE],ST_OPEN	; events are its again (epoll drops a
 	h_rec					; connecting session's)
 	call	idem_release			; nothing reached a backend
 	mov	edi,503				; there are servers, all full
 	cmp	dword [g_pick_full],0
 	jne	http_error
-	call	session_ptr			; health says every server is down (they were
+	sess_ptr			; health says every server is down (they were
 	mov	eax,[rax+S_POOL]		; tried anyway): 503 and when to come back; a
 	call	pool_all_down			; server that refused, by itself, is a 502
 	mov	edi,502
@@ -2923,7 +2982,7 @@ http_recv_plain:
 	push	rax
 	mov	edi,ebx
 	call	idle_touch
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_PH_KIND],PH_HEAD
 	je	@f
 	mov	edi,ebx				; the first bytes of a request
@@ -2975,7 +3034,7 @@ http_recv_plain:
 	cmp	dword [r15+H_RBODY],BK_CLOSE
 	jne	.abort
 	mov	dword [r15+H_RBODY],BK_NONE
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
 	jnz	http_last_chunk
 	test	dword [r15+H_FLAGS],HX_CHUNKOUT
@@ -3116,7 +3175,7 @@ http_send_plain:
 .error_sent:
 	mov	esi,1
 	call	alog_exchange
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H3S
 	jnz	h3s_finish
 	test	dword [rax+S_FLAGS],SF_H2S
@@ -3135,7 +3194,7 @@ http_req_pump:
 	jne	.pump
 	cmp	dword [r15+H_BODY],BK_NONE
 	je	.pump
-	call	session_ptr			; the head went: HTTP/2 both ends?
+	sess_ptr			; the head went: HTTP/2 both ends?
 	mov	eax,[rax+S_FLAGS]
 	and	eax,SF_H2S or SF_UPH2
 	cmp	eax,SF_H2S or SF_UPH2
@@ -3214,7 +3273,7 @@ http_req_pump:
 	mov	edi,ebx				; the answer has begun: only a close is left
 	jmp	session_close
 @@:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jz	@f
 	mov	dword [r15+H_STATE],HS_REQ_SEND	; a stream: DATA carries it as it is
@@ -3232,7 +3291,7 @@ http_req_pump:
 	jmp	h_send
 .chunk_end:
 	mov	dword [r15+H_BODY],BK_NONE
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	http_start_response		; a stream: END_STREAM instead
 	mov	dword [r15+H_STATE],HS_REQ_SEND
@@ -3257,7 +3316,7 @@ http_duplex_pump:
 	push	r13
 	push	r14
 	push	r15
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	test	dword [rax+S_FLAGS],SF_UPH2
@@ -3419,7 +3478,7 @@ http_start_response:
 	jz	@f
 	call	fcgi_body_end			; (FastCGI: an empty FCGI_STDIN, once)
 @@:
-	call	session_ptr			; a stream upstream: the request ends
+	sess_ptr			; a stream upstream: the request ends
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jz	@f
 	h_rec
@@ -3429,7 +3488,7 @@ http_start_response:
 @@:
 	h_rec
 	mov	qword [r15+H_UPT0],0
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	cmp	dword [g_pools+rax+PL_BALANCE],BAL_PEAK_EWMA
@@ -3638,7 +3697,7 @@ http_resp_head:
 	mov	rax,[r15+H_BUF]			; (gRPC-Web text: the pump encodes it)
 	cmp	byte [r15+H_GWEB],4
 	je	.send_head
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
 	jnz	.send_head			; (http_resp_pump takes it from UP)
 	mov	ecx,[r15+H_UPLEN]
@@ -3995,7 +4054,7 @@ http_resp_pump:
 	mov	r9d,esi
 	jmp	.gweb_text
 @@:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
 	jz	.send
 	mov	r8,rdi
@@ -4014,7 +4073,7 @@ http_resp_pump:
 	mov	rax,[r15+H_BUF]
 	cmp	byte [r15+H_GWEB],4
 	je	http_last_chunk			; (gRPC-Web text: its padding, its end)
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
 	jnz	http_last_chunk
 	jmp	http_exchange_done
@@ -4055,7 +4114,7 @@ http_resp_pump:
 	mov	dword [r15+H_RBODY],BK_NONE
 	call	cache_commit
 	h_rec
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_IDEMF
 	jz	@f
 	call	idem_commit
@@ -4086,7 +4145,7 @@ http_resp_pump:
 	jnc	.send
 	jmp	http_resp_pump
 @@:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
 	jz	.plain
 .squeeze:
@@ -4111,7 +4170,7 @@ http_resp_pump:
 ; to an HTTP/2 stream (DATA frames carry the length). Keeps everything but
 ; rax.
 h_chunkout:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_HSTRM
 	jnz	@f
 	or	dword [r15+H_FLAGS],HX_CHUNKOUT
@@ -4120,7 +4179,7 @@ h_chunkout:
 
 ; The final chunk to the client, then the exchange is over.
 http_last_chunk:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_ZIP
 	jz	.not_zip
 	; the rest of it, the last chunk with it: what comes after the send is the end
@@ -4139,7 +4198,7 @@ http_last_chunk:
 	cmp	dword [r15+H_RCK+CK_TLEN],0
 	jne	gweb_trailers
 @@:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_HSTRM
 	jnz	http_exchange_done		; a stream ends with END_STREAM (and its trailers)
 	h_rec
@@ -4185,12 +4244,12 @@ http_latency_sample:
 	sub	rax,rcx
 	tsc_us
 	mov	rsi,rax
-	call	session_ptr
+	sess_ptr
 	push	rsi
 	mov	edi,[rax+S_POOL]		; `concurrency adaptive`: the pool's time
 	call	cc_observe
 	pop	rsi
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_SERVER]
 	cmp	edi,NIL
 	je	.out
@@ -4294,7 +4353,7 @@ sv_eject_secs:
 eject_share_full:
 	push	rax
 	push	rdi
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	r8,[g_pools+rax]
@@ -4331,7 +4390,7 @@ eject_share_full:
 ; Does not return when the request goes to another server.
 http_backend_status:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_SERVER]
 	cmp	edi,500
 	jae	.failing
@@ -4355,7 +4414,7 @@ http_backend_status:
 ; ebx = session: the backend closed before answering. Returns when the
 ; request may not go elsewhere.
 http_gateway_failed:
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_SERVER]
 	call	server_5xx
 	xor	esi,esi				; (reset)
@@ -4433,7 +4492,7 @@ http_may_retry:
 .why:
 	test	edx,eax
 	jz	.no
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	cmp	dword [g_retry_tokens+rax*4],RETRY_COST
 	jb	.no
@@ -4451,7 +4510,7 @@ http_retry_other:
 	inc	dword [r15+H_RETRIES]
 	or	dword [r15+H_FLAGS],HX_RETRIED or HX_AVOID
 	and	dword [r15+H_FLAGS],not (HX_REUSED or HX_UPKEEP)
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	inc	qword [g_st_l_retries+rax*8]
 	call	h_upclose
@@ -4476,7 +4535,7 @@ http_client_resolve:
 	lea	rsi,[rax+P_PEER]
 	call	peer_normalize
 	mov	[r15+H_CKIND],eax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	lea	r14,[g_listeners+rax]
@@ -4698,7 +4757,7 @@ parse_xff_ip:
 ; session. Keeps everything but rcx, rdx.
 http_count:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_MIR	; (a copy answers nobody)
 	pop	rax
 	jz	.counted
@@ -5612,7 +5671,7 @@ ph_expire:
 	mov	ebx,[g_ph_head+rcx*4]
 	cmp	ebx,NIL
 	je	.next_kind
-	call	session_ptr
+	sess_ptr
 	mov	ecx,dword [g_now_ms]
 	sub	ecx,[rax+S_PH_AT]
 	cmp	ecx,r13d
@@ -5651,7 +5710,7 @@ ph_expire:
 	mov	ebx,[g_ph_head+rcx*4]
 	cmp	ebx,NIL
 	je	.class_next
-	call	session_ptr
+	sess_ptr
 	mov	ecx,dword [g_now_ms]
 	sub	ecx,[rax+S_PH_AT]
 	cmp	ecx,r13d
@@ -5710,7 +5769,7 @@ ph_expire:
 
 ; ebx = session, esi = the PH_* that ran out.
 http_phase_expired:
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	h_rec
@@ -5779,7 +5838,7 @@ http_phase_expired:
 	; idle between requests: everything but the first page (the record's
 	; fields, and where the next request's first bytes land) goes back to
 	; the kernel; a read in flight there just faults a fresh page in
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H2C or SF_H3S or SF_QC
 	jnz	.out				; HTTP/2 and 3 keep their queues and tables
 	cmp	dword [r15+H_STATE],HS_HEAD
@@ -5817,7 +5876,7 @@ http_phase_expired:
 	cmp	dword [r15+H_STATE],HS_RESP_HEAD
 	jne	.out
 .resp_504:
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_SERVER]
 	call	server_5xx			; a silent backend counts as failing
 	mov	esi,1				; `retry on=timeout`: elsewhere
@@ -5862,14 +5921,14 @@ http_tunnel_in:
 http_tunnel_start:
 	xor	esi,esi
 	call	alog_exchange			; the 101 exchange; then bytes, unlogged
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S
 	jnz	http_h2tun_start		; a stream: no socket of its own to relay
 	or	dword [rax+S_FLAGS],SF_TUNNEL
 	h_rec					; a client of user-space TLS: the relay
 	cmp	dword [r15+H_UTLS],0		; opens and seals its records (utun.inc)
 	setne	byte [g_utun+rbx]
-	call	session_ptr
+	sess_ptr
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.epoll
 	jmp	start_relay
@@ -5879,7 +5938,7 @@ http_tunnel_start:
 	mov	esi,EK_CLIENT
 	call	ep_pump
 	pop	rbx
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	mov	edi,ebx
@@ -5939,7 +5998,7 @@ http_h2tun_pump:
 	push	r13
 	push	r14
 	push	r15
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	h_rec
@@ -5994,7 +6053,7 @@ http_h2tun_pump:
 .write:
 	push	rsi
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_UPFD]
 	pop	rdx
 	pop	rsi
@@ -6048,7 +6107,7 @@ on_h2t_send:
 http_exchange_done:
 	h_rec
 	; a file or the cache answered: okena's own (cache_finish forgets which)
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_FILE or SF_CACHED
 	jz	@f
 	or	dword [r15+H_FLAGS],HX_SELF
@@ -6073,7 +6132,7 @@ http_exchange_done:
 .drop:
 	call	h_upclose
 .next:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_HEDGE
 	jnz	hedge_done
 	test	dword [rax+S_FLAGS],SF_MIR
@@ -6133,7 +6192,7 @@ http_grpc_mark:
 ; edi = status: answer it and close. Once the response has started there
 ; is nothing honest to send: just close.
 http_error:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2U
 	jnz	h2u_failed			; (its TLS handshake failed: nobody to answer)
 	h_rec
@@ -6512,7 +6571,7 @@ http_reason:
 ; end of the answer), what comes is read and dropped until the client closes or
 ; the header timeout passes. ebx = session.
 http_linger:
-	call	session_ptr			; (whatever the backend side was doing is over:
+	sess_ptr			; (whatever the backend side was doing is over:
 	cmp	dword [rax+S_STATE],ST_CONNECTING ; the client's events are wanted, and
 	jne	@f				; epoll drops a connecting session's)
 	mov	dword [rax+S_STATE],ST_OPEN
@@ -6600,7 +6659,7 @@ http_body_limit:
 ; but rax.
 http_body_max:
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	eax,[g_listeners+rax+LS_BODYMAX]

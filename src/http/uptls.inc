@@ -44,7 +44,7 @@ HB_UDISC	:= HB_UCTL + 64			; the discarded record payload (4096)
 ; (SF_TLS_HS: epoll's events go to it), then the relay over kTLS
 ; (uptls_connected). A failure closes the connection: no HTTP to answer with.
 tcp_uptls_start:
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_TLS_HS
 	h_rec
 	mov	eax,ebx
@@ -65,7 +65,7 @@ tcp_uptls_start:
 ; the upstream is a kTLS socket now: an http exchange goes on, a tcp
 ; session's bytes go both ways
 uptls_connected:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jz	http_connected
 	and	dword [rax+S_FLAGS],not SF_TLS_HS
@@ -80,7 +80,7 @@ uptls_connected:
 
 ; reached from on_s_connect (http listeners): a plain pool goes straight on
 http_up_ready:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
@@ -94,7 +94,7 @@ http_uptls_start:
 	cmp	dword [g_no_ktls],0		; upstream TLS needs the kernel tls module
 	jne	.unavail
 	mov	r14,[r15+H_BUF]
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
@@ -113,7 +113,7 @@ http_uptls_start:
 	mov	[r15+H_UHLEN],eax
 	mov	r14,[r15+H_BUF]
 	mov	dword [r14+HB_UTC+TC_CREQ],0	; a certificate asked for: not yet
-	call	session_ptr			; and the one it would be answered with
+	sess_ptr			; and the one it would be answered with
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	mov	ecx,[g_pools+rax+PL_TLS_CID]
@@ -196,7 +196,7 @@ http_uptls_flight_in:
 	call	tlsc_verify
 	test	eax,eax
 	jz	.badcert
-	call	session_ptr			; chain to the pool's trust anchor
+	sess_ptr			; chain to the pool's trust anchor
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
@@ -229,7 +229,7 @@ http_uptls_flight_in:
 	call	cert_chain_times
 	test	eax,eax
 	jz	.badcert
-	call	session_ptr			; the host name, when an SNI is set
+	sess_ptr			; the host name, when an SNI is set
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
@@ -292,7 +292,7 @@ http_uptls_flight_in:
 	jz	.more
 	mov	[r15+H_UHLEN],eax
 	; the chain to the pool's trust anchor (the 1.2 list reframed to 1.3)
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
@@ -333,7 +333,7 @@ http_uptls_flight_in:
 	call	cert_chain_times
 	test	eax,eax
 	jz	.badcert
-	call	session_ptr			; the host name, when an SNI is set
+	sess_ptr			; the host name, when an SNI is set
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
@@ -415,7 +415,7 @@ http_uptls_fin_sent:
 
 ; epoll: the same three options, set at once on the upstream socket
 .epoll:
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_UPFD]
 	push	rdi
 	mov	esi,IPPROTO_TCP
@@ -569,7 +569,7 @@ on_h_uktls:
 ; ebx = a tcp session whose kTLS upstream has a control record next (epoll):
 ; taken with recvmsg and dropped. rax = its result (-EAGAIN: not all in yet).
 l4_ktls_drain:
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_UPFD]
 	mov	r8,rbx
 	shl	r8,H_SHIFT

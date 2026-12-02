@@ -134,7 +134,7 @@ pace_check:
 	; not yet: on the wheel
 	mov	[r8+PC_PTR],rdi
 	mov	[r8+PC_LEN],esi
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	mov	[r8+PC_GEN],ecx
 	mov	rax,[r8+PC_T0]			; (recomputed: the due ms)
@@ -316,7 +316,7 @@ pace_run:
 ; ebx = a session off the wheel, r8 = its record: its piece, if it still
 ; waits (the same session, the same state).
 pace_wake:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r8+PC_GEN]
 	jne	.out
@@ -371,7 +371,7 @@ pace_l4_note:
 	lea	r8,[r8*2+rsi]
 	shl	r8,PC_SHIFT
 	add	r8,[g_pc_base]
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	byte [r8+PC_KIND],1
 	jne	.fresh
@@ -411,7 +411,7 @@ pace_l4_note:
 ; ebx = a tcp session, esi = a direction, about to read: CF when it waits
 ; (on the wheel; pace_l4_wake reads when it is time). Keeps all but rax, rcx, rdx.
 pace_l4_wait:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	lea	rcx,[rcx*2+rsi]
 	cmp	dword [g_ls_rate+rcx*4],0
@@ -448,7 +448,7 @@ pace_l4_wait:
 ; ebx = a tcp session, esi = its direction, r8 = the record, off the wheel:
 ; its next read, if the session and the direction are still there.
 pace_l4_wake:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r8+PC_GEN]
 	jne	.out

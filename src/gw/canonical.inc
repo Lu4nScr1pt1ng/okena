@@ -29,7 +29,7 @@ end bss
 
 ; Before routing: CF clear and not back when it answered with the redirect.
 canonical_redirect:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	lea	r8,[g_listeners+rcx]

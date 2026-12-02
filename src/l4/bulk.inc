@@ -213,7 +213,7 @@ name:
 	je	maybe_free
 	test	byte [g_sbig+rbx],SX_FDREQ
 	jz	maybe_free
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	maybe_free
 	mov	r13,rax
@@ -227,7 +227,7 @@ refused:
 	test	byte [g_sbig+rbx],SX_FDREQ
 	jz	maybe_free
 	and	byte [g_sbig+rbx],not SX_FDREQ
-	call	session_ptr
+	sess_ptr
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	maybe_free
 	mov	edi,ebx
@@ -749,7 +749,7 @@ bulk_resume:
 	inc	r12d
 	mov	ebx,r14d
 	and	ebx,0x7FFFFFFF
-	call	session_ptr
+	sess_ptr
 	mov	r13,rax
 	mov	eax,[r13+S_GEN]
 	and	eax,0xFFFFFF

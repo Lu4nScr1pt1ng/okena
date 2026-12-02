@@ -470,7 +470,7 @@ zip_head:
 	; answer, so what that one left is farther back than this window starts
 	; and is passed over; and a match is the window's own bytes compared,
 	; so even a stale place cannot make a wrong one
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_ZIP
 	mov	eax,[g_z_kind]
 	inc	eax
@@ -999,7 +999,7 @@ zip_finish:
 ; the context goes back: ebx, r15
 zip_done:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_ZIP
 	pop	rax
 	mov	rax,[r15+H_BUF]

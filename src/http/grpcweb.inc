@@ -68,7 +68,7 @@ gweb_pool:
 	jne	.out
 @@:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	imul	rax,rax,PL_SIZE
 	mov	ecx,[g_pools+rax+PL_H2]
@@ -170,7 +170,7 @@ gweb_trailers:
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_OUT]
 	mov	r8,rdi
-	call	session_ptr
+	sess_ptr
 	mov	r9d,[rax+S_FLAGS]
 	and	r9d,SF_H2S or SF_H3S or SF_HSTRM
 	jnz	@f
@@ -445,7 +445,7 @@ gweb_text_out:
 	pop	r10
 	lea	rdi,[r10+GWT_ENC+16]
 	mov	esi,eax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_HSTRM
 	jnz	.out				; a stream: as it is, in DATA
 	; HTTP/1.1: a chunk, its size before it
@@ -524,7 +524,7 @@ gweb_text_end:
 	jc	.nothing
 	or	dword [r15+H_FLAGS],HX_LASTCHUNK
 	mov	dword [r15+H_STATE],HS_RESP_SEND
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_HSTRM
 	jnz	.send
 	lea	rax,[rdi+rsi]			; HTTP/1.1: the last chunk with it
@@ -535,7 +535,7 @@ gweb_text_end:
 	mov	ecx,SIDE_CLIENT
 	jmp	h_send
 .nothing:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_HSTRM
 	jnz	http_exchange_done
 	or	dword [r15+H_FLAGS],HX_LASTCHUNK

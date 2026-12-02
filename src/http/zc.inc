@@ -155,7 +155,7 @@ zc_init:
 ; ebx = session, r15 = record, its answer framed by length with body still to go:
 ; CF unless it can go without copies (and, with io_uring, the session has a pipe).
 zc_ok:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 	test	ecx,SF_ZIP or SF_H2S or SF_H3S or SF_HSTRM or SF_MIR or SF_SLICE
 	jnz	.no
@@ -217,7 +217,7 @@ zc_ok:
 macro zc_source
 	local file, done
 	mov	r8,[r15+H_BUF]
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_FILE
 	jnz	file
 	mov	edi,[g_cd_fd]
@@ -287,7 +287,7 @@ zc_send:
 	inc	dword [rax+HB_ZCF]
 .out_only:
 	; room on the socket first
-	call	session_ptr
+	sess_ptr
 	push	rax
 	call	ring_get_sqe
 	pop	rdx
@@ -537,7 +537,7 @@ zc_ep_try:
 	sub	r12,rax
 	mov	r8,[r15+H_BUF]
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	rcx,rax
 	pop	rax
 	test	dword [rcx+S_FLAGS],SF_FILE
@@ -576,7 +576,7 @@ zc_fd_send:
 	mov	ecx,[rax+HB_ZCP]
 	and	ecx,ZCP_FDM
 	jnz	.poll
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_RAW
 	jz	.install
 	mov	ecx,[rax+S_CLIENT]
@@ -698,7 +698,7 @@ on_zc_poll:
 	sub	r12,rax
 	mov	r8,[r15+H_BUF]
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	rcx,rax
 	pop	rax
 	test	dword [rcx+S_FLAGS],SF_FILE

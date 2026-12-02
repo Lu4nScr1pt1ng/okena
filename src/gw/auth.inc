@@ -407,7 +407,7 @@ auth_emit:
 mtls_check:
 	push	r13
 	mov	r13,[r15+H_BUF]
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S
 	jz	@f
 	mov	r13d,[r15+H_H2C]		; a stream: its connection's

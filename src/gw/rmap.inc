@@ -388,7 +388,7 @@ hold_wait:
 	jbe	.no
 	call	h_upclose			; (as http_retry_fresh: what the try left)
 	h_rec
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	eax,HOLD_POLL
 	call	fault_hold
@@ -403,7 +403,7 @@ hold_wait:
 hold_again:
 	cmp	dword [r15+H_STATE],HS_FAULT
 	jne	.none
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_TRIES],0
 	and	dword [r15+H_FLAGS],not (HX_NOPOOL or HX_AVOID)
 	mov	dword [r15+H_STATE],HS_CONNECT

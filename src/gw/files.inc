@@ -756,7 +756,7 @@ fs_head_ready:
 	jnz	@f
 	or	dword [r15+H_FLAGS],HX_CLOSE	; (its body is not read)
 @@:
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_CACHED
 	mov	dword [rax+S_SERVER],NIL
 	mov	qword [r15+H_UPT0],0
@@ -1010,7 +1010,7 @@ fs_serve:
 	mov	rax,[r15+H_BUF]
 	mov	dword [rax+HB_ZCP],0		; (no pipe yet: zc.inc)
 	push	rdi
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_FILE
 	pop	rdi
 	jmp	.send
@@ -1045,7 +1045,7 @@ fs_serve:
 	jnz	@f
 	or	dword [r15+H_FLAGS],HX_CLOSE
 @@:
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_SERVER],NIL
 	mov	qword [r15+H_UPT0],0
 	mov	rax,[r15+H_BUF]
@@ -1415,7 +1415,7 @@ fm_keep:
 ; not when its bytes must pass through here (a cache filling, compression,
 ; a copy). CF: not one of those.
 fm_direct:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 	test	ecx,SF_FILE
 	jz	.no
@@ -1461,7 +1461,7 @@ end bss
 fm_head_body:
 	cmp	dword [r15+H_UTLS],0
 	je	.no
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 	test	ecx,SF_FILE
 	jz	.no
@@ -2072,7 +2072,7 @@ file_recv:
 
 ; the end of a file's answer, or of its session: ebx, r15
 file_done:
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_FILE
 	mov	rax,[r15+H_BUF]
 	mov	edi,[rax+HB_FFD]

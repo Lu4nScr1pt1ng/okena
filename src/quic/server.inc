@@ -1870,7 +1870,7 @@ qh_add:
 	mov	[g_qh+rdx],rax
 	lea	ecx,[rbx+1]
 	mov	[g_qh+rdx+8],ecx
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	mov	[g_qh+rdx+12],ecx
 	ret
@@ -1949,7 +1949,7 @@ qc_new:
 	mov	ebx,eax
 	mov	r12d,[rbp+QD_SLOT]
 	mov	r12d,[g_qs_lst+r12*4]		; its listener
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	dword [rax+S_INFL],0
 	mov	dword [rax+S_FLAGS],SF_QC
@@ -4809,7 +4809,7 @@ qs_flush:
 	mov	ebx,eax
 	shr	rax,32
 	push	rax
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	cmp	[rax+S_GEN],ecx
 	jne	.next
@@ -4875,7 +4875,7 @@ qs_tick:
 .pto:
 	test	dword [r15+QC_FLAGS],QF_VALID	; an address never proven and nothing
 	jnz	@f				; from it for QUIC_UNVAL_IDLE: gone, without
-	call	session_ptr			; a word. A flood's leftovers would hold
+	sess_ptr			; a word. A flood's leftovers would hold
 	mov	ecx,[g_tick]			; the Retry mode (QUIC_RETRY_AT) for the
 	sub	ecx,[rax+S_LAST]		; idle timeout; a live client sends its
 	cmp	ecx,QUIC_UNVAL_SLOW		; Initial again at 1, 2, 4 s (its probes)
@@ -5179,7 +5179,7 @@ qc_closing:
 	qc_regs
 	test	dword [r15+QC_FLAGS],QF_LINKED
 	jz	.out
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r15+QC_GEN]
 	jne	.out

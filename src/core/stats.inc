@@ -15,7 +15,7 @@ OM_SIZE		:= 16
 ; ebx = session: one refusal of that kind on its listener. Keeps all.
 macro refused why
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	eax,eax,REF_N
 	inc	qword [g_st_l_refused+rax*8+why*8]

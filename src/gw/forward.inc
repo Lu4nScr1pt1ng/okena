@@ -58,7 +58,7 @@ fwd_check:
 	jz	.first
 	mov	r8d,[rax+HB_FGEN]
 	mov	r9,rax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	cmp	eax,r8d
 	mov	rax,r9
@@ -131,13 +131,13 @@ fwd_check:
 	mov	[r14+H_INLEN],edi
 	mov	[r14+H_INOFF],edi
 	; they know each other
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[rdx+HB_HPS],ebx
 	mov	[rdx+HB_HPG],eax
 	push	rbx
 	mov	ebx,r13d
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	eax,[rax+S_GEN]
 	mov	rdx,[r15+H_BUF]
@@ -366,7 +366,7 @@ fwd_answer:
 	test	dword [r15+H_FLAGS],HX_MIRROR
 	jz	.none
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 	pop	rax
 	test	ecx,SF_FWD
@@ -445,7 +445,7 @@ fwd_verdict:
 	add	rdx,[g_http_base]
 	mov	rdx,[rdx+H_BUF]
 	mov	[rdx+HB_FST],edi
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	mov	[rdx+HB_FGEN],ecx
 	; its time becomes now: what stays in the table is only what waits

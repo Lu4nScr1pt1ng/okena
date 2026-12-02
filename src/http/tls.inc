@@ -87,7 +87,7 @@ cstring env_okena_ktls, 'OKENA_KTLS='
 ; ebx = session: rax = its listener's credentials (a TL entry), or 0 when
 ; the listener has no tls. Keeps everything but rax and rcx.
 http_tls_cred:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	eax,[g_listeners+rax+LS_TLS]
@@ -102,7 +102,7 @@ http_tls_cred:
 ; ebx = session: rax = nonzero when its tcp listener has tls (termination
 ; or passthrough). Keeps everything but rax and rcx.
 tcp_tls_wanted:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	ecx,[g_listeners+rax+LS_PT]
@@ -114,7 +114,7 @@ tcp_tls_wanted:
 ; handshake runs on the http machinery (this file), then the session goes
 ; on as an L4 one over kTLS. The header timeout bounds the handshake.
 tcp_tls_start:
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN	; no upstream yet
 	or	dword [rax+S_FLAGS],SF_TLS_HS
 	h_rec
@@ -130,7 +130,7 @@ tcp_tls_start:
 	mov	edi,ebx
 	mov	esi,PH_HEAD
 	call	ph_arm
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	h_rec
@@ -146,10 +146,10 @@ http_tls_start:
 	mov	ecx,TS_SIZE
 	xor	eax,eax
 	rep	stosb
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jnz	@f				; tcp: no application protocol to name
-	call	session_ptr			; `http2 on`, `alpn`: what ALPN may name
+	sess_ptr			; `http2 on`, `alpn`: what ALPN may name
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	eax,[g_listeners+rax+LS_FLAGS]
@@ -169,7 +169,7 @@ http_tls_start:
 	mov	rdx,[r15+H_BUF]
 	mov	[rdx+HB_TS+TS_FLAGS],ecx
 @@:
-	call	session_ptr			; `versions 1.2`: 1.3 not taken
+	sess_ptr			; `versions 1.2`: 1.3 not taken
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	test	dword [g_listeners+rax+LS_FLAGS],LSF_NO13
@@ -177,7 +177,7 @@ http_tls_start:
 	mov	rax,[r15+H_BUF]
 	or	dword [rax+HB_TS+TS_FLAGS],TF_NO13
 @@:
-	call	session_ptr			; `client_ca`
+	sess_ptr			; `client_ca`
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	ecx,[g_listeners+rax+LS_CCA]
@@ -238,7 +238,7 @@ tls_count:
 	ja	@f
 	call	alx_tls				; (access log: its version)
 @@:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	lea	ecx,[rcx*4]
 	add	ecx,edx
@@ -286,7 +286,7 @@ http_tls_hello_go:
 	je	od_park				; an on-demand certificate is coming
 	cmp	eax,TH_TLS12
 	jne	@f
-	call	session_ptr			; `versions 1.3`: a 1.2 client refused
+	sess_ptr			; `versions 1.3`: a 1.2 client refused
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	test	dword [g_listeners+rax+LS_FLAGS],LSF_NO12
@@ -580,7 +580,7 @@ http_tls_fin_keys:
 	; http listeners keep the records here unless `ktls on`: for request
 	; and response traffic the kernel's records cost more (docs/BENCHMARK.md);
 	; a tcp listener's bytes go through the kernel and need its TLS
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jnz	.kernel
 	mov	eax,[rax+S_LST]
@@ -711,7 +711,7 @@ http_tls_fin_keys:
 	ret
 
 .epoll:
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_CLIENT]
 	push	rdi
 	mov	esi,IPPROTO_TCP
@@ -812,7 +812,7 @@ http_tls_established:
 	mov	ecx,2 * KTLS_SLOT
 	call	secure_zero
 	pop	rcx
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jnz	.tcp
 	h_rec
@@ -831,7 +831,7 @@ http_tls_established:
 	mov	dword [r15+H_STATE],0
 	mov	edi,ebx
 	call	ph_disarm
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING	; as accept leaves it: the connect's
 	mov	edi,ebx					; completion is told apart by it
 	cmp	dword [g_engine],ENGINE_EPOLL
@@ -959,7 +959,7 @@ tls_serve_check:
 
 ; ebx = session, r15 = record, the handshake done: records here from now on.
 http_utls_start:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jnz	http_tls_close			; tcp: kTLS or nothing (refused at the start)
 	mov	rdi,[r15+H_BUF]
@@ -1396,7 +1396,7 @@ utls_tx_done:
 ; connection. Sealed here and sent raw (records here), or handed to the kernel
 ; as an alert record (kTLS); then HS_TLS_ALERT closes it.
 http_close_notify:
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 	test	ecx,SF_H2S or SF_H3S or SF_MIR or SF_H2C or SF_TLS_HS or SF_TUNNEL
 	jnz	.plain
@@ -1472,7 +1472,7 @@ http_close_notify:
 	jmp	h_sqe_fd
 .ktls_epoll:
 	; epoll: at once, not waiting (sendmmsg: one message, its msghdr as is)
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_CLIENT]
 	mov	rsi,r8
 	mov	edx,1
@@ -1482,7 +1482,7 @@ http_close_notify:
 	mov	edi,ebx
 	jmp	session_close
 .plain:
-	call	session_ptr			; an error on HTTP/1.1 in the clear: lingers
+	sess_ptr			; an error on HTTP/1.1 in the clear: lingers
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_MIR or SF_H2C or SF_TLS_HS or SF_TUNNEL
 	jnz	@f
 	mov	ecx,[rax+S_LST]
@@ -1611,7 +1611,7 @@ http_pt_in:
 	jne	http_tls_close			; not TLS
 	push	rsi
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	mov	edx,[rax+S_LST]
 	imul	rdx,rdx,LS_SIZE
 	mov	edi,[g_listeners+rdx+LS_PT]
@@ -1621,7 +1621,7 @@ http_pt_in:
 	cmp	eax,-1
 	je	http_tls_close			; no line for that name: default reject
 	mov	r8d,eax
-	call	session_ptr
+	sess_ptr
 	mov	[rax+S_POOL],r8d
 	and	dword [rax+S_FLAGS],not SF_TLS_HS
 	or	dword [rax+S_FLAGS],SF_PREFIX
@@ -1630,7 +1630,7 @@ http_pt_in:
 	mov	dword [r15+H_INOFF],0
 	mov	edi,ebx
 	call	ph_disarm
-	call	session_ptr
+	sess_ptr
 	mov	dword [rax+S_STATE],ST_CONNECTING	; as accept leaves it: the connect's
 	mov	edi,ebx					; completion is told apart by it
 	cmp	dword [g_engine],ENGINE_EPOLL

@@ -90,7 +90,7 @@ http_tls12_hello:
 	; http/1.1, named back; offered and nothing in common: refused
 	mov	dword [rcx+C12_ALPN],0
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jnz	.alpn_done			; (tcp: no application protocol)
 	mov	eax,[rax+S_LST]
@@ -395,7 +395,7 @@ http_tls12_fin2_sent:
 	jne	http_utls12_start		; no module: the records here
 	; as TLS 1.3's: an http listener keeps the records here unless `ktls on`
 	; (on kTLS, 1.2 did 16% less keep-alive traffic than 1.3 in user space)
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_TLS_HS
 	jnz	.kernel
 	mov	eax,[rax+S_LST]
@@ -431,7 +431,7 @@ http_tls12_fin2_sent:
 	ret
 .epoll:
 	; epoll: set the three options directly on the client socket
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_CLIENT]
 	push	rdi
 	mov	esi,IPPROTO_TCP

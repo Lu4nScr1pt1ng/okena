@@ -1034,7 +1034,7 @@ cache_check:
 .miss:
 	test	r13d,r13d
 	jnz	.origin
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SLICE
 	jz	@f
 	sl_ctx					; a slice: a copy fetches it, this waits
@@ -1067,7 +1067,7 @@ cache_check:
 	mov	rax,[r15+H_BUF]
 	mov	dword [rax+HB_CST],CST_BYPASS
 .origin:
-	call	session_ptr			; (to the backend as it came: not sliced)
+	sess_ptr			; (to the backend as it came: not sliced)
 	and	dword [rax+S_FLAGS],not SF_SLICE
 	; a stale copy to fall back on?
 	mov	rdx,[r15+H_BUF]
@@ -1086,7 +1086,7 @@ cache_check:
 	je	.o_done
 	mov	dword [rdx+HB_CW],CW_SIED
 .o_kept:
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_SIE
 .o_done:
 	xor	eax,eax
@@ -1680,7 +1680,7 @@ cache_sie_ok:
 	ja	.no
 @@:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SIE
 	pop	rax
 	jz	.no
@@ -1717,7 +1717,7 @@ cache_sie_ok:
 .reval:
 	; a 304 for the copy it revalidated: that, freshened, is the answer
 	push	rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SIE
 	pop	rax
 	jz	.no
@@ -1741,7 +1741,7 @@ cache_sie_serve:
 	mov	dword [g_c_rk],0		; (all of it)
 	call	h_upclose
 	h_rec
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_SIE
 	test	dword [rax+S_FLAGS],SF_CFILL
 	jz	@f
@@ -1773,7 +1773,7 @@ cache_sie_serve:
 ; ebx, r15: a stale copy kept for an error goes (the exchange is over, or the
 ; session). Keeps rbx, r12-r15.
 cache_sie_drop:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SIE
 	jz	.none
 	and	dword [rax+S_FLAGS],not SF_SIE
@@ -2282,7 +2282,7 @@ cache_begin:
 	pop	r8
 	mov	rax,[r15+H_BUF]
 	mov	[rax+HB_CE],r8d
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_CFILL
 .out:
 	ret
@@ -2365,7 +2365,7 @@ cache_serve:
 	mov	dword [rax+HB_CW],0
 	mov	[rax+HB_CE],r12d
 	mov	qword [rax+HB_HT0],0
-	call	session_ptr
+	sess_ptr
 	or	dword [rax+S_FLAGS],SF_CACHED
 	mov	dword [rax+S_SERVER],NIL
 	mov	qword [r15+H_UPT0],0
@@ -2445,7 +2445,7 @@ cache_serve:
 	; (hits of 100 bytes through two cores: 163k -> 276k a second)
 	test	r12d,CD_MARK
 	jnz	.whole_done			; (from disk: as it comes)
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SLICE
 	jnz	.whole_done
 	mov	rax,[r15+H_BUF]
@@ -2494,7 +2494,7 @@ cache_serve:
 cache_recv:
 	h_rec
 	mov	r8,[r15+H_BUF]
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_SLICE
 	jz	@f
 	call	slice_ahead			; (the next slice asked for now)
@@ -2547,7 +2547,7 @@ cache_recv:
 ; g_hm = an answer's head: ebx, r15: a session that fills looks at it. Keeps all
 ; but rax, rcx, rdx, rsi, rdi, r8-r11.
 cache_head:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_CFILL
 	jz	.none
 	push	r12
@@ -2561,7 +2561,7 @@ cache_head:
 	mov	rax,[r15+H_BUF]			; a slice's copy: its own answers
 	cmp	dword [rax+HB_SPLIT],0
 	je	.whole
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_CREF
 	jz	.whole
 	call	slice_answer_ok
@@ -2632,7 +2632,7 @@ cache_head:
 ; ebx, r15: what it was filling will not do: nobody waits for it for a while
 cache_no:
 	push	r12
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_CFILL
 	mov	rax,[r15+H_BUF]
 	mov	r12d,[rax+HB_CE]
@@ -3710,7 +3710,7 @@ ce_vary_match:
 ; rsi = body bytes passing, ecx = how many, ebx, r15. Keeps all.
 cache_tee:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_FLAGS]
 	test	eax,SF_IDEMF
 	jz	@f
@@ -3767,9 +3767,9 @@ cache_tee:
 ; the exchange is over: ebx, r15. What it read goes back, what it filled is kept.
 cache_finish:
 	call	cache_sie_drop
-	call	session_ptr
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_SLICE
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 	test	ecx,SF_IDEMS
 	jz	@f
@@ -3779,13 +3779,13 @@ cache_finish:
 	test	ecx,SF_IDEMF
 	jz	@f
 	call	idem_commit
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 @@:
 	test	ecx,SF_ZIP
 	jz	@f
 	call	zip_done
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
 @@:
 	test	ecx,SF_CACHED or SF_CFILL or SF_FILE
@@ -3804,7 +3804,7 @@ cache_finish:
 ; its client: one that reads the last byte and leaves, ahead of the send's completion,
 ; must not cost the entry. Keeps rbx, r12-r15.
 cache_commit:
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_CFILL
 	jz	.none
 	and	dword [rax+S_FLAGS],not SF_CFILL

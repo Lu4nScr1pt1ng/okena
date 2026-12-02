@@ -478,7 +478,7 @@ tun_request:
 	mov	edx,ebx
 	lea	rcx,[rcx+rdx*8]
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	edx,[rax+S_GEN]
 	mov	[rcx+TUS_GEN],edx
 	mov	edx,[rsp]
@@ -627,7 +627,7 @@ tun_release:
 	jz	.no
 	mov	dword [rcx+TUS_SLOT],0
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	mov	eax,[rax+S_GEN]
 	cmp	eax,[rcx+TUS_GEN]

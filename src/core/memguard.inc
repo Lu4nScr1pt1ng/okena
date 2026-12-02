@@ -204,7 +204,7 @@ mg_sweep:
 .next:
 	cmp	ebx,[g_sess_hwm]
 	jae	.done
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2C
 	jz	.skip
 	cmp	dword [rax+S_STATE],ST_OPEN

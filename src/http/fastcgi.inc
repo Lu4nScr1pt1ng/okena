@@ -94,7 +94,7 @@ fcgi_active:
 	test	r8,r8
 	jz	.no
 	push	rcx				; ('FCGI' << 32 | the generation + 1, as
-	call	session_ptr			; fcgi_mark puts it)
+	sess_ptr			; fcgi_mark puts it)
 	mov	ecx,[rax+S_GEN]
 	inc	ecx
 	mov	rax,FC_MAGIC
@@ -173,7 +173,7 @@ fcgi_mark:
 	mov	ecx,[g_pools+rax+PL_FCGI]
 	test	ecx,ecx
 	jz	.off
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	inc	ecx
 	mov	rax,FC_MAGIC
@@ -355,7 +355,7 @@ fcgi_head:
 	mov	[r14+FC_HDRLEN],eax
 	mov	[r14+FC_HBLEN],eax
 	mov	[r14+FC_BODYEND],eax
-	call	session_ptr			; (ebx the session, still)
+	sess_ptr			; (ebx the session, still)
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	mov	eax,[g_listeners+rax+LS_PORT]
@@ -1522,7 +1522,7 @@ fcgi_spool_start:
 	; then taken from the head and the request run again (addon_cont_sent)
 	test	dword [g_hm+HM_FLAGS],HMF_CONTINUE
 	jz	@f
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
 	jz	ad_continue_send
 @@:
@@ -1640,7 +1640,7 @@ fcgi_spool_take:
 	mov	ebx,[g_fcs_sess+r9*4]
 	cmp	ebx,-1
 	je	.next
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[g_fcs_gen+r9*4]
 	jne	.gone
@@ -1664,7 +1664,7 @@ fcgi_spool_take:
 	mov	eax,[g_fcs_free+rax*4]
 	mov	[g_fcs_sess+rax*4],ebx
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	pop	rax
 	mov	[g_fcs_gen+rax*4],ecx

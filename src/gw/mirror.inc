@@ -39,12 +39,12 @@ mirror_new:
 	mov	ebx,eax
 	inc	dword [g_mir_n]
 	xchg	ebx,r13d
-	call	session_ptr			; the request's
+	sess_ptr			; the request's
 	mov	r12,rax
 	xchg	ebx,r13d
 	; (not in g_active or the listener's count: a copy holds no client's place,
 	; and a shadow that hangs must not hold up a drain)
-	call	session_ptr			; the copy's
+	sess_ptr			; the copy's
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	dword [rax+S_INFL],0
 	mov	ecx,[rsp+24]
@@ -127,7 +127,7 @@ mirror_new:
 	shl	rcx,4
 	mov	qword [g_fd+rcx+FD_AT],1
 	mov	[g_fd+rcx+FD_SESS],ebx
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[g_fd+rcx+FD_GEN],eax
 	mov	qword [g_fd_next],1
@@ -196,7 +196,7 @@ mirror_spawn:
 	push	rbx
 	mov	ebx,eax
 	mov	[rdx+HB_MIRS],eax
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	eax,[rax+S_GEN]
 	mov	[rdx+HB_MIRG],eax
@@ -217,7 +217,7 @@ mirror_tee:
 	mov	r8d,[rax+HB_MIRG]
 	mov	ebx,[rax+HB_MIRS]
 	push	rcx
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	cmp	[rax+S_GEN],r8d
 	jne	.gone

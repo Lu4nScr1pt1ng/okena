@@ -447,7 +447,7 @@ alog_flush:
 
 ; ebx = session: what the request was, while it is still parsed in g_hm.
 alog_request:
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	push	r15
@@ -518,7 +518,7 @@ alog_exchange:
 	call	lat_record
 	pop	rsi
 	call	obs_count			; per server, per `metrics` route
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	imul	rcx,rcx,LS_SIZE
 	mov	edx,[g_listeners+rcx+LS_ALOG]
@@ -800,7 +800,7 @@ obs_count:
 	mov	r8d,eax
 	test	esi,esi
 	jnz	.route				; okena's own answer: no server's
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_SERVER]
 	cmp	ecx,NIL
 	je	.route
@@ -870,7 +870,7 @@ lat_record:
 	tsc_us
 	mov	[g_lat_us],rax			; (obs_count: the same duration)
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_LST]
 	pop	rax
 	add	[g_st_l_latsum+rcx*8],rax

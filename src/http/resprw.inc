@@ -468,7 +468,7 @@ rw_is_backend:
 rw_client_tls:
 	push	rbx
 	mov	ebx,ebp
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H3S	; HTTP/3: always TLS
 	jnz	.tls
 	call	http_tls_cred

@@ -747,7 +747,7 @@ ad_timed:
 ad_waiter:
 	cmp	ebx,[g_sessions]
 	jae	.no
-	call	session_ptr
+	sess_ptr
 	cmp	[rax+S_GEN],r9d
 	jne	.no
 	cmp	dword [rax+S_STATE],ST_OPEN
@@ -959,7 +959,7 @@ addon_fresh:
 	mov	rcx,[g_ad_side]
 	test	rcx,rcx
 	jz	.none
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	push	rdx
 	mov	edx,ebx
@@ -1012,7 +1012,7 @@ ad_side_cur:
 	mov	rcx,[g_ad_side]
 	test	rcx,rcx
 	jz	.no
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	push	rdx
 	mov	edx,ebx
@@ -1186,7 +1186,7 @@ addon_call:
 	mov	[rcx+AFE_SEQ],eax
 	mov	[rcx+AFE_SESS],ebx
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	edx,[rax+S_GEN]
 	pop	rax
 	mov	[rcx+AFE_SGEN],edx
@@ -1248,7 +1248,7 @@ ad_body_ready:
 	je	.ready
 	test	dword [g_hm+HM_FLAGS],HMF_CONTINUE
 	jz	@f
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
 	jnz	.ready				; (said unread)
 	jmp	ad_continue_send
@@ -1541,7 +1541,7 @@ ad_post:
 	mov	r8d,[g_ad_bflags]
 	push	rax
 	push	rdi
-	call	session_ptr
+	sess_ptr
 	pop	rdi
 	mov	edx,[rax+S_FLAGS]
 	mov	ecx,[rax+S_LST]
@@ -2930,7 +2930,7 @@ ad_ring_room:
 ; ebx, r15, rdi = a record: its client's address in it; eax = ADQF_* of the
 ; connection (TLS, HTTP/2, HTTP/3). Keeps rbx, rdi, r10-r15.
 ad_who:
-	call	session_ptr
+	sess_ptr
 	mov	edx,[rax+S_FLAGS]
 	mov	ecx,[rax+S_LST]
 	xor	eax,eax
@@ -3259,7 +3259,7 @@ bb_alloc:
 	mov	eax,[g_bb_free+rax*4]
 	push	rcx
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	pop	rax
 	imul	rdx,rax,BBM_SIZE
@@ -3322,7 +3322,7 @@ addon_bb_tick:
 	cmp	dword [g_bb_meta+rdx+BBM_USED],0
 	je	.next
 	mov	ebx,[g_bb_meta+rdx+BBM_SESS]
-	call	session_ptr
+	sess_ptr
 	mov	r8d,[rax+S_GEN]
 	cmp	r8d,[g_bb_meta+rdx+BBM_GEN]
 	jne	.gone

@@ -522,7 +522,7 @@ ja4_take:
 	mov	eax,ebx
 	shl	rax,JA_SHIFT
 	add	rdi,rax
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[rdi+JA_GEN],eax
 	mov	dword [rdi+JA_OK],1
@@ -551,7 +551,7 @@ ja4_rec:
 	cmp	dword [rax+JA_OK],0
 	je	.none
 	push	rax
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	pop	rax
 	cmp	ecx,[rax+JA_GEN]
@@ -581,7 +581,7 @@ ja4_inherit:
 	jz	.none
 	mov	rsi,rax
 	push	rdi
-	call	session_ptr
+	sess_ptr
 	pop	rdi
 	mov	eax,[rax+S_GEN]
 	mov	[rdi+JA_GEN],eax

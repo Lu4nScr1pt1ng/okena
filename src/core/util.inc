@@ -253,6 +253,14 @@ mem_eq_cstr:
 ; or a wait): a product by the reciprocal tsc_calibrate keeps, 2^40 scaled
 ; (128-bit product, so no range is lost). rax = ticks: rax = µs, or ns.
 ; rdx clobbered.
+; ebx = session: rax = its record (l4/tcp.inc, S_). Inline: a few times a
+; request, where a call and its return cost more than the three of these.
+macro sess_ptr
+	mov	eax,ebx
+	shl	rax,S_SHIFT
+	add	rax,[g_sess_base]
+end macro
+
 macro tsc_us
 	mul	qword [g_tsc_us_mul]
 	shrd	rax,rdx,40

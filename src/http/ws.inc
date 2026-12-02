@@ -121,7 +121,7 @@ mod_ws:
 	test	rax,rax
 	jz	.broken
 	mov	[r15+H_WSFN],rax
-	call	session_ptr
+	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
 	jnz	.bad				; (RFC 8441's CONNECT is not this one)
 	test	dword [r15+H_FLAGS],HX_HTTP10

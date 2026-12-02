@@ -154,7 +154,7 @@ hedge_arm:
 	mov	[g_fd_next],rcx
 .kept:
 	push	rax
-	call	session_ptr
+	sess_ptr
 	pop	rcx
 	mov	eax,[rax+S_GEN]
 	mov	[g_fd+rcx+FD_GEN],eax
@@ -179,7 +179,7 @@ hedge_fire:
 	cmp	dword [g_fd_n],FD_MAX
 	jae	.none
 	push	r12
-	call	session_ptr
+	sess_ptr
 	mov	r12,rax				; the request's session
 	mov	edi,[r12+S_POOL]
 	cmp	dword [g_retry_tokens+rdi*4],RETRY_COST
@@ -205,7 +205,7 @@ hedge_fire:
 	mov	r10d,[r12+S_SERVER]
 	mov	rdx,r15
 	mov	ebx,eax
-	call	session_ptr
+	sess_ptr
 	mov	[rax+S_SERVER],r10d		; (HX_AVOID: not that one again)
 	mov	r11d,[rax+S_GEN]
 	h_rec
@@ -239,7 +239,7 @@ hedge_fire:
 
 ; ebx = a session, ecx = the generation it had: ZF when it is still that one
 hedge_alive:
-	call	session_ptr
+	sess_ptr
 	cmp	[rax+S_GEN],ecx
 	jne	.out
 	cmp	dword [rax+S_STATE],ST_OPEN
@@ -266,7 +266,7 @@ hedge_answer:
 	mov	rsi,[g_qnow]
 	sub	rsi,[r12+HB_HT0]
 	mov	qword [r12+HB_HT0],0
-	call	session_ptr
+	sess_ptr
 	mov	edi,[rax+S_POOL]
 	call	hl_observe
 	test	dword [r15+H_FLAGS],HX_HEDGEW

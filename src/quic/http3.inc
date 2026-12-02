@@ -3354,14 +3354,14 @@ h3_request_new:
 	cmp	eax,NIL
 	je	.refused
 	mov	[rsp+H3N_SESS],eax
-	call	session_ptr			; the connection's
+	sess_ptr			; the connection's
 	mov	r12,rax
 	mov	ecx,[r12+S_LST]
 	inc	dword [g_ls_active+rcx*4]
 	inc	dword [g_active]
 	push	rbx
 	mov	ebx,[rsp+8+H3N_SESS]
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	dword [rax+S_STATE],ST_OPEN
 	mov	dword [rax+S_INFL],0
@@ -3431,7 +3431,7 @@ h3_request_new:
 	mov	[rdi+QST_SESS],eax
 	push	rbx
 	mov	ebx,eax
-	call	session_ptr
+	sess_ptr
 	pop	rbx
 	mov	eax,[rax+S_GEN]
 	mov	[rdi+QST_SGEN],eax
@@ -3766,7 +3766,7 @@ h3s_conn:
 	add	r9,[g_http_base]
 	mov	r10d,ebx			; the stream
 	mov	ebx,[r9+H_H3C]
-	call	session_ptr
+	sess_ptr
 	mov	ecx,[rax+S_GEN]
 	cmp	ecx,[r9+H_H3CG]
 	jne	.gone
@@ -3825,7 +3825,7 @@ h3s_push:
 	; the first bytes: its route is known, so is the room its pool leaves
 	cmp	qword [r13+TX_END],0
 	jne	.ring_sized
-	call	session_ptr
+	sess_ptr
 	mov	eax,[rax+S_POOL]
 	cmp	eax,[g_plan_pools]		; (okena's own answer has no pool)
 	jae	.ring_sized
