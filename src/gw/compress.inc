@@ -21,6 +21,7 @@ Z_N		:= 64
 Z_WINCAP	:= 1 shl 17
 Z_HBITS		:= 14
 Z_INSERT_MAX	:= 4				; zip_block: a match this long or less puts its places in the hash
+Z_LAZY		:= 32				; a match shorter looks a byte later for a longer one
 Z_NEXT		:= 0				; d: free list
 Z_POS		:= 4				; d: in the window: what comes next
 Z_END		:= 8				; d: what is there
@@ -871,43 +872,52 @@ zip_block:
 	ja	.literal
 	cmp	edx,ebx
 	ja	.literal			; (not in the window)
-	; how long: eight bytes at a time, the first that differs found by bsf
-	mov	eax,r13d
-	sub	eax,ebx
-	cmp	eax,258
-	jbe	@f
-	mov	eax,258
-@@:
-	mov	esi,ebx
-	sub	esi,edx
-	lea	r8,[r12+Z_WIN+rsi]
-	lea	r9,[r12+Z_WIN+rbx]
-	xor	ecx,ecx
-.eight:
-	lea	r14d,[rcx+8]
-	cmp	r14d,eax
-	ja	.ones
-	mov	r14,[r8+rcx]
-	xor	r14,[r9+rcx]
-	jnz	.differ
-	add	ecx,8
-	jmp	.eight
-.differ:
-	bsf	r14,r14
-	shr	r14d,3
-	add	ecx,r14d
-	jmp	.measured
-.ones:
-	cmp	ecx,eax
-	jae	.measured
-	mov	r14b,[r8+rcx]
-	cmp	r14b,[r9+rcx]
-	jne	.measured
-	inc	ecx
-	jmp	.ones
-.measured:
+	call	.measure
 	cmp	ecx,3
 	jb	.literal
+	; lazily: a short one gives way to a longer one a byte later (that byte
+	; a literal), as zlib's middle levels
+	cmp	ecx,Z_LAZY
+	jae	.take
+	mov	eax,r13d
+	sub	eax,ebx
+	cmp	eax,4
+	jb	.take
+	push	rcx
+	push	rdx
+	mov	eax,[r12+Z_WIN+rbx+1]		; the next place's candidate (and it
+	and	eax,0xFFFFFF			; goes in the hash, as it would)
+	imul	eax,eax,0x9E3779B1
+	shr	eax,32 - Z_HBITS
+	mov	ecx,[r12+Z_HASH+rax*4]
+	mov	edx,[r12+Z_ABS]
+	add	edx,2
+	mov	[r12+Z_HASH+rax*4],edx
+	test	ecx,ecx
+	jz	.keep
+	sub	edx,ecx
+	jz	.keep
+	cmp	edx,32768
+	ja	.keep
+	lea	eax,[rbx+1]
+	cmp	edx,eax
+	ja	.keep
+	inc	ebx
+	call	.measure
+	dec	ebx
+	cmp	ecx,[rsp+8]
+	jbe	.keep
+	add	rsp,16				; the later one: this byte a literal
+	movzx	eax,byte [r12+Z_WIN+rbx]
+	inc	dword [g_zd_lf+rax*4]
+	inc	r10d
+	inc	ebx
+	inc	dword [r12+Z_ABS]
+	jmp	.take
+.keep:
+	pop	rdx
+	pop	rcx
+.take:
 	mov	r9d,ecx				; the length, for after
 	mov	eax,ecx				; the command
 	shl	eax,16
@@ -958,6 +968,45 @@ zip_block:
 	inc	edx
 	dec	r9d
 	jmp	.cover
+; ebx = the place, edx = how far back: ecx = how long they agree (258 at most,
+; to the end). Eight bytes at a time, the first that differs found by bsf. rax,
+; rsi, r8, r9, r14 go.
+.measure:
+	mov	eax,r13d
+	sub	eax,ebx
+	cmp	eax,258
+	jbe	@f
+	mov	eax,258
+@@:
+	mov	esi,ebx
+	sub	esi,edx
+	lea	r8,[r12+Z_WIN+rsi]
+	lea	r9,[r12+Z_WIN+rbx]
+	xor	ecx,ecx
+.eight:
+	lea	r14d,[rcx+8]
+	cmp	r14d,eax
+	ja	.ones
+	mov	r14,[r8+rcx]
+	xor	r14,[r9+rcx]
+	jnz	.differ
+	add	ecx,8
+	jmp	.eight
+.differ:
+	bsf	r14,r14
+	shr	r14d,3
+	add	ecx,r14d
+	ret
+.ones:
+	cmp	ecx,eax
+	jae	.measured
+	mov	r14b,[r8+rcx]
+	cmp	r14b,[r9+rcx]
+	jne	.measured
+	inc	ecx
+	jmp	.ones
+.measured:
+	ret
 .literal:
 	movzx	eax,byte [r12+Z_WIN+rbx]
 	inc	dword [g_zd_lf+rax*4]
