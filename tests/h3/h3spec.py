@@ -38,7 +38,12 @@ def main():
                 break
             except OSError:
                 time.sleep(0.05)
-        r = subprocess.run([str(H3SPEC), "127.0.0.1", str(PORT), "-n"], capture_output=True, text=True, timeout=600)
+        # each case waits for the error it expects up to -t ms (h3spec's own 2000):
+        # under make test's load (every suite at once) a case once missed it while
+        # okena of another engine, in another namespace, missed one at the same
+        # moment: the host stalling, not the server. A case ends when its error
+        # comes, so the longer wait costs nothing when all is well.
+        r = subprocess.run([str(H3SPEC), "127.0.0.1", str(PORT), "-n", "-t", "5000"], capture_output=True, text=True, timeout=600)
     finally:
         p.terminate()
         p.wait(10)
