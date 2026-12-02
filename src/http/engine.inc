@@ -60,18 +60,14 @@ h_recv_up:
 h_recv_raw:
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	hep_recv
-	; io_uring, a plain HTTP/1 client on a normal descriptor: read as epoll
-	; does, into a lent buffer (hot, last in first out) when its bytes are
-	; there, a poll of the ring standing for epoll's event (h_poll_arm)
+	; io_uring, an HTTP/1 client on a normal descriptor (plain or TLS): read
+	; as epoll does, into a lent buffer (hot, last in first out) when its
+	; bytes are there, a poll of the ring standing for epoll's event
+	; (h_poll_arm)
 	test	ecx,ecx
 	jnz	.ring
 	cmp	qword [g_lend_base],0
 	je	.ring
-	mov	eax,ebx
-	shl	rax,H_SHIFT
-	add	rax,[g_http_base]
-	cmp	dword [rax+H_UTLS],0
-	jne	.ring
 	push	rax
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_RAW
