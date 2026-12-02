@@ -14,6 +14,11 @@
 ;
 ; A context is big, so there are Z_N per worker, reserved only when used. An answer
 ; holds one from its head to its end.
+;
+; A whole body (a module's answer, a short one from a backend) is compressed once:
+; ZM_N slots per worker keep the body and what went out for it, chunk lines and
+; all, and the same bytes in the same encoding get them again, compared byte for
+; byte first (a hash only picks the two slots it may be in).
 
 SF_ZIP		:= 67108864			; S_FLAGS: it goes out compressed
 
@@ -41,6 +46,17 @@ assert (H_UP_CAP * 9 / 8) + 256 <= Z_OUTCAP
 assert 32768 + H_UP_CAP < Z_WINCAP
 Z_FRAME		:= 16				; the room before OUT's bytes for a chunk's line
 
+ZM_N		:= 64				; memo slots, after the contexts (two ways)
+ZM_SIZE		:= 32768
+ZM_KIND		:= 0				; d: the encoding + 1, 0 empty
+ZM_BLEN		:= 4				; d: the body's length
+ZM_OLEN		:= 8				; d: what went out's
+ZM_BODY		:= 16
+ZM_BODYCAP	:= 24576
+ZM_OUT		:= ZM_BODY + ZM_BODYCAP
+ZM_OUTCAP	:= ZM_SIZE - ZM_OUT
+ZM_MIN		:= 64				; shorter bodies are not kept
+
 bss
 	align 8
 	g_z_base	dq ?
@@ -48,6 +64,7 @@ bss
 	g_z_hw		dd ?		; contexts ever taken: [0, hw) (the rest untouched)
 	g_zh		dd ?			; the head being written is of such an answer
 	g_plan_zip	dd ?
+	g_zm_kind	dd ?			; zmemo_find to zmemo_put: the encoding + 1
 	g_z_tables	dd ?
 	g_z_lit		rd 288			; code | bits << 16, as the writer wants them
 	g_z_dist	rb 32
@@ -99,7 +116,7 @@ zip_init:
 	push	rbx
 	push	r12
 	xor	edi,edi
-	mov	esi,Z_N * Z_SIZE
+	mov	esi,Z_N * Z_SIZE + ZM_N * ZM_SIZE
 	mov	edx,PROT_READ or PROT_WRITE
 	mov	r10d,MAP_PRIVATE or MAP_ANONYMOUS or MAP_NORESERVE
 	mov	r8,-1
@@ -110,7 +127,7 @@ zip_init:
 	js	.out
 	mov	[g_z_base],rax
 	mov	rdi,rax				; (64 contexts of 224 KiB touched a byte
-	mov	esi,Z_N * Z_SIZE		; each at the start took 2 MiB pages:
+	mov	esi,Z_N * Z_SIZE + ZM_N * ZM_SIZE	; each at the start took 2 MiB pages:
 	mov	edx,MADV_NOHUGEPAGE		; 14 MiB a worker that never compressed)
 	mov	eax,SYS_madvise
 	syscall
@@ -1576,6 +1593,108 @@ zip_finish:
 	pop	r12
 	pop	rbp
 	pop	rbx
+	ret
+
+; rsi/ecx = a whole body about to be compressed, r15: rax = the memo slot that
+; holds what went out for it (CF clear), or the one to keep it in (CF; 0 when it
+; is not to be kept). Keeps rsi, rcx, rbx, r12-r15.
+zmemo_find:
+	cmp	ecx,ZM_MIN
+	jb	.none
+	cmp	ecx,ZM_BODYCAP
+	ja	.none
+	mov	rax,[r15+H_BUF]
+	mov	eax,[rax+HB_ZC]
+	imul	rax,rax,Z_SIZE
+	add	rax,[g_z_base]
+	mov	edx,[rax+Z_KIND]
+	inc	edx
+	mov	[g_zm_kind],edx
+	; the pair: the length, the encoding, 8 bytes from the middle and the last 8
+	mov	eax,ecx
+	shr	eax,1
+	mov	r8,[rsi+rax]
+	xor	r8,[rsi+rcx-8]
+	mov	eax,ecx
+	shl	eax,2
+	or	eax,edx
+	xor	r8,rax
+	mov	rax,0x9E3779B97F4A7C15
+	imul	r8,rax
+	shr	r8,64-6
+	and	r8d,not 1
+	assert ZM_N = 64 & ZM_SIZE = 32768
+	shl	r8,15
+	add	r8,[g_z_base]
+	add	r8,Z_N * Z_SIZE
+	call	.way
+	je	.hit
+	add	r8,ZM_SIZE
+	call	.way
+	je	.hit
+	; not there: an empty way, else the first
+	cmp	dword [r8+ZM_KIND],0
+	je	@f
+	sub	r8,ZM_SIZE
+@@:
+	mov	rax,r8
+	stc
+	ret
+.hit:
+	mov	rax,r8
+	clc
+	ret
+.none:
+	xor	eax,eax
+	stc
+	ret
+; r8 = a slot, edx = the encoding + 1, rsi/ecx = the body: ZF when it holds it
+.way:
+	cmp	[r8+ZM_KIND],edx
+	jne	.out
+	cmp	[r8+ZM_BLEN],ecx
+	jne	.out
+	; 32 bytes at a time, the last 32 overlapping (ecx >= ZM_MIN)
+	xor	eax,eax
+	lea	r9d,[rcx-32]
+.cmp:
+	vmovdqu	ymm14,[rsi+rax]
+	vpcmpeqb ymm14,ymm14,[r8+ZM_BODY+rax]
+	vpmovmskb r10d,ymm14
+	cmp	r10d,-1
+	jne	.out
+	add	eax,32
+	cmp	eax,r9d
+	jb	.cmp
+	vmovdqu	ymm14,[rsi+r9]
+	vpcmpeqb ymm14,ymm14,[r8+ZM_BODY+r9]
+	vpmovmskb r10d,ymm14
+	cmp	r10d,-1
+.out:
+	ret
+
+; rax = zmemo_find's slot (0: none), rsi/ecx = the body, rdi/edx = what went out
+; for it: kept there. Keeps rbx, r12-r15.
+zmemo_put:
+	test	rax,rax
+	jz	.out
+	cmp	edx,ZM_OUTCAP
+	ja	.out
+	mov	r8,rax
+	mov	dword [r8+ZM_KIND],0
+	mov	[r8+ZM_BLEN],ecx
+	mov	[r8+ZM_OLEN],edx
+	push	rdi
+	push	rdx
+	lea	rdi,[r8+ZM_BODY]
+	rep	movsb
+	pop	rcx
+	pop	rsi
+	lea	rdi,[r8+ZM_OUT]
+	rep	movsb
+	mov	eax,[g_zm_kind]
+	mov	[r8+ZM_KIND],eax
+.out:
 	ret
 
 ; the context goes back: ebx, r15

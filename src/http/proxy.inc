@@ -3773,12 +3773,34 @@ http_resp_head:
 	call	cache_tee
 	add	[r15+H_UPOFF],ecx
 	mov	qword [r15+H_RREMAIN],0
+	call	zmemo_find			; compressed before: what went out then
+	jnc	.zip_memo
+	push	rax
+	push	rsi
+	push	rcx
+	mov	eax,[r15+H_OUTLEN]
+	push	rax
 	mov	r8,rsi
 	mov	r9d,ecx
 	call	zip_feed
 	call	.out_append
 	call	zip_finish
 	call	.out_append
+	pop	rax				; where its bytes start in OUT
+	mov	edx,[r15+H_OUTLEN]
+	sub	edx,eax
+	mov	rdi,[r15+H_BUF]
+	lea	rdi,[rdi+rax+HB_OUT]
+	pop	rcx
+	pop	rsi
+	pop	rax
+	call	zmemo_put
+	jmp	.zipped
+.zip_memo:
+	lea	rdi,[rax+ZM_OUT]
+	mov	esi,[rax+ZM_OLEN]
+	call	.out_append
+.zipped:
 	mov	dword [r15+H_RBODY],BK_NONE	; (sent, the exchange is over)
 	jmp	.send_head
 ; rdi/esi: after what OUT holds

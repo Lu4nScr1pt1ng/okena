@@ -199,6 +199,47 @@ http 127.0.0.1:{TLS} {{
         check("a route with compress: the handler's answer compressed by okena", b"content-encoding: gzip" in head.lower()
               and b"x-route: z" in head.lower()
               and plain == f"GET {long}|||hello", head[:200])
+        # compressed once, sent again: the same body, and one as long that differs
+        # in a byte, in turn on one connection (one worker), each its own
+        try:
+            import brotli
+        except ImportError:
+            brotli = None
+        s3 = socket.create_connection(("127.0.0.1", LST), 5)
+        buf, seen = b"", []
+        def one_zip(target, enc):
+            nonlocal buf
+            s3.sendall(f"GET {target} HTTP/1.1\r\nHost: t\r\nAccept-Encoding: {enc}\r\n\r\n".encode())
+            while b"\r\n0\r\n\r\n" not in buf:
+                d = s3.recv(65536)
+                if not d:
+                    return None, b""
+                buf += d
+            msg, _, buf = buf.partition(b"\r\n0\r\n\r\n")
+            head, _, rest = (msg + b"\r\n0\r\n\r\n").partition(b"\r\n\r\n")
+            out = b""
+            while True:
+                n, _, rest = rest.partition(b"\r\n")
+                n = int(n, 16)
+                if n == 0:
+                    break
+                out += rest[:n]
+                rest = rest[n + 2:]
+            return head.lower(), out
+        a, b = "/z/" + "abc" * 600, "/z/" + "abc" * 599 + "abd"
+        good = True
+        for enc in (["gzip", "br"] if brotli else ["gzip"]):
+            for t in (a, a, b, a, b, b):
+                head, body = one_zip(t, enc)
+                try:
+                    plain = (gzip.decompress(body) if enc == "gzip" else brotli.decompress(body)).decode()
+                except Exception as e:
+                    plain = repr(e)
+                ok = head is not None and f"content-encoding: {enc}".encode() in head and plain == f"GET {t}|||hello"
+                seen.append((enc, t[-3:], ok))
+                good = good and ok
+        s3.close()
+        check("  the same answer again: what went out the first time, each its own", good, seen)
         r = exchange([req("GET", "/w/0")])
         check("  0 ms: at once", r and r[0][2] == "waited 0", r)
         q = subprocess.run(["curl", "-q", "-sk", "--http2", f"https://localhost:{TLS}/e/h2"], capture_output=True, text=True)
