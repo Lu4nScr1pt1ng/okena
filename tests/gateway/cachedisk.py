@@ -146,8 +146,14 @@ def main():
         p = "/x/shared?size=150000"
         s, cs, b, _ = get(p)
         check("a miss fills", s == 200 and b == body_of(p), (s, cs))
-        out = many(p)
-        disk = [o for o in out if "detail=disk" in o[1]]
+        # (which worker takes a connection is the kernel's: under the other suites'
+        # load one worker can take a whole burst, so bursts until another serves)
+        out = []
+        for _ in range(10):
+            out += many(p)
+            disk = [o for o in out if "detail=disk" in o[1]]
+            if disk:
+                break
         check("the other workers serve what one filled: the backend heard once", hits.get(p) == 1
               and all(o[0] == 200 and o[2] == body_of(p) for o in out) and disk, (hits.get(p), len(disk), {o[1] for o in out}))
         check("  a hit from disk says so, with its age and ttl", disk and disk[0][1].startswith("okena; hit; ttl=")
