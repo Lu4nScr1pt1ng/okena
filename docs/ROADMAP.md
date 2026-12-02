@@ -1168,3 +1168,27 @@ tests/modules/run.py): the body read whole first (Content-Length, chunked
 undone, in pieces), keep-alive and pipelining after it, HTTP/1.1, 2 and 3,
 an init in the supervisor (the workers inherit its data; a reload reads it
 again). First user: the HttpArena benchmark's module.
+
+WebSocket answered by a module (src/http/ws.inc, tests/modules/ws.py): a
+handler returns 101 with a message function; okena takes the RFC 6455
+upgrade and framing. **Done 2026-12-01.**
+
+## Phase 17 — HTTP/3 to backends (planned)
+
+Pools that speak QUIC: `protocol h3` on a pool, okena a QUIC client of its
+backends. Worth it where the path to the origin is long or lossy (an edge
+in front of an origin in another region or provider: no head-of-line
+blocking across requests, 0-RTT on reconnects); inside a datacenter TCP
+with h2 keep-alive is already as good. Needs, to be a strength and not a
+checkbox: a pool of QUIC connections per server, loss recovery and
+congestion control as the server side has, 0-RTT only for requests safe
+to replay, connection migration when the local address changes, health
+checks over h3, and the backend's QPACK/flow-control limits honoured. The
+`okena bench` h3 client (src/bench/h3.inc) is the starting point
+(handshake, streams, QPACK).
+
+With it, okena takes the client role in the QUIC Interop Runner too
+(tests/interop: today server only, `run_endpoint.sh` exits 127 as a
+client): hq-interop, resumption and 0-RTT, keyupdate, active migration to
+a preferred address, v2, ECN, an SSLKEYLOGFILE. Later: CONNECT-UDP
+(MASQUE, RFC 9298) on the same QUIC client and server pieces.
