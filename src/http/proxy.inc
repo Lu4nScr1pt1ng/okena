@@ -5098,7 +5098,7 @@ http_redirect:
 	call	status_line
 	cmp	dword [r12+RA_TLEN],0
 	je	.headers_crlf			; `respond`: no target
-	memit_x 'Location: '
+	memit_hot 'Location: '
 	; the target, {*} = the rest of the path after the route's prefix, {host}
 	; the request's host name
 	mov	rsi,[r12+RA_TGT]
@@ -5184,7 +5184,7 @@ http_redirect:
 .copy_q:
 	rep	movsb
 .headers:
-	memit_x 13,10
+	memit_hot 13,10
 .headers_crlf:
 	mov	eax,[r15+H_ACT]			; the route's response set and add (HSTS on a
 	test	eax,eax				; redirect too)
@@ -5202,7 +5202,7 @@ http_redirect:
 	call	cors_emit
 	cmp	dword [r12+RA_RBLEN],0
 	je	.no_body
-	memit_x 'Content-Type: '		; `respond CODE BODY [type=]`
+	memit_hot 'Content-Type: '		; `respond CODE BODY [type=]`
 	mov	ecx,[r12+RA_RTLEN]
 	test	ecx,ecx
 	jz	@f
@@ -5210,29 +5210,29 @@ http_redirect:
 	rep	movsb
 	jmp	.typed
 @@:
-	memit_x 'text/plain; charset=utf-8'
+	memit_hot 'text/plain; charset=utf-8'
 .typed:
-	memit_x 13,10,'Content-Length: '
+	memit_hot 13,10,'Content-Length: '
 	mov	eax,[r12+RA_RBLEN]
 	call	fmt_u64
-	memit_x 13,10,'X-Request-Id: '
+	memit_hot 13,10,'X-Request-Id: '
 	jmp	.rid
 .no_body:
 	cmp	dword [r12+RA_CODE],204
 	je	@f				; (a 204 has no Content-Length: RFC 9110 8.6)
-	memit_x 'Content-Length: 0',13,10
+	memit_hot 'Content-Length: 0',13,10
 @@:
-	memit_x 'X-Request-Id: '
+	memit_hot 'X-Request-Id: '
 .rid:
 	lea	rsi,[r15+H_RID]
 	mov	ecx,[r15+H_RIDLEN]
 	rep	movsb
-	memit_x 13,10
+	memit_hot 13,10
 	test	dword [r15+H_FLAGS],HX_CLOSE
 	jz	@f
-	memit_x 'Connection: close',13,10
+	memit_hot 'Connection: close',13,10
 @@:
-	memit_x 13,10
+	memit_hot 13,10
 	mov	edx,HS_SELF_SEND
 	test	dword [r15+H_FLAGS],HX_HEAD
 	jnz	@f				; (HEAD: its length, no body)
