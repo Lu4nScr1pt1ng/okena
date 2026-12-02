@@ -1712,13 +1712,13 @@ http_route_on:
 	mov	esi,[r13+HM_MLEN]
 	call	method_bit
 	mov	r13d,eax			; method bit
-	; the last answer again: the same route set, method and path (up to 32
+	; the last answer again: the same route set, method and path (up to 64
 	; bytes) find the same route (a worker's routes never change; regexes
 	; set captures, so not with any)
 	xor	r12d,r12d
 	cmp	dword [g_plan_rxroutes],0
 	jne	.lookup
-	cmp	r15d,32
+	cmp	r15d,64
 	ja	.lookup
 	inc	r12d				; (kept once found)
 	cmp	r15d,[g_rm_len]
@@ -1728,24 +1728,25 @@ http_route_on:
 	jne	.lookup
 	cmp	r13d,[g_rm_method]
 	jne	.lookup
-	vmovdqu	xmm14,[r14]			; (r14 = g_npath: room past the path)
-	vpcmpeqb xmm14,xmm14,xword [g_rm_path]
-	vmovdqu	xmm15,[r14+16]
-	vpcmpeqb xmm15,xmm15,xword [g_rm_path+16]
-	vpmovmskb eax,xmm14
-	vpmovmskb edx,xmm15
-	shl	edx,16
-	or	eax,edx
-	not	eax				; the bytes that differ
+	vmovdqu	ymm14,[r14]			; (r14 = g_npath: room past the path)
+	vpcmpeqb ymm14,ymm14,yword [g_rm_path]
+	vmovdqu	ymm15,[r14+32]
+	vpcmpeqb ymm15,ymm15,yword [g_rm_path+32]
+	vpmovmskb eax,ymm14
+	vpmovmskb edx,ymm15
+	vzeroupper
+	shl	rdx,32
+	or	rax,rdx
+	not	rax				; the bytes that differ
 	mov	ecx,r15d
-	mov	edx,-1
-	cmp	ecx,32
+	mov	rdx,-1
+	cmp	ecx,64
 	je	@f
 	mov	edx,1
-	shl	edx,cl
-	dec	edx
+	shl	rdx,cl
+	dec	rdx
 @@:
-	test	eax,edx				; among the path's own
+	test	rax,rdx				; among the path's own
 	jnz	.lookup
 	mov	eax,[g_rm_route]
 	jmp	.done
@@ -1808,10 +1809,11 @@ http_route_on:
 	mov	[g_rm_method],r13d
 	mov	edx,[g_rset_first]
 	mov	[g_rm_first],edx
-	vmovdqu	xmm14,[r14]
-	vmovdqu	xmm15,[r14+16]
-	vmovdqu	xword [g_rm_path],xmm14
-	vmovdqu	xword [g_rm_path+16],xmm15
+	vmovdqu	ymm14,[r14]
+	vmovdqu	ymm15,[r14+32]
+	vmovdqu	yword [g_rm_path],ymm14
+	vmovdqu	yword [g_rm_path+32],ymm15
+	vzeroupper
 .done:
 	pop	r15
 	pop	r14
@@ -1821,8 +1823,8 @@ http_route_on:
 	ret
 
 bss
-	align 16
-	g_rm_path	rb 32			; http_route_on: the last path looked up,
+	align 32
+	g_rm_path	rb 64			; http_route_on: the last path looked up,
 	g_rm_len	dd ?			; its length (0: none: a path has its '/'),
 	g_rm_first	dd ?			; route set, method bit
 	g_rm_method	dd ?
@@ -1887,44 +1889,61 @@ route_regex:
 ; A path of up to 32 bytes with none of '%', '\', ';', "//", "/." is its own
 ; form: looked at all at once (one load, inside its page), then copied.
 path_normalize:
-	cmp	esi,32
-	ja	.slow
+	cmp	esi,64				; (64 bytes, two vectors: a gRPC method's
+	ja	.slow				; path is past 32)
 	mov	eax,edi
 	and	eax,4095
-	cmp	eax,4096-32
+	cmp	eax,4096-64
 	ja	.slow
 	vmovdqu	ymm0,[rdi]
-	vpbroadcastb ymm1,byte [.c_pct]
-	vpcmpeqb ymm2,ymm0,ymm1
-	vpbroadcastb ymm1,byte [.c_bsl]
-	vpcmpeqb ymm3,ymm0,ymm1
-	vpor	ymm2,ymm2,ymm3
-	vpbroadcastb ymm1,byte [.c_semi]
-	vpcmpeqb ymm3,ymm0,ymm1
-	vpor	ymm2,ymm2,ymm3
-	vpmovmskb r10d,ymm2			; bytes that change or refuse it
-	vpbroadcastb ymm1,byte [.c_slash]
-	vpcmpeqb ymm3,ymm0,ymm1
+	vmovdqu	ymm1,[rdi+32]
+	vpbroadcastb ymm2,byte [.c_pct]
+	vpcmpeqb ymm3,ymm0,ymm2
+	vpcmpeqb ymm4,ymm1,ymm2
+	vpbroadcastb ymm2,byte [.c_bsl]
+	vpcmpeqb ymm5,ymm0,ymm2
+	vpor	ymm3,ymm3,ymm5
+	vpcmpeqb ymm5,ymm1,ymm2
+	vpor	ymm4,ymm4,ymm5
+	vpbroadcastb ymm2,byte [.c_semi]
+	vpcmpeqb ymm5,ymm0,ymm2
+	vpor	ymm3,ymm3,ymm5
+	vpcmpeqb ymm5,ymm1,ymm2
+	vpor	ymm4,ymm4,ymm5
+	vpmovmskb r10d,ymm3			; bytes that change or refuse it
+	vpmovmskb eax,ymm4
+	shl	rax,32
+	or	r10,rax
+	vpbroadcastb ymm2,byte [.c_slash]
+	vpcmpeqb ymm3,ymm0,ymm2
+	vpcmpeqb ymm4,ymm1,ymm2
 	vpmovmskb r11d,ymm3			; '/'
-	vpbroadcastb ymm1,byte [.c_dot]
-	vpcmpeqb ymm3,ymm0,ymm1
-	vpmovmskb eax,ymm3			; '.'
+	vpmovmskb eax,ymm4
+	shl	rax,32
+	or	r11,rax
+	vpbroadcastb ymm2,byte [.c_dot]
+	vpcmpeqb ymm3,ymm0,ymm2
+	vpcmpeqb ymm4,ymm1,ymm2
+	vpmovmskb edx,ymm3			; '.'
+	vpmovmskb eax,ymm4
+	shl	rax,32
+	or	rax,rdx
 	vzeroupper
 	mov	ecx,esi				; (only the path's own bytes)
-	mov	edx,-1
-	cmp	ecx,32
+	mov	rdx,-1
+	cmp	ecx,64
 	je	@f
 	mov	edx,1
-	shl	edx,cl
-	dec	edx
+	shl	rdx,cl
+	dec	rdx
 @@:
-	and	r10d,edx
-	and	r11d,edx
-	and	eax,edx
-	or	eax,r11d
-	shr	eax,1				; the byte after is a '/' or a '.'
-	and	eax,r11d			; ... after a '/'
-	or	eax,r10d
+	and	r10,rdx
+	and	r11,rdx
+	and	rax,rdx
+	or	rax,r11
+	shr	rax,1				; the byte after is a '/' or a '.'
+	and	rax,r11				; ... after a '/'
+	or	rax,r10
 	jnz	.slow
 	mov	r9d,esi
 	mov	ecx,esi
