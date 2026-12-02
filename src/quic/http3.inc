@@ -3614,7 +3614,17 @@ h3_request_new:
 .head_done:
 	push	rbx
 	mov	ebx,[rsp+8+H3N_SESS]
+	mov	dword [g_h2_pk],0
+	mov	rax,[rsp+8+H3N_ENTRY]		; a whole request (ended with its head):
+	cmp	dword [rax+QST_FINHERE],0	; its deliveries made here, as for an
+	je	@f				; HTTP/2 stream (h2_stream_new), its
+	mov	dword [g_h2_nowc],-1		; session free again before the next
+	lea	eax,[rbx+1]
+	mov	[g_h2_now],eax
+@@:
 	call	http_next_request		; reads its head from the queue
+	mov	edi,[rsp+8+H3N_SESS]
+	call	hep_inline
 	pop	rbx
 	qc_regs
 	clc

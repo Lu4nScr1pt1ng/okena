@@ -310,6 +310,8 @@ bss
 	g_h2_pk		dd ?			; and the delivery hep_queue kept for it: its kind (0 none),
 	g_h2_ps		dd ?			; side
 	g_h2_pr		dq ?			; and result
+	g_h2_left	dd ?			; hep_inline: how many more it makes
+	g_h2_isess	dd ?			; for this session
 	g_h2fl:		rq H2_FLUSH_MAX		; (session, generation) each
 	g_h2tmp_es	dd ?			; h2_head_out: END_STREAM on the HEADERS
 	g_h2_totail	db ?			; h2_frame: this DATA frame to OUT's tail
@@ -3376,37 +3378,8 @@ h2_stream_new:
 	; frame. Queued behind every other connection's read, a turn's streams
 	; were all alive at once (1024 clients of 100 streams: 12800 sessions a
 	; worker, none of them in the cache)
-	mov	r12d,H2_INLINE
-.inline:
-	mov	edx,[g_h2_pk]
-	test	edx,edx
-	jz	.inline_done
-	mov	dword [g_h2_pk],0
-	mov	ebx,[rsp+H2N_SESS]
-	mov	ecx,[g_h2_ps]
-	mov	rax,[g_h2_pr]
-	dec	r12d
-	js	.inline_queue			; (enough: the rest as usual)
-	push	rax
-	sess_ptr
-	cmp	dword [rax+S_STATE],ST_OPEN
-	pop	rax
-	jne	.inline_done
-	h_rec
-	cmp	edx,3
-	je	.inline_sent
-	call	http_recv_done
-	jmp	.inline
-.inline_sent:
-	call	http_send_done
-	jmp	.inline
-.inline_queue:
-	mov	dword [g_h2_now],0
-	dec	edx
-	h_rec
-	call	hep_queue
-.inline_done:
-	mov	dword [g_h2_now],0
+	mov	edi,[rsp+H2N_SESS]
+	call	hep_inline
 	jmp	.out
 .too_large:
 	; the head would not fit IN: 431 the honest way would need the

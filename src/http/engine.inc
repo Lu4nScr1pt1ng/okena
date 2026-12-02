@@ -990,6 +990,55 @@ hep_queue:
 .queued:
 	ret
 
+; edi = a stream whose start just returned (h2_stream_new, h3_request_new),
+; g_h2_now = it + 1 while it ran: the deliveries hep_queue kept for it made
+; now, as they come (each may keep the next), H2_INLINE at most, the rest
+; queued as usual. g_h2_now is 0 after.
+hep_inline:
+	push	rbx
+	push	r12
+	push	r13
+	push	r14
+	push	r15
+	mov	[g_h2_isess],edi
+	mov	dword [g_h2_left],H2_INLINE
+.next:
+	mov	edx,[g_h2_pk]
+	test	edx,edx
+	jz	.done
+	mov	dword [g_h2_pk],0
+	mov	ebx,[g_h2_isess]
+	mov	ecx,[g_h2_ps]
+	mov	rax,[g_h2_pr]
+	dec	dword [g_h2_left]
+	js	.queue				; (enough: the rest as usual)
+	push	rax
+	sess_ptr
+	cmp	dword [rax+S_STATE],ST_OPEN
+	pop	rax
+	jne	.done
+	h_rec
+	cmp	edx,3				; (the kind + 1)
+	je	.sent
+	call	http_recv_done
+	jmp	.next
+.sent:
+	call	http_send_done
+	jmp	.next
+.queue:
+	mov	dword [g_h2_now],0
+	dec	edx
+	h_rec
+	call	hep_queue
+.done:
+	mov	dword [g_h2_now],0
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbx
+	ret
+
 ; Main loop: deliver the queued results, and what they queue in turn, up to
 ; HR_BUDGET of them: the rest on the next turn of the loop (which does not sleep
 ; then). A body copied to a client that keeps up is a delivery for each piece, each
