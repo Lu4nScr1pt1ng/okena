@@ -391,19 +391,8 @@ end macro
 h2_start:
 	push	rdi
 	h_rec
-	call	lend_unlend			; (its tables live in its own slot)
-	bt	qword [g_sops+rbx*8],OP_H_POLL	; io_uring: its HTTP/1 poll goes (the
-	jnc	@f				; connection reads by the ring now)
-	push	r12
-	sess_ptr
-	mov	r12,rax
-	mov	edx,1
-	shl	rdx,OP_H_POLL
-	mov	ecx,OP_IGNORE
-	call	sess_cancel_ops
-	pop	r12
-	h_rec
-@@:
+	call	lend_unlend			; (its tables live in its own slot; on
+						; io_uring its poll goes on: h2_recv)
 	sess_ptr
 	or	dword [rax+S_FLAGS],SF_H2C
 	mov	edi,ebx
@@ -834,6 +823,16 @@ h2_send:
 	je	.plain
 	test	dword [r13+C2_FLAGS],C2F_CLIENT
 	jnz	.plain
+	cmp	qword [r13+C2_OSLOT],0		; written at once from its own OUT (the
+	jne	.slotted			; loop's flush, a normal descriptor:
+	cmp	byte [g_h2_sync],0		; h2_sock_send), no slot needed: a send
+	je	.slotted			; the socket does not take wholly holds
+	push	rax				; OUT until it completes, as before
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW
+	pop	rax
+	jnz	.plain
+.slotted:
 	; io_uring: OUT is the tail of an arena slot, sent from where it is;
 	; OUT goes on after it (h2_oroom), free at once for the streams as
 	; epoll's write leaves it, not held until the send completes
@@ -1434,6 +1433,16 @@ h2_recv:
 	jnz	.out
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.out				; epoll reads on events
+	test	dword [r13+C2_FLAGS],C2F_CLIENT	; io_uring, a client's normal descriptor:
+	jnz	@f				; read as on epoll (h2_ep_event), its
+	push	rax				; multishot poll standing for the event
+	sess_ptr				; (h_poll_arm, on_h_poll)
+	test	dword [rax+S_FLAGS],SF_RAW
+	pop	rax
+	jz	@f
+	mov	dword [r15+H_EPSIDE],SIDE_CLIENT
+	jmp	h_poll_arm
+@@:
 	cmp	dword [r15+H_UTLS],0
 	jne	.sealed
 	mov	eax,[r13+C2_INLEN]

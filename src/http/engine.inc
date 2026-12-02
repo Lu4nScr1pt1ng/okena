@@ -941,9 +941,6 @@ on_h_poll:
 	je	.closing
 	cmp	dword [rax+S_STATE],ST_FREE
 	je	.out
-	h_rec
-	cmp	dword [r15+H_STATE],HS_H2	; (HTTP/2 now: the ring reads it)
-	je	.out
 	mov	edi,r14d
 	test	r14,r14
 	jns	@f
@@ -952,7 +949,7 @@ on_h_poll:
 	mov	edi,EPOLLERR			; (failed: the read says why)
 @@:
 	xor	r8d,r8d
-	jmp	hep_event
+	jmp	hep_event			; (HTTP/2: h2_ep_event, from there)
 .closing:
 	test	r15d,IORING_CQE_F_MORE
 	jnz	.out				; (its last completion frees it)
