@@ -925,6 +925,29 @@ hep_try_send:
 
 ; Queue a result: ebx = session, edx = kind, ecx = side, rax = result.
 hep_queue:
+	; the HTTP/2 stream h2_stream_new is starting: a head read or an answer
+	; taken is kept for it, made when the exchange returns to it
+	mov	r8d,[g_h2_now]
+	test	r8d,r8d
+	jz	.queue
+	dec	r8d
+	cmp	r8d,ebx
+	jne	.queue
+	cmp	edx,2
+	ja	.queue
+	cmp	dword [g_h2_pk],0
+	jne	.queue
+	cmp	dword [g_hq_later],0
+	jne	.queue
+	h_rec
+	cmp	dword [r15+H_READY],0
+	jne	.queue
+	lea	r8d,[rdx+1]			; (the kind + 1: 0 and 1 a read, 2 sent)
+	mov	[g_h2_pk],r8d
+	mov	[g_h2_ps],ecx
+	mov	[g_h2_pr],rax
+	ret
+.queue:
 	h_rec
 	mov	r8d,[r15+H_READY]		; queued already (a slot freed and reused
 	mov	[r15+H_READY],edx		; before its delivery): it carries this one

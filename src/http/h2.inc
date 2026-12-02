@@ -40,6 +40,7 @@ H2_RST_BUDGET	:= 200				; resets a client may cause in a second
 H2_CHEAP_BUDGET	:= 2000				; frames that ask work and carry nothing, a second
 H2_CHEAP_CREDIT	:= 4				; more of them for each DATA or HEADERS sent
 H2_CONT_MAX	:= 64				; CONTINUATION frames in one header block
+H2_INLINE	:= 8				; h2_stream_new: a new stream's deliveries made at once
 
 ; frame types and flags
 H2F_DATA	:= 0
@@ -304,6 +305,11 @@ bss
 	align 8
 	g_h2tmp:	rb 20480		; a response head's HPACK block
 	g_h2fl_n	dd ?			; connections whose send waits for the iteration's end
+	g_h2_now	dd ?			; h2_stream_new: the stream it starts + 1, while it does
+	g_h2_nowc	dd ?			; (its connection)
+	g_h2_pk		dd ?			; and the delivery hep_queue kept for it: its kind (0 none),
+	g_h2_ps		dd ?			; side
+	g_h2_pr		dq ?			; and result
 	g_h2fl:		rq H2_FLUSH_MAX		; (session, generation) each
 	g_h2tmp_es	dd ?			; h2_head_out: END_STREAM on the HEADERS
 	g_h2_totail	db ?			; h2_frame: this DATA frame to OUT's tail
@@ -3355,8 +3361,52 @@ h2_stream_new:
 	mov	ecx,[rax+S_GEN]
 	mov	[r8+S2_GEN],ecx
 	inc	dword [r13+C2_NSTR]
+	mov	[g_h2_nowc],ebx
 	mov	ebx,[rsp+H2N_SESS]
+	mov	dword [g_h2_pk],0
+	cmp	dword [rbp+Q_ENDED],0		; (a body still to come: its DATA after
+	je	@f				; this frame, the exchange in the turn's)
+	lea	eax,[rbx+1]
+	mov	[g_h2_now],eax
+@@:
 	call	http_next_request		; reads its head from the queue
+	; a whole request's deliveries (its head read, its answer taken) made
+	; here, as they come, not in the turn's: a stream answered at once (a module's answer,
+	; a cached one) ends and its session is free again before the next
+	; frame. Queued behind every other connection's read, a turn's streams
+	; were all alive at once (1024 clients of 100 streams: 12800 sessions a
+	; worker, none of them in the cache)
+	mov	r12d,H2_INLINE
+.inline:
+	mov	edx,[g_h2_pk]
+	test	edx,edx
+	jz	.inline_done
+	mov	dword [g_h2_pk],0
+	mov	ebx,[rsp+H2N_SESS]
+	mov	ecx,[g_h2_ps]
+	mov	rax,[g_h2_pr]
+	dec	r12d
+	js	.inline_queue			; (enough: the rest as usual)
+	push	rax
+	sess_ptr
+	cmp	dword [rax+S_STATE],ST_OPEN
+	pop	rax
+	jne	.inline_done
+	h_rec
+	cmp	edx,3
+	je	.inline_sent
+	call	http_recv_done
+	jmp	.inline
+.inline_sent:
+	call	http_send_done
+	jmp	.inline
+.inline_queue:
+	mov	dword [g_h2_now],0
+	dec	edx
+	h_rec
+	call	hep_queue
+.inline_done:
+	mov	dword [g_h2_now],0
 	jmp	.out
 .too_large:
 	; the head would not fit IN: 431 the honest way would need the
@@ -3734,6 +3784,11 @@ h2s_kick:
 .first:
 	mov	[r13+C2_BLKH],edx
 .pumped:
+	cmp	dword [g_h2_now],0		; within its connection's frames (a
+	je	@f				; stream h2_stream_new starts): the
+	cmp	ebx,[g_h2_nowc]			; pump comes after them (h2_process's
+	je	.out				; callers), not a receive in the middle
+@@:
 	call	h2_pump
 	jmp	.out
 .orphan:
@@ -5081,6 +5136,11 @@ h2s_closing:
 	pop	rbp
 	mov	edi,r12d
 	call	h2_unwait
+	cmp	dword [g_h2_now],0		; (within its connection's frames: the
+	je	@f				; pump comes after them, as in h2s_kick)
+	cmp	ebx,[g_h2_nowc]
+	je	.out
+@@:
 	call	h2_pump
 .out:
 	pop	r15
