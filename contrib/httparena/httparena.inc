@@ -52,7 +52,7 @@ bss
 	g_ha_items	rb HI_SIZE * HA_MAX
 	g_ha_n		dd ?
 	g_ha_end	dq ?			; the file's end, while it is parsed
-	g_ha_file	rb HA_FILE_MAX + 8
+	g_ha_file	rb HA_FILE_MAX + 40		; (ha_copy reads 32 bytes past a string)
 end bss
 
 cstring ha_env, 'HTTPARENA_DATASET='
@@ -558,7 +558,8 @@ ha_itoa:
 	cmp	rax,100
 	jb	.d2
 	cmp	rax,10000
-	jae	fmt_u64
+	jae	.d8
+.d4:
 	; 100..9999: rax / 100 by a multiply (exact below 2^16: 5243 / 2^19)
 	imul	ecx,eax,5243
 	shr	ecx,19				; the hundreds
@@ -583,6 +584,35 @@ ha_itoa:
 	mov	[rdi],ax
 	add	rdi,2
 	ret
+.d8:
+	; 10000..99999999 (a total: price x quantity x m): the top 1..4 digits
+	; as above, then the last four from the pair table, no divide
+	cmp	rax,100000000
+	jae	fmt_u64
+	push	rax
+	mov	ecx,0xD1B71759			; rax / 10000 (exact below 2^32: 2^45 / 10000)
+	imul	rax,rcx
+	shr	rax,45
+	imul	ecx,eax,10000
+	sub	[rsp],rcx			; the last four, 0..9999
+	call	.top				; (1..4 digits)
+	pop	rax
+	imul	ecx,eax,5243
+	shr	ecx,19
+	imul	edx,ecx,100
+	sub	eax,edx
+	movzx	ecx,word [fmt_d2+rcx*2]
+	movzx	eax,word [fmt_d2+rax*2]
+	mov	[rdi],cx
+	mov	[rdi+2],ax
+	add	rdi,4
+	ret
+.top:
+	cmp	rax,10
+	jb	.d1
+	cmp	rax,100
+	jb	.d2
+	jmp	.d4
 .d1:
 	add	al,'0'
 	mov	[rdi],al
@@ -672,6 +702,22 @@ ha_baseline:
 	pop	rbx
 	ret
 
+; rsi/ecx = a string of the dataset (in g_ha_file: 32 bytes readable past it)
+; to rdi, rdi past it: 32 bytes in one load and store when it fits (the
+; answer has room past what it writes), else copy_small
+macro ha_copy
+	local long, done
+	cmp	ecx,32
+	ja	long
+	vmovdqu	ymm0,[rsi]
+	vmovdqu	[rdi],ymm0
+	add	rdi,rcx
+	jmp	done
+long:
+	call	copy_small
+done:
+end macro
+
 ; `handler json`: /json/{count}?m=N
 ha_json:
 	push	rbx
@@ -745,11 +791,11 @@ ha_json:
 	memit_hot ',"name":"'
 	mov	rsi,[r8+HI_NAME]
 	mov	ecx,[r8+HI_NLEN]
-	call	copy_small
+	ha_copy
 	memit_hot '","category":"'
 	mov	rsi,[r8+HI_CAT]
 	mov	ecx,[r8+HI_CLEN]
-	call	copy_small
+	ha_copy
 	memit_hot '","price":'
 	mov	rax,[r8+HI_PRICE]
 	call	ha_itoa
@@ -778,7 +824,7 @@ ha_json:
 	shl	eax,4
 	mov	rsi,[r8+HI_TAG+rax]
 	mov	rcx,[r8+HI_TAG+rax+8]
-	call	copy_small
+	ha_copy
 	mov	byte [rdi],'"'
 	inc	rdi
 	inc	r9d
@@ -800,6 +846,7 @@ ha_json:
 	inc	r14d
 	jmp	.item
 .items_done:
+	vzeroupper
 	memit_hot '],"count":'
 	mov	eax,r12d
 	call	ha_itoa
