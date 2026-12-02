@@ -1610,7 +1610,7 @@ hq_req_bytes:
 	test	r10b,r10b
 	jnz	.parse				; whole: from the packet
 	call	h3_hb_take
-	jc	.refuse
+	jc	.park				; (another stream's line is being gathered)
 	xor	eax,eax
 .gather:
 	lea	rdi,[r15+QC_H3HB+rax]
@@ -1685,6 +1685,14 @@ hq_req_bytes:
 .ok:
 	clc
 	jmp	.out
+.park:
+	; its bytes wait, as a split HEADERS frame's do, and come again once the
+	; other line is whole (0-RTT: many requests at once, a few cut by packets)
+	push	r14
+	add	r14,r13				; (h3_park: from r13 to r14)
+	call	h3_park
+	pop	r14
+	jnc	.ok
 .refuse:
 	mov	rdi,r12
 	mov	eax,H3E_REQ_REJECTED
