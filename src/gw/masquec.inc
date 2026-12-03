@@ -11,13 +11,13 @@
 ; (h3u.inc's registry: the connections requests use, W3_LOAD counting the
 ; flows too). Datagrams the client sends before the proxy's 2xx wait in
 ; the slot (MQ_PN of them, more are dropped, as UDP may); then each goes as
-; a QUIC DATAGRAM frame (RFC 9297: the stream's quarter ID, context 0);
-; what comes back in DATAGRAM frames goes to the client from the listening
-; socket, counted as a backend's answer (responses N). A DATAGRAM capsule on
-; the stream is not read (the proxy falls back to one only for a datagram
-; too large for a packet). The flow's end resets the stream; a stream that
-; fails, or its connection going, leaves the slot failed: the next datagram
-; opens another.
+; a QUIC DATAGRAM frame (RFC 9297: the stream's quarter ID, context 0), or,
+; too large for a packet (or the queue full), as a DATAGRAM capsule on the
+; stream; what comes back, in DATAGRAM frames or capsules, goes to the
+; client from the listening socket, counted as a backend's answer
+; (responses N). The flow's end resets the stream; a stream that fails, or
+; its connection going, leaves the slot failed: the next datagram opens
+; another.
 ;
 ; The stream is the connection's table entry (QSK_MQC), its session
 ; MQ_MARK + the slot and its generation the slot's, so the packets that
@@ -27,8 +27,9 @@ QSK_MQC		:= 9				; a stream entry: a MASQUE flow's CONNECT
 MQ_MARK		:= 0x40000000			; QST_SESS / SP_SSESS of one: + its slot
 MQC_N		:= 256				; slots a worker
 MQ_PN		:= 4				; datagrams held before the 2xx
-MQ_DG		:= 1472
-MQ_RCAP		:= 1024				; its send ring (the HEADERS)
+MQ_PCAP		:= 70000			; and their bytes, one after another
+MQ_RCAP		:= 65536			; its send ring (the HEADERS, capsules)
+MQ_CBCAP	:= 65536 + 16			; a capsule gathered (a datagram's largest)
 
 MQ_STATE	:= 0				; d: MQS_*
 MQ_GEN		:= 4				; d
@@ -49,14 +50,22 @@ MQ_FHN		:= 80				; d: its header's bytes gathered (MQ_FH)
 MQ_FH		:= 84				; 16
 MQ_NEXT		:= 100				; d: among the free (+ 1)
 MQ_LST		:= 104				; d: the flow's listener
+MQ_PUSED	:= 168				; d: bytes held (MQ_PEND)
 MQ_RSERVER	:= 108				; d: the relay's server
 MQ_PLEN		:= 112				; MQ_PN d
-MQ_HB		:= 128				; 512: a header block (ours, then the answer's)
+MQ_CTYPE	:= 128				; q: the capsule being read, -1 none
+MQ_CLEFT	:= 136				; q: its payload still to come
+MQ_CHN		:= 144				; d: its header's bytes gathered (MQ_CH)
+MQ_CBN		:= 148				; d: its payload's, kept (MQ_CB)
+MQ_CH		:= 152				; 16
+MQ_HB		:= 256				; 512: a header block (ours, then the answer's)
 MQ_HBCAP	:= 512
 MQ_RING		:= MQ_HB + MQ_HBCAP		; MQ_RCAP
-MQ_PEND		:= MQ_RING + MQ_RCAP		; MQ_PN * MQ_DG
-MQC_SIZE	:= 8192
-assert MQ_PEND + MQ_PN * MQ_DG <= MQC_SIZE
+MQ_PEND		:= MQ_RING + MQ_RCAP		; MQ_PCAP
+MQ_CB		:= MQ_PEND + MQ_PCAP		; MQ_CBCAP
+MQC_SHIFT	:= 18
+MQC_SIZE	:= 1 shl MQC_SHIFT		; (pages are only taken as a flow uses them)
+assert MQ_CB + MQ_CBCAP <= MQC_SIZE
 
 MQS_FREE	:= 0
 MQS_WAIT	:= 1				; its connection is connecting (or has no stream to give)
@@ -89,10 +98,9 @@ end rodata
 ; eax = a slot's index: r12 = it. Keeps all but r12.
 macro mqc_at idx*
 	mov	r12d,idx
-	shl	r12,13				; * MQC_SIZE
+	shl	r12,MQC_SHIFT			; * MQC_SIZE
 	add	r12,[g_mqc_base]
 end macro
-assert MQC_SIZE = 1 shl 13
 
 ; ------------------------------------------------------------ the flow's side
 
@@ -142,10 +150,11 @@ mqc_open:
 	mov	[r12+MQ_POOL],eax
 	mov	dword [r12+MQ_STATE],MQS_FAILED	; (mqc_start: from nothing)
 	mov	dword [r12+MQ_NP],0
+	mov	dword [r12+MQ_PUSED],0
 	mov	qword [r12+MQ_ENT],0
 	mov	rax,r12				; the flow knows its slot (+ 1)
 	sub	rax,[g_mqc_base]
-	shr	rax,13
+	shr	rax,MQC_SHIFT
 	inc	eax
 	mov	[r15+FL_MQ],eax
 	call	mqc_start
@@ -203,14 +212,16 @@ mqc_send:
 	cmp	dword [r12+MQ_STATE],MQS_FAILED
 	je	.out
 .hold:
-	cmp	edx,MQ_DG
-	ja	.out
 	mov	eax,[r12+MQ_NP]
 	cmp	eax,MQ_PN
 	jae	.retry				; (full: dropped)
+	mov	edi,[r12+MQ_PUSED]
+	lea	ecx,[rdi+rdx]
+	cmp	ecx,MQ_PCAP
+	ja	.retry
+	mov	[r12+MQ_PUSED],ecx
 	mov	[r12+MQ_PLEN+rax*4],edx
 	inc	dword [r12+MQ_NP]
-	imul	edi,eax,MQ_DG
 	lea	rdi,[r12+MQ_PEND+rdi]
 	mov	ecx,edx
 	rep	movsb
@@ -260,7 +271,7 @@ mqc_close:
 	inc	dword [r12+MQ_GEN]		; (what its packets say of it is old)
 	mov	rax,r12
 	sub	rax,[g_mqc_base]
-	shr	rax,13
+	shr	rax,MQC_SHIFT
 	inc	eax
 	mov	ecx,[g_mqc_free]
 	mov	[r12+MQ_NEXT],ecx
@@ -395,7 +406,7 @@ mqc_owns:
 	jne	@f
 	mov	rax,r12
 	sub	rax,[g_mqc_base]
-	shr	rax,13
+	shr	rax,MQC_SHIFT
 	add	eax,MQ_MARK
 	cmp	[r8+QST_SESS],eax
 	jne	@f
@@ -430,7 +441,7 @@ mqc_stream_open:
 	qst_bit	bts, r8, QC_QSTM
 	mov	rax,r12
 	sub	rax,[g_mqc_base]
-	shr	rax,13
+	shr	rax,MQC_SHIFT
 	add	eax,MQ_MARK
 	mov	[r8+QST_SESS],eax
 	mov	ecx,[r12+MQ_GEN]
@@ -445,6 +456,8 @@ mqc_stream_open:
 	mov	qword [r12+MQ_FTYPE],-1
 	mov	dword [r12+MQ_FHN],0
 	mov	dword [r12+MQ_HBN],0
+	mov	qword [r12+MQ_CTYPE],-1
+	mov	dword [r12+MQ_CHN],0
 	call	qth_of				; its send ring: the header with the
 	mov	r13,rax				; connection, the ring in its slot
 	mov	rdi,rax
@@ -750,6 +763,7 @@ mqc_uc_gone:
 	mov	qword [r12+MQ_ENT],0
 	mov	dword [r12+MQ_STATE],MQS_FAILED
 	mov	dword [r12+MQ_NP],0
+	mov	dword [r12+MQ_PUSED],0
 	jmp	.slot
 .done:
 	pop	rbp
@@ -763,19 +777,25 @@ mqc_flush:
 	cmp	dword [r12+MQ_STATE],MQS_OPEN
 	jne	.out
 	xor	r13d,r13d
+	push	rbp
+	xor	ebp,ebp				; (where the next one is)
 .dg:
 	cmp	r13d,[r12+MQ_NP]
 	jae	.flushed
-	imul	esi,r13d,MQ_DG
-	lea	rsi,[r12+MQ_PEND+rsi]
+	lea	rsi,[r12+MQ_PEND+rbp]
 	mov	ecx,[r12+MQ_PLEN+r13*4]
+	add	ebp,ecx
 	push	r13
+	push	rbp
 	call	mqc_dg_queue
+	pop	rbp
 	pop	r13
 	inc	r13d
 	jmp	.dg
 .flushed:
+	pop	rbp
 	mov	dword [r12+MQ_NP],0
+	mov	dword [r12+MQ_PUSED],0
 .out:
 	ret
 
@@ -791,20 +811,20 @@ mqc_dg_queue:
 	pop	rcx
 	jc	.out
 	cmp	dword [r15+QC_H3DGP],0		; the proxy takes HTTP Datagrams
-	je	.out
+	je	mqc_capsule_out
 	mov	r8,[r12+MQ_SID]
 	shr	r8,2
 	lea	eax,[ecx+1+8]			; its payload at most
 	cmp	rax,[r15+QC_DGMAX]
-	ja	.out
-	mov	edx,[r15+QC_MTU]
+	ja	mqc_capsule_out			; (too large for a frame, a packet, a slot:
+	mov	edx,[r15+QC_MTU]		; a capsule on the stream instead)
 	sub	edx,64
 	cmp	eax,edx
-	ja	.out
+	ja	mqc_capsule_out
 	cmp	eax,DGQ_SZ
-	ja	.out
+	ja	mqc_capsule_out
 	cmp	dword [r15+QC_DGN],DGQ_N
-	jae	.out
+	jae	mqc_capsule_out
 	mov	eax,[r15+QC_DGH]
 	add	eax,[r15+QC_DGN]
 	and	eax,DGQ_N - 1
@@ -826,6 +846,73 @@ mqc_dg_queue:
 	mov	[r15+QC_DGLEN+rax*4],edi
 	inc	dword [r15+QC_DGN]
 	call	qc_dirty
+.out:
+	ret
+
+; mqc_dg_queue's other way: rsi = a datagram, ecx = its length (r12 = an
+; open slot, ebx, r15 = its connection): a DATA frame with a DATAGRAM capsule
+; (type 0, context 0) on its stream, when its ring has room (else dropped,
+; as a full socket would). Clobbers rax, rcx, rdx, rsi, rdi, r8-r11, r13.
+mqc_capsule_out:
+	mov	r8,[r12+MQ_ENT]
+	test	r8,r8
+	jz	.out
+	call	mqc_owns
+	jne	.out
+	push	rsi
+	push	rcx
+	call	qth_of
+	mov	r13,rax
+	sub	rsp,32				; DATA, its length, the capsule's type,
+	mov	rdi,rsp				; its length, the context
+	mov	byte [rdi],0			; DATA
+	inc	rdi
+	mov	eax,[rsp+32]			; the frame's payload: the capsule's type
+	lea	edx,[rax+1]			; (1), its length (a varint of the context
+	mov	ecx,1				; and the datagram), those
+	cmp	edx,63
+	jbe	@f
+	mov	ecx,2
+	cmp	edx,16383
+	jbe	@f
+	mov	ecx,4
+@@:
+	lea	eax,[rdx+rcx+1]
+	call	qv_write
+	mov	byte [rdi],0			; DATAGRAM capsule
+	inc	rdi
+	mov	eax,[rsp+32]
+	inc	eax				; the context, then the datagram
+	call	qv_write
+	mov	byte [rdi],0
+	inc	rdi
+	mov	rcx,rdi
+	sub	rcx,rsp				; the header's length
+	mov	eax,[rsp+32]
+	add	eax,ecx				; all of it
+	mov	rdx,[r13+TX_END]		; room in the ring?
+	sub	rdx,[r13+TX_BASE]
+	add	rdx,rax
+	cmp	edx,[r13+TX_CAPV]
+	ja	.full
+	mov	rsi,rsp
+	call	h3tx_put
+	mov	ecx,[rsp+32]
+	mov	rsi,[rsp+40]
+	call	h3tx_put
+	add	rsp,48
+	mov	rax,r8				; sendable now
+	lea	rcx,[r15+QC_QST]
+	sub	rax,rcx
+	xor	edx,edx
+	mov	ecx,QST_SIZE
+	div	rcx
+	mov	ecx,eax
+	call	qe_ptr
+	bts	[rax+QE_QSEND],rcx
+	jmp	qc_dirty
+.full:
+	add	rsp,48
 .out:
 	ret
 
@@ -902,6 +989,18 @@ mqc_stream_bytes:
 	mov	rcx,[r12+MQ_FLEFT]
 @@:
 	sub	[r12+MQ_FLEFT],rcx
+	cmp	qword [r12+MQ_FTYPE],0		; DATA, the stream open: capsules
+	jne	.not_data
+	cmp	dword [r12+MQ_STATE],MQS_OPEN
+	jne	.skip
+	lea	rax,[rsi+rcx]
+	push	rax
+	call	mqc_capsules
+	pop	rsi
+	call	mqc_owns			; (its flow may have ended on it)
+	jne	.out
+	jmp	.check_end
+.not_data:
 	cmp	qword [r12+MQ_FTYPE],1
 	jne	.skip
 	mov	eax,[r12+MQ_HBN]		; HEADERS: gathered
@@ -920,10 +1019,17 @@ mqc_stream_bytes:
 	cmp	dword [r12+MQ_STATE],MQS_REQ	; its answer's head (later ones, trailers:
 	jne	.byte				; read past)
 	push	rsi
+	push	r8
 	call	mqc_answer
+	pop	r8
 	pop	rsi
+	call	mqc_owns			; (still its stream: a refusal ends it)
+	jne	.out
 	jmp	.byte
 .ended:
+	call	mqc_owns
+	jne	.out
+	call	mqc_credit
 	test	ebp,ebp
 	jz	.out
 .fail:
@@ -935,6 +1041,129 @@ mqc_stream_bytes:
 	pop	r12
 	pop	r15
 	pop	rbx
+	ret
+
+; r12 = an open slot, rsi/ecx = bytes of its DATA frames, in order: the
+; capsules in them (RFC 9297: type, length, value, both varints), a DATAGRAM
+; one (type 0, context 0) to its flow's client; others read past, as one
+; too large to keep. Clobbers rax, rcx, rdx, rsi, rdi, r9-r11.
+mqc_capsules:
+	push	r13
+	push	r8
+	lea	r13,[rsi+rcx]
+.byte:
+	cmp	rsi,r13
+	jae	.out
+	cmp	qword [r12+MQ_CTYPE],-1
+	jne	.payload
+	mov	eax,[r12+MQ_CHN]		; its header: type and length, gathered
+	cmp	eax,16
+	jae	.out
+	mov	cl,[rsi]
+	mov	[r12+MQ_CH+rax],cl
+	inc	dword [r12+MQ_CHN]
+	inc	rsi
+	movzx	ecx,byte [r12+MQ_CH]
+	shr	ecx,6
+	mov	edx,1
+	shl	edx,cl				; the type's bytes
+	cmp	[r12+MQ_CHN],edx
+	jbe	.byte
+	movzx	ecx,byte [r12+MQ_CH+rdx]
+	shr	ecx,6
+	mov	eax,1
+	shl	eax,cl
+	add	eax,edx
+	cmp	[r12+MQ_CHN],eax
+	jb	.byte
+	push	rsi
+	push	r13
+	lea	rsi,[r12+MQ_CH]
+	lea	rdx,[rsi+16]
+	call	qv_read
+	mov	[r12+MQ_CTYPE],rax
+	call	qv_read
+	mov	[r12+MQ_CLEFT],rax
+	pop	r13
+	pop	rsi
+	mov	dword [r12+MQ_CHN],0
+	mov	dword [r12+MQ_CBN],0
+	jmp	.check
+.payload:
+	mov	rcx,r13
+	sub	rcx,rsi
+	cmp	rcx,[r12+MQ_CLEFT]
+	jbe	@f
+	mov	rcx,[r12+MQ_CLEFT]
+@@:
+	sub	[r12+MQ_CLEFT],rcx
+	cmp	qword [r12+MQ_CTYPE],0
+	jne	.skip
+	mov	eax,[r12+MQ_CBN]
+	lea	edx,[rax+rcx]
+	cmp	edx,MQ_CBCAP
+	ja	.skip_big			; (more than a datagram: read past)
+	lea	rdi,[r12+MQ_CB+rax]
+	mov	[r12+MQ_CBN],edx
+	rep	movsb
+	jmp	.check
+.skip_big:
+	mov	dword [r12+MQ_CBN],MQ_CBCAP + 1
+.skip:
+	add	rsi,rcx
+.check:
+	cmp	qword [r12+MQ_CLEFT],0
+	jne	.byte
+	mov	rax,[r12+MQ_CTYPE]
+	mov	qword [r12+MQ_CTYPE],-1
+	test	rax,rax
+	jnz	.byte
+	mov	ecx,[r12+MQ_CBN]		; a DATAGRAM capsule, whole: its context
+	cmp	ecx,MQ_CBCAP
+	ja	.byte
+	push	rsi
+	push	r13
+	lea	rsi,[r12+MQ_CB]
+	lea	rdx,[rsi+rcx]
+	call	qv_read
+	jc	.none
+	test	rax,rax
+	jnz	.none				; (context 0 alone)
+	mov	rcx,rdx
+	sub	rcx,rsi
+	call	mqc_deliver
+.none:
+	pop	r13
+	pop	rsi
+	call	mqc_owns_slot			; its flow may have ended on it
+	jne	.out
+	jmp	.byte
+.out:
+	pop	r8
+	pop	r13
+	ret
+
+; r12 = a slot: ZF while it is still open (mqc_deliver may have ended it)
+mqc_owns_slot:
+	cmp	dword [r12+MQ_STATE],MQS_OPEN
+	ret
+
+; r8 = a MASQUE stream's entry, r15 = its connection: what was read of it
+; given back (MAX_STREAM_DATA when half its window is used)
+mqc_credit:
+	push	rax
+	mov	rax,[r8+QST_RXOFF]
+	add	rax,65536
+	sub	rax,[r8+QST_MSD]
+	cmp	rax,32768
+	jb	.out
+	add	rax,[r8+QST_MSD]
+	mov	[r8+QST_MSD],rax
+	mov	dword [r8+QST_MSDPEND],1
+	or	dword [r15+QC_FL2],QF2_MSD
+	call	qc_dirty
+.out:
+	pop	rax
 	ret
 
 ; r12 = a slot whose answer's head is gathered (MQ_HB, MQ_HBN), ebx, r15 =
@@ -1002,6 +1231,7 @@ mqc_stream_failed:
 @@:
 	mov	dword [r12+MQ_STATE],MQS_FAILED
 	mov	dword [r12+MQ_NP],0
+	mov	dword [r12+MQ_PUSED],0
 .out:
 	ret
 
@@ -1020,6 +1250,70 @@ mqc_peer_gone:
 	call	mqc_stream_failed
 .out:
 	pop	r12
+	ret
+
+; r12 = an open slot, rsi = a datagram from the proxy, ecx = its length: to
+; its flow's client, from the listening socket (its source address kept),
+; counted as the backend's answer; its last ends the flow (udp_close, the
+; slot freed then). Keeps rbx, r12-r15.
+mqc_deliver:
+	push	rbx
+	push	r12
+	push	r15
+	push	rbp
+	push	r13
+	push	r14
+	mov	rbp,rsi
+	mov	ecx,ecx
+	mov	r14,[r12+MQ_FLOW]		; its flow, still that one?
+	mov	eax,[r12+MQ_FGEN]
+	cmp	[r14+FL_GEN],eax
+	jne	.out
+	; to the client: from its listening socket, its source address kept
+	sub	rsp,MM_SIZE + 16
+	mov	[rsp+MM_SIZE],rbp
+	mov	[rsp+MM_SIZE+8],rcx
+	lea	rax,[r14+FL_SA]
+	mov	[rsp+MM_NAME],rax
+	mov	eax,[r14+FL_SALEN]
+	mov	[rsp+MM_NAMELEN],rax
+	lea	rax,[rsp+MM_SIZE]
+	mov	[rsp+MM_IOV],rax
+	mov	qword [rsp+MM_IOVLEN],1
+	lea	rax,[r14+FL_CTL]
+	mov	[rsp+MM_CTL],rax
+	mov	eax,[r14+FL_CTLLEN]
+	mov	[rsp+MM_CTLLEN],rax
+	mov	qword [rsp+48],0		; (msg_flags, msg_len)
+	mov	edi,[r14+FL_LFD]
+	mov	rsi,rsp
+	mov	edx,1
+	mov	r10d,MSG_DONTWAIT
+	mov	eax,SYS_sendmmsg
+	push	rcx
+	syscall
+	pop	rcx
+	add	rsp,MM_SIZE + 16
+	; counted as its backend's answer
+	mov	r8d,[r14+FL_LST]
+	add	[g_st_l_out+r8*8],rcx
+	add	[r14+FL_BOUT],rcx
+	inc	qword [g_st_l_dgout+r8*8]
+	mov	eax,[g_tick]
+	mov	[r14+FL_LAST],eax
+	cmp	dword [r14+FL_LEFT],UD_NO_LIMIT
+	je	.out
+	dec	dword [r14+FL_LEFT]
+	jnz	.out
+	mov	rdi,r14				; its last: the flow ends
+	call	udp_close
+.out:
+	pop	r14
+	pop	r13
+	pop	rbp
+	pop	r15
+	pop	r12
+	pop	rbx
 	ret
 
 ; masque.inc's mq_h3_dgram, on a client connection: rsi..rdx = a DATAGRAM
@@ -1058,50 +1352,10 @@ mqc_h3_dgram:
 	jne	.out
 	cmp	dword [r12+MQ_STATE],MQS_OPEN
 	jne	.out
-	mov	r14,[r12+MQ_FLOW]		; its flow, still that one?
-	mov	eax,[r12+MQ_FGEN]
-	cmp	[r14+FL_GEN],eax
-	jne	.out
-	; to the client: from its listening socket, its source address kept
-	sub	rsp,MM_SIZE + 16
+	mov	rsi,rbp
 	mov	rcx,r13
-	sub	rcx,rbp				; its length
-	mov	[rsp+MM_SIZE],rbp
-	mov	[rsp+MM_SIZE+8],rcx
-	lea	rax,[r14+FL_SA]
-	mov	[rsp+MM_NAME],rax
-	mov	eax,[r14+FL_SALEN]
-	mov	[rsp+MM_NAMELEN],rax
-	lea	rax,[rsp+MM_SIZE]
-	mov	[rsp+MM_IOV],rax
-	mov	qword [rsp+MM_IOVLEN],1
-	lea	rax,[r14+FL_CTL]
-	mov	[rsp+MM_CTL],rax
-	mov	eax,[r14+FL_CTLLEN]
-	mov	[rsp+MM_CTLLEN],rax
-	mov	qword [rsp+48],0		; (msg_flags, msg_len)
-	mov	edi,[r14+FL_LFD]
-	mov	rsi,rsp
-	mov	edx,1
-	mov	r10d,MSG_DONTWAIT
-	mov	eax,SYS_sendmmsg
-	push	rcx
-	syscall
-	pop	rcx
-	add	rsp,MM_SIZE + 16
-	; counted as its backend's answer
-	mov	r8d,[r14+FL_LST]
-	add	[g_st_l_out+r8*8],rcx
-	add	[r14+FL_BOUT],rcx
-	inc	qword [g_st_l_dgout+r8*8]
-	mov	eax,[g_tick]
-	mov	[r14+FL_LAST],eax
-	cmp	dword [r14+FL_LEFT],UD_NO_LIMIT
-	je	.out
-	dec	dword [r14+FL_LEFT]
-	jnz	.out
-	mov	rdi,r14				; its last: the flow ends
-	call	udp_close
+	sub	rcx,rbp
+	call	mqc_deliver
 .out:
 	pop	rbp
 	pop	rbx

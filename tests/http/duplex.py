@@ -65,7 +65,7 @@ def backend_conn(c, peer):
                 return
             method, path, _ = line.decode().split(" ", 2)
             seen.append(path)
-            n = 0
+            n, chunked = 0, False
             while True:
                 h = f.readline()
                 if h in (b"\r\n", b""):
@@ -73,22 +73,41 @@ def backend_conn(c, peer):
                 k, v = h.decode().split(":", 1)
                 if k.lower() == "content-length":
                     n = int(v)
-            if path == "/early":         # answer, read nothing, hold it a while
-                c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nearly")
-                time.sleep(3)
-                return
-            if path == "/echo":          # each piece back as it comes
-                c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                if k.lower() == "transfer-encoding" and "chunked" in v.lower():
+                    chunked = True
+
+            def pieces():
+                """the body as it comes: chunks, or reads of its length"""
+                if chunked:
+                    while True:
+                        size = int(f.readline().split(b";")[0], 16)
+                        if not size:
+                            f.readline()
+                            return
+                        yield f.read(size)
+                        f.readline()
                 left = n
                 while left:
                     d = f.read1(min(left, 65536))
                     if not d:
                         return
                     left -= len(d)
-                    c.sendall(b"%x\r\n" % len(d) + d + b"\r\n")
+                    yield d
+            if path == "/hold":          # never reads, never answers (okena must)
+                time.sleep(5)
+                return
+            if path == "/early":         # answer, read nothing, hold it a while
+                c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nearly")
+                time.sleep(3)
+                return
+            if path == "/echo":          # each piece back as it comes
+                c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                for d in pieces():
+                    if d:
+                        c.sendall(b"%x\r\n" % len(d) + d + b"\r\n")
                 c.sendall(b"0\r\n\r\n")
                 continue
-            body = f.read(n) if n else b""
+            body = b"".join(pieces())
             r = hashlib.md5(body).hexdigest().encode() + b" %d" % len(body)
             c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(r) + r)
     except OSError:
@@ -128,10 +147,12 @@ class H2:
         self.flush()
         return out
 
-    def head(self, path, n):
+    def head(self, path, n, chunked=False):
         sid = self.c.get_next_available_stream_id()
-        self.c.send_headers(sid, [(":method", "POST"), (":scheme", "http"), (":authority", "x"),
-                                  (":path", path), ("content-length", str(n))])
+        h = [(":method", "POST"), (":scheme", "http"), (":authority", "x"), (":path", path)]
+        if not chunked:
+            h.append(("content-length", str(n)))
+        self.c.send_headers(sid, h)
         self.flush()
         return sid
 
@@ -147,10 +168,10 @@ class H2:
         return data
 
 
-def h2_early():
+def h2_early(path="/early", chunked=False):
     """the 8 MB body pushed as windows allow; the answer must come before it all went"""
     k = H2()
-    sid = k.head("/early", BIG)
+    sid = k.head(path, BIG, chunked)
     rest, status, body, t0 = b"\0" * BIG, None, b"", time.monotonic()
     k.s.settimeout(0.2)
     while time.monotonic() - t0 < 10:
@@ -171,9 +192,9 @@ def h2_early():
     return status, body, len(rest)
 
 
-def h2_echo():
+def h2_echo(chunked=False):
     k = H2()
-    sid = k.head("/echo", sum(map(len, PIECES)))
+    sid = k.head("/echo", sum(map(len, PIECES)), chunked)
     got, rounds = b"", 0
     for i, p in enumerate(PIECES):
         k.push(sid, p, end=i == len(PIECES) - 1)
@@ -188,10 +209,10 @@ def h2_echo():
     return rounds
 
 
-def h2_md5(path="/md5", n=3 << 20):
+def h2_md5(path="/md5", n=3 << 20, chunked=False):
     k = H2()
     data = os.urandom(n)
-    sid = k.head(path, n)
+    sid = k.head(path, n, chunked)
     rest, body, done = data, b"", False
     k.s.settimeout(5)
     while not done:
@@ -220,14 +241,17 @@ class Q(QuicConnectionProtocol):
                 self.ended |= x.stream_ended
 
 
-async def h3(kind):
+async def h3(kind, chunked=False):
     cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"], verify_mode=ssl.CERT_NONE,
                             server_name="duplex.test")
     async with connect("127.0.0.1", H3P, configuration=cfg, create_protocol=Q) as c:
         sid = c._quic.get_next_available_stream_id()
         n = BIG if kind == "early" else sum(map(len, PIECES))
-        c.h3.send_headers(sid, [(b":method", b"POST"), (b":scheme", b"https"), (b":authority", b"duplex.test"),
-                                (b":path", b"/" + kind.encode()), (b"content-length", str(n).encode())])
+        h = [(b":method", b"POST"), (b":scheme", b"https"), (b":authority", b"duplex.test"),
+             (b":path", b"/" + kind.encode())]
+        if not chunked:
+            h.append((b"content-length", str(n).encode()))
+        c.h3.send_headers(sid, h)
         c.transmit()
         if kind == "early":
             c.h3.send_data(sid, b"\0" * BIG, end_stream=True)    # queued: flow control lets it out
@@ -258,6 +282,7 @@ def main():
     conf.write_text(f"""okena {{ overload off; drain delay=0s timeout=1s; workers 1; io_engine {ENGINE} }}
 http 127.0.0.1:{H2P} {{
     http2 on
+    route /small/* {{ body_size 64KiB; rewrite path /small/{{*}} -> /{{*}}; to 127.0.0.1:{BACK} }}
     route /* {{ to 127.0.0.1:{BACK} }}
 }}
 http 127.0.0.1:{H3P} {{
@@ -284,11 +309,22 @@ http 127.0.0.1:{H3P} {{
         check("  the next one on a connection the early answer did not cut", h2_md5(n=100000))
         early = [paths for _, paths in conns if "/early" in paths]
         check("  the connection cut short was not reused", all(paths == ["/early"] for paths in early), early)
+        status, body, left = h2_early(chunked=True)
+        check("HTTP/2 to HTTP/1.1, chunked (no length): the early answer heard at once",
+              status == b"200" and body == b"early" and left > 0, (status, body, left))
+        check("HTTP/2 to HTTP/1.1, chunked: each piece's echo before the next piece goes",
+              h2_echo(chunked=True) == len(PIECES))
+        check("  a 3 MB chunked upload whole", h2_md5(chunked=True))
+        status, body, left = h2_early("/small/hold", chunked=True)
+        check("  chunked past the route's body_size: okena's 413, the backend never answering",
+              status == b"413", (status, body[:60], left))
         status, body = asyncio.run(h3("early"))
         check("HTTP/3 to HTTP/1.1: the early answer heard at once", status == b"200" and body == b"early",
               (status, body))
         check("HTTP/3 to HTTP/1.1: each piece's echo before the next piece goes",
               asyncio.run(h3("echo")) == len(PIECES))
+        check("HTTP/3 to HTTP/1.1, chunked: each piece's echo before the next piece goes",
+              asyncio.run(h3("echo", chunked=True)) == len(PIECES))
         log.seek(0)
         bad = [ln for ln in log.read().splitlines() if "killed" in ln or "died" in ln]
         check("no worker lost", not bad, bad)

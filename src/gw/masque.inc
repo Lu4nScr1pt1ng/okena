@@ -24,8 +24,20 @@ HS_MQ_UP	:= 63		; the 101 (200) going out
 HS_MQ		:= 64		; the tunnel: reads from the client, sends to it
 H_MQFD		:= H_REMAIN	; q: the UDP socket (+1: 0 none)
 H_MQSEND	:= H_RBODY	; d: bytes of OUT a send has in flight, 0 none
-H_MQOUT		:= H_UPLEN	; d: bytes queued in OUT (capsules for the client)
-MQ_OUT_CAP	:= H_OUT_CAP - 64
+H_MQOUT		:= H_UPLEN	; d: bytes queued for the client (capsules, HB_MQX)
+H_MQGL		:= H_RREMAIN	; q: a capsule too large for IN: its bytes still to come, 0 none
+H_MQGN		:= H_UPOFF	; d: and those gathered (HB_MQG), -1 when read past
+; a tunnel's own room past IN and OUT (in its buffers: the area upstream
+; protocols take, unused by a tunnel): capsules for the client, staged; one
+; from it too large for IN, gathered. A datagram up to UDP's largest either
+; way. (HB_PIPE, pipelined answers held, is past the staging: it may still go
+; out while the 101 does; the gathering only starts after that.)
+HB_MQX		:= 1 shl 17
+MQ_OUT_CAP	:= 65536
+HB_MQG		:= HB_MQX + MQ_OUT_CAP
+MQ_GCAP		:= (1 shl HB_SHIFT) - HB_MQG - 8
+assert HB_MQX + MQ_OUT_CAP <= HB_PIPE
+assert MQ_GCAP >= 65527 + 1
 MQ_RX		:= 65536	; a datagram's room
 MQ_BATCH	:= 64		; datagrams read from a target at a time
 TNL_UDP		:= 40		; d (tunnel.inc's entry): `tunnel udp`
@@ -322,6 +334,7 @@ mq_request:
 	mov	[r15+H_MQFD],rax
 	mov	dword [r15+H_MQSEND],0
 	mov	dword [r15+H_MQOUT],0
+	mov	qword [r15+H_MQGL],0
 	mov	byte [g_mqs+rbx],1
 	call	tun_held_done
 	; the answer: 101 (the HTTP/2 and 3 layers make it 200)
@@ -569,6 +582,8 @@ mq_capsules:
 	mov	r12,[r15+H_BUF]
 	add	r12,HB_IN
 .next:
+	cmp	qword [r15+H_MQGL],0		; one too large for IN, being gathered
+	jne	.gather
 	mov	eax,[r15+H_INOFF]
 	mov	ecx,[r15+H_INLEN]
 	lea	rsi,[r12+rax]
@@ -583,7 +598,24 @@ mq_capsules:
 	mov	rcx,rdx
 	sub	rcx,rsi
 	cmp	rax,rcx
-	ja	.partial
+	jbe	.whole
+	lea	r8,[rsi+rax]			; not all here: past what IN takes? (its
+	sub	r8,r12				; header and value from IN's start)
+	cmp	r8,H_IN_CAP
+	jbe	.partial			; (no: more to come into IN)
+	mov	[r15+H_MQGL],rax		; gathered past IN as it comes: a DATAGRAM
+	mov	dword [r15+H_MQGN],0		; up to UDP's largest, others read past
+	test	r13,r13
+	jnz	.past
+	cmp	rax,MQ_GCAP
+	jbe	.taken
+.past:
+	mov	dword [r15+H_MQGN],-1
+.taken:
+	sub	rsi,r12
+	mov	[r15+H_INOFF],esi
+	jmp	.next
+.whole:
 	lea	r8,[rsi+rax]			; its end
 	test	r13,r13
 	jnz	.skip				; (not a DATAGRAM)
@@ -606,6 +638,48 @@ mq_capsules:
 .skip:
 	sub	r8,r12
 	mov	[r15+H_INOFF],r8d
+	jmp	.next
+.gather:
+	mov	eax,[r15+H_INOFF]
+	mov	ecx,[r15+H_INLEN]
+	sub	ecx,eax
+	jz	.all
+	cmp	rcx,[r15+H_MQGL]
+	jbe	@f
+	mov	rcx,[r15+H_MQGL]
+@@:
+	sub	[r15+H_MQGL],rcx
+	add	[r15+H_INOFF],ecx
+	mov	edx,[r15+H_MQGN]
+	cmp	edx,-1
+	je	.gathered
+	lea	rsi,[r12+rax]
+	mov	rdi,[r15+H_BUF]
+	lea	rdi,[rdi+HB_MQG+rdx]
+	add	[r15+H_MQGN],ecx
+	rep	movsb
+.gathered:
+	cmp	qword [r15+H_MQGL],0
+	jne	.next
+	mov	ecx,[r15+H_MQGN]		; whole: its context, then to the target
+	cmp	ecx,-1
+	je	.next
+	mov	rsi,[r15+H_BUF]
+	add	rsi,HB_MQG
+	lea	rdx,[rsi+rcx]
+	call	qv_read
+	jc	.next
+	test	rax,rax
+	jnz	.next
+	sub	rdx,rsi
+	mov	rax,[r15+H_MQFD]
+	lea	rdi,[rax-1]
+	mov	r10d,MSG_DONTWAIT
+	xor	r8d,r8d
+	xor	r9d,r9d
+	mov	eax,SYS_sendto
+	syscall
+	h_rec
 	jmp	.next
 .partial:
 	mov	eax,[r15+H_INOFF]		; not all here: to the front
@@ -646,7 +720,7 @@ mq_sent:
 	mov	[r15+H_MQOUT],eax
 	jz	.out
 	mov	rdi,[r15+H_BUF]			; (the rest to the front)
-	add	rdi,HB_OUT
+	add	rdi,HB_MQX
 	lea	rsi,[rdi+rcx]
 	mov	ecx,eax
 	rep	movsb
@@ -664,7 +738,7 @@ mq_flush:
 	jz	.out
 	mov	[r15+H_MQSEND],esi
 	mov	rdi,[r15+H_BUF]
-	add	rdi,HB_OUT
+	add	rdi,HB_MQX
 	mov	ecx,SIDE_CLIENT
 	jmp	h_send
 .out:
@@ -773,7 +847,7 @@ mq_udp:
 	cmp	rcx,MQ_OUT_CAP
 	ja	.next				; (no room: dropped)
 	mov	rdi,[r15+H_BUF]
-	lea	rdi,[rdi+HB_OUT+rdx]
+	lea	rdi,[rdi+HB_MQX+rdx]
 	mov	byte [rdi],0
 	inc	rdi
 	call	qv_write			; rax: the length
@@ -783,7 +857,7 @@ mq_udp:
 	mov	rcx,r8
 	rep	movsb
 	mov	rax,[r15+H_BUF]
-	add	rax,HB_OUT
+	add	rax,HB_MQX
 	sub	rdi,rax
 	mov	[r15+H_MQOUT],edi
 .next:

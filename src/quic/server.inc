@@ -3562,7 +3562,9 @@ qc_rtt_sample:
 
 ; r15 = connection: the probe timer for what is still out, ack-eliciting
 ; and not acknowledged (crypto at Initial/Handshake, anything at 1-RTT);
-; off when nothing is
+; off when nothing is, but for a client whose handshake is not confirmed:
+; a server held by its amplification limit waits for its bytes (RFC 9002
+; 6.2.2.1: the client probes, nothing out or not)
 qc_pto_arm:
 	push	r9
 	push	r10
@@ -3601,11 +3603,16 @@ qc_pto_arm:
 .level_done:
 	inc	ecx
 	jmp	.level
+.none:
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.off
+	test	dword [r15+QC_FLAGS],QF_DONE or QF_CLOSE
+	jnz	.off
 .out_there:
 	call	qc_pto_period
 	add	rax,[g_qnow]
 	mov	[r15+QC_PTO_AT],rax
-.none:
+.off:
 	pop	r10
 	pop	r9
 	ret
@@ -5345,6 +5352,24 @@ qc_on_pto:
 	jmp	.level
 .done:
 	pop	r12
+	; nothing out, a client before its handshake is confirmed: a PING all
+	; the same (Handshake when it has those keys, else a padded Initial), so
+	; a server at its amplification limit hears from it (RFC 9002 6.2.2.1)
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.dirty
+	test	dword [r15+QC_FLAGS],QF_DONE or QF_CLOSE
+	jnz	.dirty
+	cmp	dword [r15+QC_PROBE+QL_INIT*4],0
+	jne	.dirty
+	cmp	dword [r15+QC_PROBE+QL_HS*4],0
+	jne	.dirty
+	mov	eax,QL_INIT
+	test	dword [r15+QC_FLAGS],QF_HELLO
+	jz	@f
+	mov	eax,QL_HS
+@@:
+	mov	dword [r15+QC_PROBE+rax*4],1
+.dirty:
 	jmp	qc_dirty
 
 ; r15 = connection: what went at Initial and Handshake and is not
@@ -5498,6 +5523,9 @@ qc_closing:
 	mov	esi,8
 	call	qh_del
 	lea	rdi,[r15+QC_CIDS+8]
+	mov	esi,8
+	call	qh_del
+	lea	rdi,[r15+QC_CID3]
 	mov	esi,8
 	call	qh_del
 	mov	eax,[r15+QC_LINK]

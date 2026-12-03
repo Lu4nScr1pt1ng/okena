@@ -2305,10 +2305,10 @@ h2_in_window:
 	call	h2_find
 	pop	rsi				; the stream id
 	pop	rdx
+	test	edx,edx			; an increment of 0: a stream error, closed
+	jz	.reset				; or not (RFC 9113 6.9: RST_STREAM may go)
 	cmp	edi,NIL
 	je	.out				; closed already: ignored
-	test	edx,edx
-	jz	.reset
 	mov	eax,edi
 	shl	rax,H_SHIFT
 	add	rax,[g_http_base]

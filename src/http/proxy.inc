@@ -3247,8 +3247,14 @@ http_req_pump:
 	jnc	.pump
 .duplex:
 	or	dword [r15+H_FLAGS],HX_DUPLEX	; then the response is read at once
+	mov	byte [g_b1_fail],0
 	call	http_duplex_pump
+	cmp	byte [g_b1_fail],0		; (past body_size already: its 413 went)
+	jne	.failed
 	jmp	http_start_response
+.failed:
+	mov	byte [g_b1_fail],0
+	ret
 .pump:
 	h_rec
 	mov	eax,[r15+H_BODY]
@@ -6130,16 +6136,23 @@ http_h2tun_recv:
 	and	dword [r15+H_FLAGS],not HX_H2TUN
 	jmp	http_exchange_done		; END_STREAM, the upstream closed
 
+bss
+	g_b1_fail	db ?			; http_body1_pump went to http_error (413)
+end bss
+
 ; A request from an HTTP/2 or HTTP/3 stream to an HTTP/1.1 backend (a socket,
-; plain or kTLS), its body sized (content-length): it goes up beside the
-; response, as with HTTP/2 at both ends (http_duplex_pump), so a backend
-; that answers before reading it all (an early 413, an echo) is heard at
-; once. ebx = session, r15 = record: CF when it may. A chunked body
-; (body_size counted as it is decoded), user-space TLS, FastCGI, gRPC-Web,
-; copies (mirror, hedge), addons and 100-continue stay in turn.
+; plain or kTLS), sized or chunked (the stream's queue holds okena's own
+; chunk framing: it goes as it is): it goes up beside the response, as with
+; HTTP/2 at both ends (http_duplex_pump), so a backend that answers before
+; reading it all (an early 413, an echo) is heard at once. ebx = session,
+; r15 = record: CF when it may. User-space TLS, FastCGI, gRPC-Web, copies
+; (mirror, hedge), addons and 100-continue stay in turn.
 http_body1_ok:
 	cmp	dword [r15+H_BODY],BK_LENGTH
+	je	@f
+	cmp	dword [r15+H_BODY],BK_CHUNKED
 	jne	.no
+@@:
 	sess_ptr
 	mov	eax,[rax+S_FLAGS]
 	test	eax,SF_H2S or SF_H3S
@@ -6193,16 +6206,29 @@ http_body1_pump:
 .next:
 	cmp	dword [r15+H_BODY],BK_NONE
 	je	.out				; all of it went
+	mov	r14,[r15+H_BUF]
+	add	r14,HB_H2Q
+	cmp	dword [r15+H_BODY],BK_CHUNKED	; chunked: body_size counts what came
+	jne	@f				; (H_REMAIN, the limit)
+	mov	rax,[r14+Q_GOT]
+	cmp	rax,[r15+H_REMAIN]
+	ja	.too_big
+@@:
 	mov	ecx,[r15+H_INLEN]
 	sub	ecx,[r15+H_INOFF]
 	jnz	.send
 	mov	dword [r15+H_INLEN],0
 	mov	dword [r15+H_INOFF],0
-	mov	r14,[r15+H_BUF]
-	add	r14,HB_H2Q
 	mov	ecx,[r14+Q_LEN]
 	cmp	ecx,[r14+Q_OFF]
-	je	.waits				; more when the client sends it
+	jne	.refill
+	cmp	dword [r15+H_BODY],BK_CHUNKED	; chunked, all of it gone (its last
+	jne	.waits				; chunk too): over
+	cmp	dword [r14+Q_ENDED],0
+	je	.waits
+	mov	dword [r15+H_BODY],BK_NONE
+	jmp	.out
+.refill:
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_IN]
 	mov	esi,H_IN_CAP
@@ -6217,6 +6243,13 @@ http_body1_pump:
 	add	[r15+H_INLEN],eax
 	jmp	.next
 .send:
+	cmp	dword [r15+H_BODY],BK_LENGTH
+	jne	.uncapped
+	mov	rax,[r15+H_REMAIN]		; (never past its length)
+	cmp	rax,rcx
+	jae	.uncapped
+	mov	ecx,eax
+.uncapped:
 	cmp	dword [r15+H_STATE],HS_RESP_HEAD ; it moves: the response's clock again
 	jne	.timed
 	sess_ptr
@@ -6229,11 +6262,6 @@ http_body1_pump:
 	pop	rcx
 	h_rec
 .timed:
-	mov	rax,[r15+H_REMAIN]		; (never past its length)
-	cmp	rax,rcx
-	jae	@f
-	mov	ecx,eax
-@@:
 	mov	edi,ebx
 	push	rcx
 	call	idle_touch
@@ -6276,6 +6304,8 @@ http_body1_pump:
 	js	.stop				; (the response's side ends it)
 	h_rec
 	add	[r15+H_INOFF],eax
+	cmp	dword [r15+H_BODY],BK_LENGTH
+	jne	.next
 	sub	[r15+H_REMAIN],rax
 	jnz	.next
 	mov	dword [r15+H_BODY],BK_NONE
@@ -6310,6 +6340,24 @@ http_body1_pump:
 	pop	rbp
 	pop	rbx
 	ret
+.too_big:
+	; past body_size: as in turn, a 413 while the answer has not begun
+	; (http_error, as body_idle's 408 does in this state), else the
+	; exchange closes. g_b1_fail tells http_req_pump the error took over.
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbp
+	pop	rbx
+	h_rec
+	or	dword [r15+H_FLAGS],HX_TSEND	; (nothing more goes)
+	mov	byte [g_b1_fail],1
+	mov	edi,ebx
+	test	dword [r15+H_FLAGS],HX_STARTED
+	jnz	session_close
+	mov	edi,413
+	jmp	http_error
 
 ; The client's bytes to the backend: what IN holds, then the stream's
 ; queue, a send at a time (io_uring: OP_H2T_SEND; epoll: written at once,
@@ -6426,7 +6474,9 @@ on_h2t_send:
 	add	[r15+H_INOFF],r14d
 	test	dword [r15+H_FLAGS],HX_DUPLEX
 	jz	@f
-	sub	[r15+H_REMAIN],r14		; a body's: what is left of it
+	cmp	dword [r15+H_BODY],BK_LENGTH	; a sized body's: what is left of it
+	jne	@f
+	sub	[r15+H_REMAIN],r14
 	jnz	@f
 	mov	dword [r15+H_BODY],BK_NONE
 @@:

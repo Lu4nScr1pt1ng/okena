@@ -154,11 +154,33 @@ def udp_ask(port, msg, fresh=False, wait=3):
     s.settimeout(wait)
     try:
         s.sendto(msg, ("127.0.0.1", port))
-        return s.recvfrom(2048)[0]
+        return s.recvfrom(70000)[0]
     except socket.timeout:
         return None
     finally:
         s.close()
+
+
+def h1_big(n):
+    """one datagram of n bytes as a capsule over HTTP/1.1, there and back"""
+    c, head, rest = h1(path(V4))
+    if not head.startswith(b"HTTP/1.1 101"):
+        return None
+    m = os.urandom(n)
+    c.sendall(cap(m))
+    got, buf = caps(rest)
+    t = time.time()
+    while not got and time.time() - t < 3:
+        try:
+            d = c.recv(65536)
+        except socket.timeout:
+            break
+        if not d:
+            break
+        g, buf = caps(buf + d)
+        got += g
+    c.close()
+    return got == [b"echo:" + m]
 
 
 def h2_tunnel():
@@ -306,6 +328,8 @@ udp 127.0.0.1:{UDPR} {{ to pool viax; responses 1 }}
         check("HTTP/3 with HTTP Datagrams (H3_DATAGRAM, QUIC DATAGRAM frames) both ways",
               status == b"200" and sorted(got) == sorted(b"echo:" + m for m in DG_MSGS) and via["datagram"] == 3,
               (status, via))
+        check("HTTP/1.1: a 40000-byte datagram as one capsule, there and back (past what IN holds)",
+              h1_big(40000))
         # refusals
         _, head, _ = h1(path("127.0.0.1"))
         check("loopback as the target: 403", head.startswith(b"HTTP/1.1 403"), head[:40])
@@ -333,6 +357,11 @@ udp 127.0.0.1:{UDPR} {{ to pool viax; responses 1 }}
         s.close()
         check("  one flow, five datagrams there and back (its stream kept)",
               got == [b"echo:long%d" % i for i in range(5)], got)
+        for n in (3000, 60000):
+            m = os.urandom(n)
+            got = udp_ask(UDPL, m)
+            check(f"  a datagram of {n} bytes: as DATAGRAM capsules on the stream, both ways",
+                  got == b"echo:" + m, got and len(got))
         if ok6:
             got = udp_ask(UDPL6, b"six", fresh=True)
             check("  an IPv6 target (its colons as %3A in the template)", got == b"echo:six", got)

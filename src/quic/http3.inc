@@ -206,7 +206,14 @@ QC_PRION	:= QC_KUX + 60			; d: a stream said its priority (prio.inc)
 QC_PRIP		:= QC_KUX + 64			; 8 q: PRIORITY_UPDATEs for streams not open
 						; yet, (ID + 1) shl 8 or its byte, 0 none;
 						; by (ID shr 2) and 7
-QC_KUX_END	:= QC_KUX + 128
+; our spare connection IDs: three slots (QC_CIDS' two, QC_CID3), each its
+; sequence number or -1 free; one the peer retires is replaced (RFC 9000
+; 5.1.1: it keeps as many as it may hold, to move to a new path with one)
+QC_CID3		:= QC_KUX + 128			; q
+QC_CIDSQ	:= QC_KUX + 136			; 3 d
+QC_CIDPEND	:= QC_KUX + 148			; d: slots whose NEW_CONNECTION_ID is to go
+QC_CIDSEQ	:= QC_KUX + 152			; d: the highest sequence number issued
+QC_KUX_END	:= QC_KUX + 160
 DGQ_N		:= 4				; (past them, a capsule on the stream)
 DGQ_SZ		:= 1472				; (a frame's payload: the quarter stream ID,
 QC_DGLEN	:= QC_KUX_END			; the context, the datagram)
@@ -337,9 +344,73 @@ qc_cids_issue:
 	call	qh_add
 @@:
 	or	dword [r15+QC_FL2],QF2_NCID
-	ret
 .none:
+	; the slots: sequence 1 in the first (in preferred_address, or a frame
+	; to go), 2 in the second when issued; the third free
+	mov	eax,[r15+QC_NCIDS]
+	mov	[r15+QC_CIDSEQ],eax
+	mov	dword [r15+QC_CIDSQ],-1
+	mov	dword [r15+QC_CIDSQ+4],-1
+	mov	dword [r15+QC_CIDSQ+8],-1
+	mov	dword [r15+QC_CIDPEND],0
+	test	eax,eax
+	jz	.booked
+	mov	dword [r15+QC_CIDSQ],1
+	cmp	dword [r15+QC_PACID],0
+	jne	@f
+	or	dword [r15+QC_CIDPEND],1
+@@:
+	cmp	eax,2
+	jb	.booked
+	mov	dword [r15+QC_CIDSQ+4],2
+	or	dword [r15+QC_CIDPEND],2
+.booked:
 	ret
+
+; ecx = a slot (0..2): rdi = its connection ID (r15 = connection). Keeps all
+; but rdi.
+qc_cid_ptr:
+	lea	rdi,[r15+QC_CID3]
+	cmp	ecx,2
+	je	@f
+	lea	rdi,[r15+QC_CIDS+rcx*8]
+@@:
+	ret
+
+; ebx, r15 = connection: a new connection ID of ours in a free slot (the one
+; the peer just retired), its NEW_CONNECTION_ID to go. Clobbers rax, rcx,
+; rdx, rsi, rdi, r8-r11.
+qc_cid_replace:
+	xor	ecx,ecx
+.find:
+	cmp	dword [r15+QC_CIDSQ+rcx*4],-1
+	je	.free
+	inc	ecx
+	cmp	ecx,3
+	jb	.find
+	ret
+.free:
+	push	rcx
+	call	qc_cid_ptr
+	push	rdi
+	mov	esi,8
+	xor	edx,edx
+	mov	eax,SYS_getrandom
+	syscall
+	mov	rdi,[rsp]
+	call	qc_cid_brand
+	mov	rdi,[rsp]
+	mov	esi,8
+	call	qh_add
+	pop	rdi
+	pop	rcx
+	mov	eax,[r15+QC_CIDSEQ]
+	inc	eax
+	mov	[r15+QC_CIDSEQ],eax
+	mov	[r15+QC_CIDSQ+rcx*4],eax
+	bts	dword [r15+QC_CIDPEND],ecx
+	or	dword [r15+QC_FL2],QF2_NCID
+	jmp	qc_dirty
 
 ; r15 = connection, ebx = its session: the handshake is complete. The
 ; client's transport parameters (its limits on what we send), our control
@@ -947,6 +1018,8 @@ qc_app_frame:
 	cmp	dword [r8+QST_KIND],QSK_REQ
 	je	@f
 	cmp	dword [r8+QST_KIND],QSK_UREQ	; (one of our requests: client.inc)
+	je	@f
+	cmp	dword [r8+QST_KIND],QSK_MQC	; (a MASQUE flow's: its capsules)
 	jne	.msd_done
 @@:
 	cmp	dword [r8+QST_SESS],NIL
@@ -1012,15 +1085,29 @@ qc_app_frame:
 	jc	.encoding
 	push	rsi
 	push	rdx
-	lea	rdi,[r15+QC_SCID]
-	test	rax,rax
-	jz	@f
-	lea	rdi,[r15+QC_CIDS+rax*8-8]
-	cmp	rax,[r15+QC_NCIDS]
-	ja	.retire_bad
-@@:
+	mov	ecx,[r15+QC_CIDSEQ]
+	cmp	rax,rcx
+	ja	.retire_bad			; (never issued)
+	lea	rdi,[r15+QC_SCID]		; the first, or a slot's: out of the
+	test	rax,rax				; hash, another in its place
+	jz	.retire_del
+	xor	ecx,ecx
+.retire_find:
+	cmp	[r15+QC_CIDSQ+rcx*4],eax
+	je	.retire_slot
+	inc	ecx
+	cmp	ecx,3
+	jb	.retire_find
+	jmp	.retired			; (retired already)
+.retire_slot:
+	mov	dword [r15+QC_CIDSQ+rcx*4],-1
+	btr	dword [r15+QC_CIDPEND],ecx
+	call	qc_cid_ptr
+.retire_del:
 	mov	esi,8
 	call	qh_del
+	call	qc_cid_replace
+.retired:
 	pop	rdx
 	pop	rsi
 	jmp	.ok
@@ -5538,7 +5625,7 @@ qst_sendable:
 	sub	r10d,MQ_MARK
 	cmp	r10d,MQC_N
 	jae	.out
-	shl	r10,13
+	shl	r10,MQC_SHIFT
 	add	r10,[g_mqc_base]
 	mov	ecx,[r10+MQ_GEN]
 	cmp	ecx,[r8+QST_SGEN]
@@ -5638,30 +5725,40 @@ qc_app_write:
 	jz	.ncid_done
 	mov	rax,r14
 	sub	rax,rdi
-	cmp	rax,64
+	cmp	rax,3 * 40
 	jb	.ncid_done
 	and	dword [r15+QC_FL2],not QF2_NCID
 	or	dword [r15+QC_LW_FR],QF2_NCID
-	mov	ecx,[r15+QC_PACID]		; (sequence 1 went in preferred_address)
+	xor	ecx,ecx				; the slots whose frame is to go
 .ncid:
-	cmp	ecx,[r15+QC_NCIDS]
-	jae	.ncid_end
-	lea	eax,[rcx+1]
+	btr	dword [r15+QC_CIDPEND],ecx
+	jnc	.ncid_next
+	cmp	dword [r15+QC_CIDSQ+rcx*4],-1
+	je	.ncid_next
 	mov	byte [rdi],0x18
-	mov	[rdi+1],al			; sequence (< 64)
-	mov	word [rdi+2],0x0800		; retire prior to 0, length 8
-	mov	rax,[r15+QC_CIDS+rcx*8]
-	mov	[rdi+4],rax
+	inc	rdi
 	push	rcx
-	lea	rsi,[r15+QC_CIDS+rcx*8]
-	add	rdi,12
+	mov	eax,[r15+QC_CIDSQ+rcx*4]	; sequence, retire prior to 0, length 8
+	call	qv_write
+	mov	rcx,[rsp]
+	mov	word [rdi],0x0800
+	add	rdi,2
+	push	rdi
+	call	qc_cid_ptr
+	mov	rsi,rdi
+	pop	rdi
+	mov	rax,[rsi]
+	mov	[rdi],rax
+	add	rdi,8
 	push	rdi
 	call	qs_reset_token
 	pop	rdi
 	add	rdi,16
 	pop	rcx
+.ncid_next:
 	inc	ecx
-	jmp	.ncid
+	cmp	ecx,3
+	jb	.ncid
 .ncid_end:
 	mov	r12d,1
 .ncid_done:
@@ -6062,6 +6159,10 @@ qc_app_lost:
 	mov	eax,[rdi+SP_FR]
 	and	eax,QF2_MAXD or QF2_MAXS or QF2_MSD or QF2_NCID
 	or	[r15+QC_FL2],eax
+	test	eax,QF2_NCID			; (NEW_CONNECTION_IDs lost: each slot's
+	jz	@f				; again, the same IDs)
+	mov	dword [r15+QC_CIDPEND],7
+@@:
 	test	dword [rdi+SP_FR],QF2_PCHAL	; a challenge lost: again, while the
 	jz	@f				; path is still not validated
 	cmp	dword [r15+QC_PATHNV],0

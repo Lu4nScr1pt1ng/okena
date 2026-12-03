@@ -329,7 +329,7 @@ client's DATA to the backend beside it, with sends of its own, until the
 backend closes; tests/h2/websocket.py on both engines). Open: okena's
 p99.9 at some rates (wakeups). A request body goes on beside the response
 when only the client is HTTP/2 or HTTP/3 and the backend speaks HTTP/1.1
-too (a sized body; tests/http/duplex.py); a chunked one stays in turn. RFC 9218
+too, sized or chunked (body_size's 413 kept; tests/http/duplex.py). RFC 9218
 priorities are in, HTTP/2 and HTTP/3 (the `priority` field, PRIORITY_UPDATE;
 tests/http/priority.py). gRPC health checks are in (`health grpc [SERVICE]`:
 grpc.health.v1.Health/Check over HTTP/2 by prior knowledge from the
@@ -606,7 +606,7 @@ rate on a NIC is inferred, as the two-host lab is not in place.)
   Done: `protocol fastcgi` (records under h_send/h_recv on the upstream side,
   the answer read back as HTTP/1.1 chunks, the connection kept), `php DIR
   [index=]` (script, PATH_INFO, directory index, static files as `files`, the
-  front controller). Not yet: chunked request bodies (411).
+  front controller). Chunked request bodies too (spooled: phase 14, item 18).
 * (Done: `route ~REGEX`, `match ...=~REGEX`, `rewrite path ~REGEX -> /x/$1`, a
   Pike VM over a compiled program, checked against Python's re at random;
   `okena regex`.) Regular expressions in routes, `match` and `rewrite`, compiled to an
@@ -614,7 +614,7 @@ rate on a NIC is inferred, as the two-host lab is not in place.)
   captures for the rewrite.
 * (Done: gRPC-Web, binary and text (base64, streamed both ways) modes, to HTTP/2
   pools: content-types turned, trailers as a trailer frame over HTTP/1.1, 2 and 3.
-  Not yet: transcoding.)
+  Transcoding to JSON as an addon: addons/grpcjson, phase 14.)
   gRPC-Web for browsers, and gRPC to JSON transcoding from the service's
   descriptors.
 * (Done: Brotli on the fly, `compress br gzip`: a meta-block a piece with its own
@@ -1255,8 +1255,9 @@ its own both engines watch. The client side too (src/gw/masquec.inc): a
 `udp` listener's pool with `masque POOL` sends each flow through a CONNECT-UDP
 stream on okena's QUIC client to that `protocol h3` pool (the template's
 path, datagrams held until the 2xx, then QUIC DATAGRAM frames both ways; a
-stream that fails, or its connection, reopened by the next datagram). Not
-read on that side: a proxy's DATAGRAM capsules (only for datagrams too large
-for a packet). Found on the way: a UDP flow waiting for an answer held a
+stream that fails, or its connection, reopened by the next datagram;
+datagrams too large for a packet as DATAGRAM capsules on the stream, both
+ways, up to UDP's largest, on the server side too, which had taken none
+past 16 KiB). Found on the way: a UDP flow waiting for an answer held a
 draining worker past its drain timeout (until its idle timeout); every flow
 goes at the drain timeout now.
