@@ -166,6 +166,10 @@ supervisor_main:
 	js	.no_udp
 	call	alog_pipe_init
 	call	tsc_calibrate			; once, for every worker (busy_poll, access log)
+	mov	edi,PR_SET_TIMERSLACK		; timed sleeps end when due, not up to 50 us
+	mov	esi,1				; later (the kernel's default slack): the
+	mov	eax,SYS_prctl			; tick, QUIC's timers, pacing; workers
+	syscall					; inherit it (before the filter)
 	call	xdp_setup			; (maps, programs: only before the filter)
 	call	addon_launcher_spawn		; (it runs programs: only before the filter)
 	; from here on the supervisor and everything it forks are confined
