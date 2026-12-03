@@ -46,6 +46,8 @@ INNER_H2, INNER_TLS = BASE + 16, BASE + 17
 PREF, PREF_TO = BASE + 18, BASE + 19
 EARLY = BASE + 20
 SLOW = BASE + 21
+VIAH3 = BASE + 22
+H3DOWN = BASE + 23
 failures = 0
 
 
@@ -810,6 +812,70 @@ def version_negotiation():
           and d[23:31] == bytes.fromhex("6b3343cf00000001"), d.hex())
 
 
+def via_h3():
+    """`protocol h3`: an HTTP/1.1 listener whose pool speaks HTTP/3 to this
+    okena's own QUIC listener (okena as a QUIC client)."""
+    import http.client
+
+    def ask(method, path, body=None, headers=None, chunked=False):
+        c = http.client.HTTPConnection("127.0.0.1", VIAH3, timeout=10)
+        h = {"Host": "h3.test"}
+        h.update(headers or {})
+        c.request(method, path, body=body, headers=h, encode_chunked=chunked)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+
+    try:
+        st, hd, b = ask("GET", "/viah3/one")
+        check("protocol h3: a GET through an HTTP/3 upstream",
+              st == 200 and b == b"hello /viah3/one h3.test\n" and hd.get("x-back") == "yes", (st, hd, b[:80]))
+        ok = all(ask("GET", f"/viah3/n{i}")[2] == f"hello /viah3/n{i} h3.test\n".encode() for i in range(5))
+        check("protocol h3: requests one after another share the connection", ok)
+        n = 3_000_000
+        st, hd, b = ask("GET", f"/big/{n}")
+        check("protocol h3: a 3 MB response (its stream's window opened as read)",
+              st == 200 and b == bytes(random.Random(n).randbytes(n)), (st, len(b)))
+        up = os.urandom(2_000_000)
+        st, hd, b = ask("POST", "/up", body=up)
+        check("protocol h3: a 2 MB request body as DATA frames",
+              st == 200 and b == hashlib.md5(up).hexdigest().encode(), (st, b[:80]))
+        up = os.urandom(300_000)
+        st, hd, b = ask("POST", "/up", body=iter([up[:100_000], up[100_000:]]), chunked=True)
+        check("protocol h3: a chunked request body",
+              st == 200 and b == hashlib.md5(up).hexdigest().encode(), (st, b[:80]))
+        st, hd, b = ask("GET", "/missing")
+        check("protocol h3: the upstream's status kept", st == 404, st)
+        res = [None] * 16
+
+        def one(i):
+            try:
+                res[i] = ask("GET", f"/viah3/c{i}")[2] == f"hello /viah3/c{i} h3.test\n".encode()
+            except Exception as e:
+                res[i] = repr(e)
+        ts = [threading.Thread(target=one, args=(i,)) for i in range(16)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        check("protocol h3: 16 requests at once, streams of the same connections", all(r is True for r in res), res)
+        def down(path):
+            c = http.client.HTTPConnection("127.0.0.1", H3DOWN, timeout=10)
+            t = time.monotonic()
+            c.request("GET", path, headers={"Host": "h3.test"})
+            r = c.getresponse()
+            r.read()
+            c.close()
+            return r.status, time.monotonic() - t
+        st, t = down("/x")
+        check("protocol h3: a server that never answers: 502 at the connect timeout", st == 502 and 0.8 < t < 3, (st, t))
+        st, t = down("/bad/x")
+        check("protocol h3: a certificate not for its name: 502 at once", st == 502 and t < 1, (st, t))
+        st, hd, b = ask("GET", "/viah3/after")
+        check("protocol h3: fine after those", st == 200, st)
+    except Exception as e:
+        check("protocol h3", False, repr(e))
+
+
 def main():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-h3-"))
     subprocess.run(["openssl", "ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", tmp / "k.pem"],
@@ -864,6 +930,29 @@ http 127.0.0.1:{PREF} {{
     tls {{ cert {tmp / 'c.pem'}; key {tmp / 'k.pem'} }}
     route /* {{ to 127.0.0.1:{BACK} }}
 }}
+http 127.0.0.1:{VIAH3} {{
+    route /* {{ to pool viah3 }}
+}}
+http 127.0.0.1:{H3DOWN} {{
+    route /bad/* {{ to pool h3badname }}
+    route /* {{ to pool h3down }}
+}}
+pool h3down {{
+    protocol h3
+    connect timeout=1s
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{BASE + 9}
+}}
+pool h3badname {{
+    protocol h3
+    tls {{ trust {tmp / 'c.pem'}; sni other.test }}
+    server 127.0.0.1:{LST}
+}}
+pool viah3 {{
+    protocol h3
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{LST}
+}}
 http 127.0.0.1:{V2} {{
     http3 v2
     tls {{ cert {tmp / 'c.pem'}; key {tmp / 'k.pem'} }}
@@ -881,6 +970,7 @@ http 127.0.0.1:{RETRY} {{
         time.sleep(0.5)
         asyncio.run(cases())
         version_negotiation()
+        via_h3()
         curl = shutil.which("curl")
         if curl and "HTTP3" in subprocess.run([curl, "--version"], capture_output=True, text=True).stdout:
             r = subprocess.run([curl, "-qsk", "--http3-only", "--resolve", f"h3.test:{LST}:127.0.0.1",

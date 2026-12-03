@@ -1,0 +1,4 @@
+exit: 2
+--- stdout
+--- stderr
+okena: protocol h3 wants a tls block in its pool (QUIC is always encrypted: tls { trust FILE } or tls { verify off })

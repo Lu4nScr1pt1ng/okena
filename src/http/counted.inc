@@ -47,6 +47,8 @@ http_counted_try:
 		or SF_FILE or SF_CACHED or SF_IDEMS or SF_IDEMF or SF_SLICE or SF_HEDGE or SF_FWD \
 		or SF_CREF or SF_H2C or SF_QC or SF_TUNNEL
 	jnz	.no
+	cmp	byte [g_uph3+rbx],0		; (an HTTP/3 stream: DATA frames, no splice)
+	jne	.no
 	call	fcgi_active
 	test	eax,eax
 	jnz	.no

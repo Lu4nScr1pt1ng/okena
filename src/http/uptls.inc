@@ -196,52 +196,16 @@ http_uptls_flight_in:
 	call	tlsc_verify
 	test	eax,eax
 	jz	.badcert
-	sess_ptr			; chain to the pool's trust anchor
-	mov	eax,[rax+S_POOL]
+	sess_ptr			; the chain, its times and its name, as the
+	mov	eax,[rax+S_POOL]		; pool asks (tls_peer_ok)
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
 	add	rcx,rax
-	cmp	dword [rcx+PL_TLS_NOVERIFY],0
-	jne	.verified			; `verify off`: encrypted, nothing checked
-	mov	rsi,[r14+HB_UTC+TC_CLIST]
-	mov	edx,[r14+HB_UTC+TC_CLISTLEN]
-	call	up_chain_verify
-	test	eax,eax
-	jz	.badcert
-	lea	rdi,[r14+HB_UWORK]		; the validity window
-	call	alog_fmt_time
+	lea	rdi,[r14+HB_UTC]
+	lea	rsi,[r14+HB_UWORK]
+	call	tls_peer_ok
 	h_rec
 	mov	r14,[r15+H_BUF]
-	lea	rsi,[r14+HB_UWORK]		; ISO time -> 14 digits YYYYMMDDHHMMSS
-	lea	rdi,[r14+HB_UWORK+32]
-	lea	r9,[uptls_tdig]
-	xor	ecx,ecx
-.compact:
-	movzx	eax,byte [r9+rcx]
-	mov	al,[rsi+rax]
-	mov	[rdi+rcx],al
-	inc	ecx
-	cmp	ecx,14
-	jb	.compact
-	mov	rsi,[r14+HB_UTC+TC_CLIST]
-	mov	edx,[r14+HB_UTC+TC_CLISTLEN]
-	lea	rdi,[r14+HB_UWORK+32]
-	call	cert_chain_times
-	test	eax,eax
-	jz	.badcert
-	sess_ptr			; the host name, when an SNI is set
-	mov	eax,[rax+S_POOL]
-	imul	rax,rax,PL_SIZE
-	lea	rcx,[g_pools]
-	add	rcx,rax
-	mov	edx,[rcx+PL_TLS_SNILEN]
-	test	edx,edx
-	jz	.verified
-	mov	rdi,[rcx+PL_TLS_SNI]
-	mov	ecx,edx
-	mov	rsi,[r14+HB_UTC+TC_LEAF]
-	mov	edx,[r14+HB_UTC+TC_LEAFLEN]
-	call	cert_match_host
 	test	eax,eax
 	jz	.badcert
 .verified:
@@ -671,3 +635,62 @@ on_h_udrain:
 rodata
 	uptls_tdig	db 0,1,2,3,5,6,8,9,11,12,14,15,17,18
 end rodata
+
+; rdi = a TLS client state (tc) through tlsc_verify, rcx = its pool, rsi = 64
+; bytes of scratch: eax = 1 when the peer's certificates go up to one of the
+; pool's anchors, each is within its validity window, and the leaf names the
+; pool's SNI when it has one (or the pool says `verify off`), else 0. The
+; upstream's TLS over TCP (uptls_flight) and QUIC's (quic/client.inc). Keeps
+; rbx, r12-r15.
+tls_peer_ok:
+	push	rbx
+	push	r12
+	push	r13
+	mov	rbx,rdi
+	mov	r12,rcx
+	mov	r13,rsi
+	cmp	dword [r12+PL_TLS_NOVERIFY],0
+	jne	.yes				; `verify off`: encrypted, nothing checked
+	mov	rsi,[rbx+TC_CLIST]		; up to the pool's anchors
+	mov	edx,[rbx+TC_CLISTLEN]
+	mov	rcx,r12
+	call	up_chain_verify
+	test	eax,eax
+	jz	.no
+	mov	rdi,r13				; the validity window: ISO time now ->
+	call	alog_fmt_time			; 14 digits YYYYMMDDHHMMSS
+	lea	r9,[uptls_tdig]
+	xor	ecx,ecx
+.compact:
+	movzx	eax,byte [r9+rcx]
+	mov	al,[r13+rax]
+	mov	[r13+32+rcx],al
+	inc	ecx
+	cmp	ecx,14
+	jb	.compact
+	mov	rsi,[rbx+TC_CLIST]
+	mov	edx,[rbx+TC_CLISTLEN]
+	lea	rdi,[r13+32]
+	call	cert_chain_times
+	test	eax,eax
+	jz	.no
+	mov	edx,[r12+PL_TLS_SNILEN]		; the host name, when an SNI is set
+	test	edx,edx
+	jz	.yes
+	mov	rdi,[r12+PL_TLS_SNI]
+	mov	ecx,edx
+	mov	rsi,[rbx+TC_LEAF]
+	mov	edx,[rbx+TC_LEAFLEN]
+	call	cert_match_host
+	test	eax,eax
+	jz	.no
+.yes:
+	mov	eax,1
+	jmp	.out
+.no:
+	xor	eax,eax
+.out:
+	pop	r13
+	pop	r12
+	pop	rbx
+	ret

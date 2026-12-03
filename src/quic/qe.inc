@@ -458,6 +458,10 @@ qe_write:
 	mov	byte [rdi],0x0A			; (its first bytes: no offset)
 @@:
 	mov	byte [rdi+1],11
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's: id 10)
+	jz	@f
+	dec	byte [rdi+1]
+@@:
 	add	rdi,2
 	mov	rax,[r11+QE_SENT]
 	test	rax,rax

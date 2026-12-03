@@ -1173,7 +1173,7 @@ WebSocket answered by a module (src/http/ws.inc, tests/modules/ws.py): a
 handler returns 101 with a message function; okena takes the RFC 6455
 upgrade and framing. **Done 2026-12-01.**
 
-## Phase 17 — HTTP/3 to backends (planned)
+## Phase 17 — HTTP/3 to backends (in progress)
 
 Pools that speak QUIC: `protocol h3` on a pool, okena a QUIC client of its
 backends. Worth it where the path to the origin is long or lossy (an edge
@@ -1192,3 +1192,23 @@ With it, okena takes the client role in the QUIC Interop Runner too
 client): hq-interop, resumption and 0-RTT, keyupdate, active migration to
 a preferred address, v2, ECN, an SSLKEYLOGFILE. Later: CONNECT-UDP
 (MASQUE, RFC 9298) on the same QUIC client and server pieces.
+
+`protocol h3` is in (2026-12-03): src/quic/client.inc runs the server's
+connection code in client mode (QF_CLIENT on a QUIC session: its own
+CIDs, Initial keys swapped, the TLS client of src/tls/client.inc in QUIC
+mode with our transport parameters, the backend's certificate checked as
+a TLS pool's, 1-RTT from the client's keys, HANDSHAKE_DONE confirming),
+per-worker unbound UDP sockets; src/quic/h3u.inc attaches requests to up
+to 2 connections a server (streams up to what it allows, waiting ones
+taking turns), the HTTP/1.1 head QPACK-encoded (static table and
+literals; a client table of capacity 0, so responses decode as they
+come), the body in DATA frames under the server's MAX_STREAM_DATA, the
+response back as HTTP/1.1 (chunk-framed with its trailers when it has no
+length), its window opened as read. A server's early, whole response
+with STOP_SENDING ends the body (RESET_STREAM H3_NO_ERROR, RFC 9114 4.1);
+the server side now sends that STOP_SENDING itself, and RESET_STREAM
+carries the real final size. The pool's connect timeout bounds the
+handshake. tests/h3/run.py on both engines, okena to okena. Left: loss
+and congestion checks of the client path under impairment, Retry and
+Version Negotiation as a client, health over h3, 0-RTT for safe requests,
+the interop client role, MASQUE.

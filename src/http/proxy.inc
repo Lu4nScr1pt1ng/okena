@@ -3296,9 +3296,12 @@ http_req_pump:
 	mov	edi,ebx				; the answer has begun: only a close is left
 	jmp	session_close
 @@:
+	cmp	byte [g_uph3+rbx],0		; (an HTTP/3 stream too)
+	jne	.stream_body
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jz	@f
+.stream_body:
 	mov	dword [r15+H_STATE],HS_REQ_SEND	; a stream: DATA carries it as it is
 	mov	ecx,SIDE_UP
 	mov	rdi,r8
@@ -3314,6 +3317,8 @@ http_req_pump:
 	jmp	h_send
 .chunk_end:
 	mov	dword [r15+H_BODY],BK_NONE
+	cmp	byte [g_uph3+rbx],0
+	jne	http_start_response		; (an HTTP/3 stream: FIN instead)
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	http_start_response		; a stream: END_STREAM instead
@@ -3508,6 +3513,10 @@ http_start_response:
 	test	dword [r15+H_FLAGS],HX_DUPLEX
 	jnz	@f				; (unless its body goes on beside)
 	call	h2u_req_end
+@@:
+	cmp	byte [g_uph3+rbx],0		; an HTTP/3 stream upstream: FIN
+	je	@f
+	call	h3u_req_end
 @@:
 	h_rec
 	mov	qword [r15+H_UPT0],0

@@ -953,6 +953,7 @@ qs_worker_init:
 .add_out:
 	ret
 .headers:
+	call	qcc_sockets			; (client.inc: pools that speak HTTP/3)
 	cmp	dword [g_qs_n],0
 	je	.out
 	; receive slots: name, iovec, one buffer each
@@ -1369,6 +1370,9 @@ qs_datagram:
 	mov	ebx,eax
 	cmp	ebx,NIL
 	jne	.have
+	mov	eax,[rsp+QD_SLOT]		; a socket of our own (a client's):
+	cmp	dword [g_qs_cli+rax*4],0	; for its connections only
+	jne	.out
 	test	ebp,ebp
 	jnz	.out				; Handshake for nobody
 	cmp	dword [rsp+QD_LEN],1200		; a client's first datagram is padded
@@ -1433,6 +1437,8 @@ qs_datagram:
 	mov	[g_qd_salen],eax
 	mov	eax,[rsp+QD_SLOT]
 	mov	[g_qd_slot],eax
+	mov	[g_qd_scid],r10			; (a client takes the server's ID from
+	mov	[g_qd_scidl],r11d		; its first Initial: qcc_take_dcid)
 	call	qc_packet
 	mov	dword [rsp+QD_LEN],0		; (the datagram is counted once)
 	cmp	dword [rsp+QD_NEW],0
@@ -2724,7 +2730,12 @@ qc_packet:
 .not_early:
 	cmp	r12d,QL_APP
 	jne	@f
-	test	dword [r15+QC_FLAGS],QF_DONE
+	mov	eax,QF_DONE			; (a client's: from its 1-RTT keys, its
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; HANDSHAKE_DONE comes in them)
+	jz	.app_gate
+	mov	eax,QF_CAPP
+.app_gate:
+	test	[r15+QC_FLAGS],eax
 	jz	.out				; before the client's Finished: dropped (it
 						; comes again; its streams are not set up yet)
 @@:
@@ -2810,6 +2821,12 @@ qc_packet:
 
 	mov	edi,ebx
 	call	idle_touch
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client: the server's ID from
+	jz	@f				; its first Initial on (client.inc)
+	cmp	dword [rsp+QP_LEVEL],QL_INIT
+	jne	@f
+	call	qcc_take_dcid
+@@:
 	; a Handshake packet: the client's address is good, Initial is over
 	cmp	dword [rsp+QP_LEVEL],QL_HS
 	jne	.frames_begin
@@ -2820,6 +2837,8 @@ qc_packet:
 	dec	dword [g_qc_unval]
 @@:
 	or	dword [r15+QC_FLAGS],QF_VALID or QF_INIT_GONE
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's first ID was never ours)
+	jnz	.frames_begin
 	; the client names us by our own ID from now on: its first one out
 	lea	rdi,[r15+QC_ODCID]
 	mov	esi,[r15+QC_ODCIDLEN]
@@ -3540,6 +3559,8 @@ qc_hello_ack:
 	ret
 
 qc_crypto_in:
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (we are its client: client.inc)
+	jnz	qcc_crypto_in
 	push	rbx
 	push	r12
 	push	r13
@@ -3870,6 +3891,12 @@ qc_build:
 	jmp	.keys_ok
 @@:
 	test	dword [r15+QC_FLAGS],QF_HELLO
+	jz	.nothing
+	cmp	r12d,QL_APP			; a client's 1-RTT keys come after the
+	jne	.keys_ok			; handshake keys: with the server's flight
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; verified (client.inc)
+	jz	.keys_ok
+	test	dword [r15+QC_FLAGS],QF_CAPP
 	jz	.nothing
 .keys_ok:
 	; anything to say?
@@ -4279,11 +4306,15 @@ qc_build:
 	xor	eax,eax
 	rep	stosb
 @@:
-	; a datagram with an ack-eliciting Initial: 1200 bytes at least
+	; a datagram with an ack-eliciting Initial: 1200 bytes at least (a
+	; client's, every one: RFC 9000 14.1)
 	cmp	r12d,QL_INIT
 	jne	.padded
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	@f
 	cmp	dword [rsp+QB_ACKEL],0
 	je	.padded
+@@:
 	mov	rax,[rsp+QB_BUF]
 	add	rax,1200 - 16
 	cmp	rdi,rax
@@ -4922,6 +4953,11 @@ qs_tick:
 	call	qc_free
 	jmp	.next
 @@:
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client: a handshake past
+	jz	@f				; the connect timeout ends it (h3u.inc)
+	call	h3u_late
+	jc	.unval_gone
+@@:
 	call	qc_heads_expire			; http3.inc
 	mov	rax,[r15+QC_PS+QL_APP*PS_SIZE+PS_ACKAT]	; an ACK held: its time has come
 	test	rax,rax
@@ -5218,6 +5254,7 @@ qc_closing:
 	cmp	ecx,[r15+QC_GEN]
 	jne	.out
 	and	dword [r15+QC_FLAGS],not QF_LINKED	; (once)
+	call	h3u_gone			; (we are its client: its requests fail)
 	test	dword [r15+QC_FLAGS],QF_VALID
 	jnz	@f
 	dec	dword [g_qc_unval]

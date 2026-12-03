@@ -270,7 +270,8 @@ PL_H_SEND	:= PL_CWARM + 36	; q: health `send=`: bytes written first (tcp, udp)
 PL_H_SLEN	:= PL_CWARM + 44	; d
 PL_H_MATCH	:= PL_CWARM + 48	; q: `match=`: what the answer must hold (http: its body)
 PL_H_MLEN	:= PL_CWARM + 56	; d
-PL_SIZE		:= PL_CWARM + 60		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
+PL_H3		:= PL_CWARM + 60	; d: 1 when its backends speak HTTP/3 (`protocol h3`: quic/client.inc)
+PL_SIZE		:= PL_CWARM + 64		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
 assert PL_TLS_ANCHOR <= PL_H2
 
 ; Server
@@ -328,6 +329,7 @@ bss
 	g_plan_tunpool	dd ?		; the hidden pool of `tunnel` routes + 1, 0 none
 	g_plan_mpush	dd ?		; `metrics_push`: its destination + 1, 0 none (mpush.inc)
 	g_plan_mods	dd ?		; a route has `handler` (modules.inc)
+	g_plan_h3u	dd ?		; pools with `protocol h3` (quic/client.inc)
 	g_plan_mpevery	dd ?		; and its period, seconds
 	g_plan_tuns	dd ?
 	g_tuns:		rb TNL_SIZE * MAX_TUNS
@@ -446,6 +448,7 @@ plan_compile:
 	call	disc_count_init
 	mov	dword [g_hh_npend],0
 	mov	dword [g_rh_npend],0
+	mov	dword [g_plan_h3u],0		; (pools that speak HTTP/3, counted below)
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
 	mov	qword [g_plan_drain_timeout],DEFAULT_DRAIN_US
 	mov	dword [g_plan_idkeys],ID_DEF_KEYS
@@ -3927,6 +3930,12 @@ compile_pool:
 	mov	dword [r13+PL_FCGI],1
 	jmp	.advance
 @@:
+	cmp	byte [rax+1],'3'
+	jne	@f
+	mov	dword [r13+PL_H3],1
+	inc	dword [g_plan_h3u]
+	jmp	.advance
+@@:
 	cmp	byte [rax+1],'2'
 	jne	.advance
 	mov	dword [r13+PL_H2],1
@@ -4694,6 +4703,11 @@ compile_pool:
 	mov	rbx,[rbx+N_NEXT]
 	jmp	.next
 .done:
+	cmp	dword [r13+PL_H3],0		; `protocol h3`: QUIC is always TLS
+	je	@f
+	cmp	dword [r13+PL_TLS],0
+	je	plan_bad_h3tls
+@@:
 	; `host`: also the name TLS asks for and verifies, and the health
 	; check's Host, unless they say otherwise
 	mov	ecx,[r13+PL_HOSTL]
@@ -4736,6 +4750,13 @@ compile_pool:
 	pop	r12
 	pop	rbx
 	ret
+
+plan_bad_h3tls:
+	call	log_begin
+	out_lit 'protocol h3 wants a tls block in its pool (QUIC is always encrypted: tls { trust FILE } or tls { verify off })'
+	call	log_end
+	mov	edi,EXIT_CONFIG
+	jmp	exit_process
 
 plan_bad_upcert:
 	call	log_begin

@@ -191,6 +191,8 @@ include 'core/memguard.inc'		; (after h2.inc: its connections, c2_regs)
 include 'http/h2u.inc'
 include 'quic/server.inc'
 include 'quic/http3.inc'
+include 'quic/client.inc'
+include 'quic/h3u.inc'
 include 'core/accesslog.inc'
 include 'core/alx.inc'
 include 'l4/l4log.inc'

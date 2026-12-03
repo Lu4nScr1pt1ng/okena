@@ -94,6 +94,7 @@ macro plan_regions action
 	action g_plan_hs_budget, 8
 	action g_plan_hs_wait, 8
 	action g_plan_health, 4
+	action g_plan_h3u, 4
 	action g_plan_metrics, 4
 	action g_plan_metrics_salen, 4
 	action g_plan_metrics_text, 8

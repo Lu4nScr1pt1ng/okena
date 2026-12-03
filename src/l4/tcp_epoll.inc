@@ -1821,6 +1821,7 @@ ep_close:
 	jz	@f
 	call	h2u_detach			; its upstream stream goes too
 @@:
+	call	h3u_detach			; (an HTTP/3 one: g_uph3)
 	test	dword [r12+S_FLAGS],SF_H2U
 	jz	@f
 	call	h2uc_closing			; an upstream HTTP/2 connection

@@ -152,7 +152,7 @@ enumdef e_tlsver, '1.2', '1.3'
 enumdef e_reload, 'on-change', 'signal'
 enumdef e_profile, 'balanced', 'latency', 'throughput', 'memory-lean'
 enumdef e_alpn, 'h2', 'http/1.1'
-enumdef e_proto, 'h1', 'h2', 'fastcgi'
+enumdef e_proto, 'h1', 'h2', 'h3', 'fastcgi'
 
 keysdef k_alog, 'trust', T_ANY
 keysdef k_errors, 'file', T_ANY

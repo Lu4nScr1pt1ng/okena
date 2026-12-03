@@ -99,6 +99,7 @@ QST_MSD		:= 80				; q: what we allow it
 QST_FINHERE	:= 88				; d: these bytes end the stream; then, the head did
 QST_EARLY	:= 92				; d: opened by 0-RTT data
 QST_SIZE	:= 96
+H3TMP_CAP	:= 20480			; (g_h3tmp)
 QSK_FREE	:= 0
 QSK_REQ		:= 1
 QSK_UNI		:= 2				; a client's unidirectional stream: read, ignored
@@ -241,7 +242,7 @@ bss
 	align 16
 	g_h3f:		rb H3_FIELDS_MAX * HP_SIZE	; decoded fields
 	g_h3s:		rb 16384			; their Huffman-decoded strings
-	g_h3tmp:	rb 20480			; a HEADERS frame being encoded
+	g_h3tmp:	rb H3TMP_CAP			; a HEADERS frame being encoded
 end bss
 
 ; edi = a session: r8 = its record, r9 = its buffers
@@ -309,8 +310,10 @@ qc_established:
 	ja	.done
 	cmp	r12,4
 	je	.maxd
-	cmp	r12,5
-	je	.bidi
+	cmp	r12,5				; a server's limit on what it sends on the
+	je	.bidi_local			; streams the client opened; a client's
+	cmp	r12,6				; (client.inc): the server's on what we
+	je	.bidi_remote			; send on ours
 	cmp	r12,7
 	je	.uni
 	cmp	r12,0x0E
@@ -337,10 +340,18 @@ qc_established:
 	mov	[r15+QC_MAXD_PEER],rax
 	mov	rsi,r8
 	jmp	.param
+.bidi_local:
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	.skip
+	jmp	.bidi
+.bidi_remote:
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.skip
 .bidi:
 	call	qv_read
 	jc	.done
 	mov	[r15+QC_PSD_BIDI],rax
+.skip:
 	mov	rsi,r8
 	jmp	.param
 .uni:
@@ -662,7 +673,27 @@ qc_app_frame:
 	je	.challenge
 	cmp	rax,0x1B
 	je	.response
-	jmp	.violation			; NEW_TOKEN, HANDSHAKE_DONE, DATAGRAM, unknown
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client (client.inc): what a
+	jz	.violation			; server sends us
+	cmp	rax,0x1E
+	je	.hdone
+	cmp	rax,0x07
+	je	.new_token
+	jmp	.violation			; NEW_TOKEN, HANDSHAKE_DONE (to a server), DATAGRAM, unknown
+.hdone:
+	mov	dword [r12+QP_ACKEL],1		; HANDSHAKE_DONE: confirmed
+	call	qcc_confirmed
+	jmp	.ok
+.new_token:
+	mov	dword [r12+QP_ACKEL],1		; NEW_TOKEN: not kept (no resumption yet)
+	call	qv_read
+	jc	.encoding
+	test	rax,rax
+	jz	.encoding
+	add	rsi,rax
+	cmp	rsi,rdx
+	ja	.encoding
+	jmp	.ok
 .low:
 	cmp	rax,4
 	je	.reset_stream
@@ -732,7 +763,10 @@ qc_app_frame:
 	test	r8,r8
 	jz	.msd_done
 	cmp	dword [r8+QST_KIND],QSK_REQ
+	je	@f
+	cmp	dword [r8+QST_KIND],QSK_UREQ	; (one of our requests: client.inc)
 	jne	.msd_done
+@@:
 	cmp	dword [r8+QST_SESS],NIL
 	je	.msd_done			; (no request on it yet)
 	call	qth_of				; rax = its header
@@ -748,11 +782,37 @@ qc_app_frame:
 .stream_count:
 	; a count of streams past 2^60 cannot be (RFC 9000 19.11, 19.14)
 	mov	dword [r12+QP_ACKEL],1
+	push	rax
 	call	qv_read
+	pop	rcx
 	jc	.encoding
-	mov	rcx,1 shl 60
-	cmp	rax,rcx
+	mov	r8,1 shl 60
+	cmp	rax,r8
 	ja	.encoding
+	cmp	ecx,0x12			; MAX_STREAMS (bidi) to a client: more
+	jne	.ok				; requests at once (client.inc)
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.ok
+	cmp	rax,[r15+QC_MAXS_PEER]
+	jbe	.ok
+	mov	[r15+QC_MAXS_PEER],rax
+	push	rsi
+	push	rdx
+	push	rdi
+	push	rcx
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	call	h3u_unblock			; (the requests waiting for a stream)
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rcx
+	pop	rdi
+	pop	rdx
+	pop	rsi
 	jmp	.ok
 .two_values:
 	mov	dword [r12+QP_ACKEL],1
@@ -886,6 +946,26 @@ qc_app_frame:
 	pop	rax
 	mov	ecx,eax				; one we only send on, or ours that is
 	and	ecx,3				; not there: no (RFC 9000 19.4)
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (we are its client: ours are
+	jz	.server_reset			; 0 and 2 mod 4)
+	cmp	ecx,2
+	je	.state_error
+	test	ecx,ecx
+	jnz	.stream_gone			; its unidirectional: critical
+	push	rsi
+	push	rdx
+	mov	r8,rax
+	call	qst_find
+	test	r8,r8
+	jz	@f
+	cmp	dword [r8+QST_KIND],QSK_UREQ
+	jne	@f
+	call	h3u_peer_reset			; one of our requests: it failed
+@@:
+	pop	rdx
+	pop	rsi
+	jmp	.ok
+.server_reset:
 	cmp	ecx,1
 	je	.state_error
 	cmp	ecx,3
@@ -898,10 +978,27 @@ qc_app_frame:
 	push	rax
 	call	qv_read				; error
 	jc	.pop_encoding
+	mov	r9,rax				; (its error)
 	pop	rax
 	mov	r8,rax				; one we receive only, or ours not there:
 	call	.ours_only			; no (RFC 9000 19.5)
 	jc	.state_error
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.stream_gone
+	test	eax,2				; (a client's: its own unidirectional
+	jnz	.stream_gone			; ones are critical)
+	push	rsi
+	push	rdx
+	call	qst_find
+	test	r8,r8
+	jz	@f
+	cmp	dword [r8+QST_KIND],QSK_UREQ
+	jne	@f
+	call	h3u_peer_stop			; our request: its body stops, the
+@@:						; response stays
+	pop	rdx
+	pop	rsi
+	jmp	.ok
 .stream_gone:
 	; the client gave up on the stream: its exchange stops
 	push	rsi
@@ -994,6 +1091,18 @@ qc_app_frame:
 ; ones) or it is ours and not open (we open no bidirectional stream, and
 ; three unidirectional ones: 3, 7, 11). Keeps all but flags.
 .ours_only:
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client: ours are 0 mod 4
+	jz	.ours_server			; (bidirectional) and 2, 6, 10
+	test	r8d,1
+	jnz	.not_ours
+	test	r8d,2
+	jz	.ours_yes
+	cmp	r8,10
+	ja	.not_ours
+.ours_yes:
+	clc
+	ret
+.ours_server:
 	test	r8d,2
 	jz	@f
 	test	r8d,1
@@ -1148,6 +1257,29 @@ qc_stream_one:
 	mov	[rsp+QI_LEN],rcx
 	mov	eax,r8d
 	and	eax,3
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client (h3u.inc): the
+	jz	.server_side			; server's unidirectional streams (3),
+	cmp	eax,3				; our requests (0); nothing else
+	je	.client_uni
+	test	eax,eax
+	jnz	.state_error
+	mov	rax,r8				; one of our requests: its entry, or
+	call	qst_find			; a stream done with (ignored)
+	test	r8,r8
+	jz	.ok
+	cmp	dword [r8+QST_KIND],QSK_UREQ
+	jne	.ok
+	jmp	.have
+.client_uni:
+	mov	rax,r8
+	lea	rcx,[r15+QC_UMAX]
+	cmp	rax,[rcx]
+	jae	.new
+	call	qst_find
+	test	r8,r8
+	jnz	.have
+	jmp	.new
+.server_side:
 	cmp	eax,1
 	je	.state_error			; ours: never data from the client
 	cmp	eax,3
@@ -1278,6 +1410,19 @@ qc_stream_one:
 	je	.ok				; read and ignored
 	cmp	r13,[r12+QST_MSD]
 	ja	.flow
+	cmp	dword [r12+QST_KIND],QSK_UREQ	; one of our requests: its response
+	jne	.not_ureq			; (h3u.inc)
+	mov	rdi,r12
+	mov	rcx,r14
+	call	h3u_resp_bytes
+	jc	.error
+	cmp	dword [rsp+QI_FIN],0
+	je	.ok
+	mov	rdi,r12
+	call	h3u_resp_end
+	jc	.error
+	jmp	.ok
+.not_ureq:
 	cmp	dword [r12+QST_KIND],QSK_REQ
 	je	@f
 	mov	rdi,r12				; a type, then QPACK's encoder stream
@@ -1729,14 +1874,24 @@ qst_refuse:
 	mov	rdx,[rdi+QST_ID]
 	mov	dword [rdi+QST_KIND],QSK_UNI
 	qst_bit	btr, rdi, QC_QREQ
+	xchg	rax,rdx			; (nothing sent on it: final size 0)
+	call	qc_rst_add
+	jmp	qc_dirty
+
+; rax = a stream's id, rdx = the error (16 bits) | its final size shl
+; QRST_FSHIFT, or | QRST_STOP for a STOP_SENDING: queued for the next packet
+; (dropped when 8 wait: the stream's own state brings it again, or its
+; peer's). Keeps all but rcx.
+QRST_FSHIFT	:= 16
+QRST_STOP	:= -(1 shl 63)
+qc_rst_add:
 	mov	ecx,[r15+QC_RSTN]
 	cmp	ecx,8
 	jae	@f
 	shl	ecx,4
-	mov	[r15+QC_RST+rcx],rdx
-	mov	[r15+QC_RST+rcx+8],rax
+	mov	[r15+QC_RST+rcx],rax
+	mov	[r15+QC_RST+rcx+8],rdx
 	inc	dword [r15+QC_RSTN]
-	jmp	qc_dirty
 @@:
 	ret
 
@@ -4592,6 +4747,8 @@ qc_maxs_value:
 ; r15 = connection: a MAX_STREAMS to send once it allows ten more (it goes
 ; with the answers). Keeps all but rax.
 qc_maxs_check:
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a server opens no request stream)
+	jnz	@f
 	call	qc_maxs_value
 	sub	rax,[r15+QC_MAXS_OURS]
 	cmp	rax,10
@@ -4705,16 +4862,30 @@ h3s_closing:
 	inc	qword [r15+QC_SCRED]
 @@:
 	call	qc_maxs_check
+	test	r12d,H3F_ENDED			; the request not read to its end: no
+	jnz	@f				; more of it (STOP_SENDING, RFC 9114 4.1)
+	mov	rax,[r8+QST_ID]
+	mov	rdx,H3E_NO_ERROR or QRST_STOP
+	test	r12d,H3F_FINISH
+	jnz	.stop
+	mov	edx,H3E_REQ_CANCELLED
+.stop:
+	call	qc_rst_add
+@@:
 	test	r12d,H3F_FINISH
 	jnz	.done
-	mov	ecx,[r15+QC_RSTN]		; cut short: RESET_STREAM
-	cmp	ecx,8
-	jae	.done
-	shl	ecx,4
+	xor	edx,edx				; cut short: RESET_STREAM, its final
+	mov	rax,[r9+H_H3TXH]		; size what went
+	test	rax,rax
+	jz	@f
+	cmp	[rax+TX_OWN],r10d
+	jne	@f
+	mov	rdx,[rax+TX_HIGH]
+	shl	rdx,QRST_FSHIFT
+@@:
+	or	rdx,H3E_REQ_CANCELLED
 	mov	rax,[r8+QST_ID]
-	mov	[r15+QC_RST+rcx],rax
-	mov	qword [r15+QC_RST+rcx+8],H3E_REQ_CANCELLED
-	inc	dword [r15+QC_RSTN]
+	call	qc_rst_add
 .done:
 	call	qc_dirty
 .out:
@@ -5039,16 +5210,25 @@ qc_app_write:
 	mov	eax,r13d
 	shl	eax,4
 	push	rax
-	mov	byte [rdi],4
+	mov	byte [rdi],4			; RESET_STREAM (STOP_SENDING: 5)
+	cmp	qword [r15+QC_RST+rax+8],0
+	jge	@f
+	mov	byte [rdi],5
+@@:
 	inc	rdi
 	mov	rax,[r15+QC_RST+rax]
 	call	qv_write			; id
 	mov	rax,[rsp]
 	mov	rax,[r15+QC_RST+rax+8]
+	movzx	eax,ax
 	call	qv_write			; error
 	pop	rax
-	mov	byte [rdi],0			; final size: what we sent (none counted)
-	inc	rdi
+	mov	rax,[r15+QC_RST+rax+8]
+	test	rax,rax
+	js	@f
+	shr	rax,QRST_FSHIFT			; final size: what went on it
+	call	qv_write
+@@:
 	inc	r13d
 	jmp	.rst
 .rst_done:
@@ -5096,8 +5276,16 @@ qc_app_write:
 	mov	[r15+QC_LW_CTL],eax
 	mov	dword [rdi],0x0000030E		; STREAM, OFF|LEN: id 3, offset 0,
 	mov	[rdi+3],al			; the length
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's: id 2)
+	jz	@f
+	dec	byte [rdi+1]
+@@:
 	mov	dword [rdi+4],0x01030400	; 00, SETTINGS of 3 bytes: id 1,
 	mov	word [rdi+8],(QP_CAPACITY shr 8) or 0x40 or ((QP_CAPACITY and 255) shl 8)	; 2-byte value
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's: no dynamic table, the
+	jz	@f				; responses in static references and
+	mov	word [rdi+8],0x0040		; literals: h3u.inc decodes them as they
+@@:						; come, never blocked)
 	add	rdi,10
 	mov	rax,[r15+QC_GOAWAY]
 	test	rax,rax
@@ -5129,6 +5317,10 @@ qc_app_write:
 @@:
 	mov	r10,rax				; how many
 	mov	word [rdi],0x070E		; STREAM, OFF|LEN: id 7
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's: id 6)
+	jz	@f
+	dec	byte [rdi+1]
+@@:
 	add	rdi,2
 	mov	rax,[r15+QC_QD_SENT]
 	call	qv_write
@@ -5531,6 +5723,15 @@ sp_stream_ring:
 	je	.gone
 	h3_ptrs	eax
 	mov	r9,[r8+H_H3TXH]			; its header: still its own (the entry
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's: one of our requests,
+	jz	@f				; its header kept in its U3 area)
+	cmp	byte [g_uph3+rax],0
+	je	.gone
+	mov	r9,[r8+H_BUF]
+	mov	r9,[r9+HB_U3+U3_TXH]
+	test	r9,r9
+	jz	.gone
+@@:
 	cmp	[r9+TX_OWN],eax			; not given to a later stream)
 	jne	.gone
 	cmp	[r9+TX_OWNG],edx
@@ -5655,8 +5856,13 @@ qc_fr_acked:
 	lea	rdx,[rax+rdx]
 	call	tx_acked
 	pop	r8
-	; room again: a waiting send goes on
 	mov	ebx,[r12+SP_SSESS]
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; one of our requests (h3u.inc)
+	jz	@f
+	call	h3u_acked
+	jmp	.done
+@@:
+	; room again: a waiting send goes on
 	test	dword [r8+H_H3F],H3F_SENDING
 	jz	@f
 	push	r8

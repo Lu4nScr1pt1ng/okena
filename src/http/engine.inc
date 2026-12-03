@@ -43,6 +43,8 @@ h_recv_up:
 	jnz	idem_recv			; or a kept answer
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	h2u_recv
+	cmp	byte [g_uph3+rbx],0
+	jne	h3u_recv			; or a stream on an HTTP/3 connection
 	call	fcgi_active
 	test	eax,eax
 	jnz	fcgi_recv			; FastCGI: records, read back as HTTP/1.1
@@ -241,6 +243,8 @@ h_pipe_send:
 
 ; the upstream side: a socket, or a stream on an HTTP/2 connection
 h_send_up:
+	cmp	byte [g_uph3+rbx],0
+	jne	h3u_send			; (a stream on an HTTP/3 connection)
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jz	@f
@@ -377,6 +381,11 @@ h_connect:
 	mov	dword [rax+S_STATE],ST_CONNECTING
 	jmp	h2u_connect			; `protocol h2`: a stream on a shared connection
 @@:
+	cmp	dword [rdx+rcx+PL_H3],0
+	je	@f
+	mov	dword [rax+S_STATE],ST_CONNECTING
+	jmp	h3u_connect			; `protocol h3`: a stream on a QUIC connection
+@@:
 	push	r12
 	push	r13
 	sess_ptr
@@ -492,6 +501,8 @@ h_connect:
 ; ebx = session: its upstream connection goes to its server's pool (or
 ; is closed when the pool is full). Keeps rbx.
 h_park:
+	cmp	byte [g_uph3+rbx],0
+	jne	h3u_detach			; an HTTP/3 stream: it leaves its connection
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	h2u_detach			; a stream: it leaves its connection
@@ -541,6 +552,8 @@ h_stamp_gen:
 ; ebx = session: close its upstream connection (nothing in flight on it).
 ; Keeps rbx.
 h_upclose:
+	cmp	byte [g_uph3+rbx],0
+	jne	h3u_detach			; an HTTP/3 stream: it leaves its connection
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_UPH2
 	jnz	h2u_detach
