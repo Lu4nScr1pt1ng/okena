@@ -939,6 +939,15 @@ def via_h3():
                 break
             time.sleep(0.1)
         check("  and resumes with the ticket the first got (no certificate sent again)", r1 == r0 + 1, (r0, r1))
+        m = [lossy("GET", f"/mig/{i}") for i in range(3)]
+        time.sleep(0.3)
+        m += [lossy("GET", f"/mig/b{i}") for i in range(3)]
+        check("protocol h3: to a server's preferred address the connection moves (another port of ours), requests go on",
+              all(st == 200 for st, _ in m), m)
+        n = 2_000_000
+        st, d = lossy("GET", f"/v2c/big/{n}")
+        check("protocol hq: QUIC v2 by compatible negotiation, ChaCha20 alone, key updates of ours, 2 MB intact",
+              st == 200 and d == bytes(random.Random(n).randbytes(n)), (st, len(d)))
         e1 = lossy("GET", "/ez/1")
         time.sleep(2.5)
         e2 = lossy("GET", "/ez/2")
@@ -1025,6 +1034,8 @@ http 127.0.0.1:{H3DOWN} {{
     route /hc/* {{ to pool h3health }}
     route /idle/* {{ to pool h3idle }}
     route /ez/* {{ to pool h3early }}
+    route /mig/* {{ to pool h3pref }}
+    route /v2c/* {{ to pool h3v2c }}
     route /* {{ to pool h3down }}
 }}
 pool h3down {{
@@ -1039,6 +1050,16 @@ pool h3health {{
     tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
     server 127.0.0.1:{LST}
     server 127.0.0.1:{BASE + 8}
+}}
+pool h3pref {{
+    protocol h3 connections=1
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{PREF}
+}}
+pool h3v2c {{
+    protocol hq connections=1 version=v2 key_update=20
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test; ciphers chacha20 }}
+    server 127.0.0.1:{V2}
 }}
 pool h3early {{
     protocol h3

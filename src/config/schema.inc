@@ -159,7 +159,8 @@ keysdef k_alog, 'trust', T_ANY
 keysdef k_errors, 'file', T_ANY
 keysdef k_maint, 'file', T_ANY, 'retry', T_DURATION, 'allow', T_ANY, 'except', T_ANY
 keysdef k_metrics, 'token', T_ANY
-keysdef k_proto, 'connections', T_UINT, 'key_update', T_UINT
+keysdef k_proto, 'connections', T_UINT, 'key_update', T_UINT, 'version', e_qver
+enumdef e_qver, 'v1', 'v2'
 keysdef k_cdnloop, 'max', T_ANY
 keysdef k_bird, 'protocol', T_ANY, 'pool', T_ANY
 keysdef k_gateway, 'class', T_ANY, 'dir', T_ANY, 'api', T_ANY, 'token', T_ANY, 'ca', T_ANY, 'name', T_ANY, 'ingress', T_ANY, 'http', T_UINT, 'https', T_UINT, 'ingress_default', e_onoff, 'address', T_ANY, 'publish_service', T_ANY

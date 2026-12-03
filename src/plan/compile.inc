@@ -275,7 +275,8 @@ PL_HQ		:= PL_CWARM + 64	; d: 1 for hq-interop (`protocol hq`: HTTP/0.9 over QUIC
 PL_QCONNS	:= PL_CWARM + 68	; d: QUIC connections a server, each worker (`connections=`)
 PL_TLS_CHACHA	:= PL_CWARM + 72	; d: `tls { ciphers chacha20 }`: only TLS_CHACHA20_POLY1305 offered
 PL_KUPKTS	:= PL_CWARM + 76	; d: `key_update=N`: packets a key phase (0: QUIC_KU_LIMIT)
-PL_SIZE		:= PL_CWARM + 80		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
+PL_QV2		:= PL_CWARM + 80	; d: `version=v2`: v1 first, v2 offered (compatible negotiation)
+PL_SIZE		:= PL_CWARM + 84		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
 assert PL_TLS_ANCHOR <= PL_H2
 
 ; Server
@@ -3954,7 +3955,7 @@ compile_pool:
 	cmp	byte [rax+1],'3'
 	je	.proto_quic
 	cmp	byte [rax+1],'q'
-	jne	@f
+	jne	.proto_h2
 	mov	dword [r13+PL_HQ],1		; hq: HTTP/0.9 over QUIC (hq-interop)
 .proto_quic:
 	mov	dword [r13+PL_H3],1
@@ -3977,6 +3978,19 @@ compile_pool:
 	ja	plan_bad_qconns
 	mov	[r13+PL_QCONNS],eax
 .proto_ku:
+	push	rbx				; version=v2: offered (v1 first)
+	mov	rdi,rbx
+	cstring str_key_version, 'version',0
+	lea	rsi,[str_key_version]
+	call	node_option
+	pop	rbx
+	test	rax,rax
+	jz	.proto_kupd
+	mov	rax,[rax+A_VAL]
+	cmp	byte [rax+1],'2'
+	jne	.proto_kupd
+	mov	dword [r13+PL_QV2],1
+.proto_kupd:
 	; key_update=N: our 1-RTT packets a key phase (1 to 2^22)
 	push	rbx
 	mov	rdi,rbx
@@ -3996,7 +4010,7 @@ compile_pool:
 	ja	plan_bad_kupd
 	mov	[r13+PL_KUPKTS],eax
 	jmp	.advance
-@@:
+.proto_h2:
 	cmp	byte [rax+1],'2'
 	jne	.advance
 	mov	dword [r13+PL_H2],1

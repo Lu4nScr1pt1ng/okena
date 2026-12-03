@@ -21,6 +21,8 @@ if [ "$ROLE" = "client" ]; then
 		http3) PROTO=h3 ;;
 		chacha20) TLSX="; ciphers chacha20" ;;
 		keyupdate) PROTOX="key_update=100" ;;	# a key update of ours early on
+		v2) PROTOX="version=v2" ;;		# v1 first, v2 offered (compatible)
+		ecn|connectionmigration) ;;		# (to the server's preferred address: always)
 		resumption|zerortt) IDLE="idle=1s" ;;	# the first file, then a new connection
 		multiconnect|handshakeloss|handshakecorruption) EACH=1 ;;	# a connection each
 		*) echo "test case $TESTCASE not supported"; exit 127 ;;

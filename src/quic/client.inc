@@ -62,7 +62,25 @@ QCC_NSTOFF	:= QCC_PIDLE + 8		; d: 1-RTT CRYPTO read so far (tickets)
 QCC_SRV		:= QCC_PIDLE + 12		; d: the server (its tickets: g_qtk)
 QCC_ETRY	:= QCC_PIDLE + 16		; q: the ticket offered with early_data (its
 						; entry: the remembered parameters), 0 none
-QCC_FEND	:= QCC_PIDLE + 24
+QCC_V2		:= QCC_PIDLE + 24		; d: v2 offered (version_information): the
+						; server may move us to it (qcc_compat)
+; the server's preferred_address (RFC 9000 9.6), and our move there
+QCC_PA4		:= QCC_PIDLE + 32		; 6: IPv4 address, port (0: none)
+QCC_PA6		:= QCC_PIDLE + 40		; 18: IPv6 address, port
+QCC_PACIDL	:= QCC_PIDLE + 60		; d: its connection ID, 0 none given
+QCC_PACID	:= QCC_PIDLE + 64		; 20
+QCC_MIG		:= QCC_PIDLE + 84		; d: 0 not yet, 1 validating, 2 moved, 3 given up
+QCC_MIGAT	:= QCC_PIDLE + 88		; q: µs validating gives up
+QCC_OPEER	:= QCC_PIDLE + 96		; 28: the address before, its length
+QCC_OPEERL	:= QCC_PIDLE + 124		; d
+QCC_ODCIDL	:= QCC_PIDLE + 128		; d: and the connection ID before
+QCC_ODCIDX	:= QCC_PIDLE + 132		; 20
+QCC_NPEER	:= QCC_PIDLE + 152		; 28: the preferred address (the new path's),
+QCC_NPEERL	:= QCC_PIDLE + 180		; d: its length,
+QCC_NSOCK	:= QCC_PIDLE + 184		; d: our socket for it
+QCC_PROBEAT	:= QCC_PIDLE + 192		; q: µs our challenge goes there (0: went)
+QCC_OSOCK	:= QCC_PIDLE + 200		; d: the socket before
+QCC_FEND	:= QCC_PIDLE + 204
 ; after the handshake, the scratch holds the 1-RTT CRYPTO stream (tickets)
 QCC_NSTB	:= QCC_SCR
 QCC_NSTCAP	:= 4096
@@ -97,7 +115,10 @@ assert QCC_SCRCAP >= 8192
 
 bss
 	g_qs_cli	rd QS_MAX		; a socket slot of our own (a client's), not a listener's
-	g_qcc_slot	rd 2			; the worker's: IPv4's, IPv6's (+ 1, 0 none)
+	g_qcc_slot	rd 2
+	g_qcc_mslot	rd 2			; (slot + 1) a second socket each family: a
+						; move to a preferred address goes from
+						; another port (an active migration)			; the worker's: IPv4's, IPv6's (+ 1, 0 none)
 	align 8
 	g_qd_scid	dq ?			; qs_datagram: the long header's Source Connection ID
 	g_qd_scidl	dd ?			; (its length)
@@ -116,14 +137,22 @@ qcc_tp	db 0x01, 4, 0x80, 0x00, 0x75, 0x30
 	db 0x09, 1, 3
 	db 0x0F, 8
 qcc_tp_len = $ - qcc_tp
+qcc_vinfo	db 0x11, 12, 0x00, 0x00, 0x00, 0x01, 0x6B, 0x33, 0x43, 0xCF, 0x00, 0x00, 0x00, 0x01
+qcc_vinfo_len = $ - qcc_vinfo
 end rodata
-assert qcc_tp_len + 8 <= 64
+assert qcc_tp_len + 8 + qcc_vinfo_len <= 64
 
 ; the worker's start (qs_worker_init, before seccomp): its client sockets,
 ; when a pool speaks HTTP/3
 qcc_sockets:
 	cmp	dword [g_plan_h3u],0
 	je	.out
+	mov	edi,AF_INET			; (each family's second: the moves to a
+	call	.one				; preferred address, from another port)
+	mov	[g_qcc_mslot],eax
+	mov	edi,AF_INET6
+	call	.one
+	mov	[g_qcc_mslot+4],eax
 	mov	edi,AF_INET
 	call	.one
 	mov	[g_qcc_slot],eax
@@ -140,6 +169,21 @@ qcc_sockets:
 	syscall
 	test	eax,eax
 	js	.none
+	push	rax				; as the listeners' sockets: the ECN marks
+	irp opt, <IPPROTO_IP,IP_RECVTOS,one_int>, <IPPROTO_IPV6,IPV6_RECVTCLASS,one_int>, \
+		 <SOL_UDP,UDP_GRO,one_int>, <IPPROTO_IP,IP_MTU_DISCOVER,pmtu_probe_int>, \
+		 <IPPROTO_IPV6,IPV6_MTU_DISCOVER,pmtu_probe_int>
+		match lvl=,nm=,val, opt
+			mov	rdi,[rsp]		; (of what comes reported, GRO, never
+			mov	esi,lvl			; fragmented; one family's options fail
+			mov	edx,nm			; on the other's socket: no matter)
+			lea	r10,[val]
+			mov	r8d,4
+			mov	eax,SYS_setsockopt
+			syscall
+		end match
+	end irp
+	pop	rax
 	mov	ecx,[g_qs_n]
 	cmp	ecx,QS_MAX
 	jae	.close
@@ -327,6 +371,17 @@ qcc_new:
 	mov	rax,[r15+QC_SCID]
 	mov	[rdi],rax
 	mov	dword [g_tlsc_qtplen],qcc_tp_len + 8
+	mov	eax,r12d			; version=v2: version_information, v1
+	imul	rax,rax,PL_SIZE			; chosen, v2 and v1 available (RFC 9368)
+	cmp	dword [g_pools+rax+PL_QV2],0
+	je	@f
+	add	rdi,8
+	lea	rsi,[qcc_vinfo]
+	mov	ecx,qcc_vinfo_len
+	rep	movsb
+	add	dword [g_tlsc_qtplen],qcc_vinfo_len
+	mov	dword [r15+QCC_V2],1
+@@:
 	mov	dword [g_tlsc_quic],1
 	mov	eax,r12d
 	imul	rax,rax,PL_SIZE
@@ -815,6 +870,34 @@ qcc_peer_tp:
 	test	eax,eax
 	jz	.bad
 	or	r12d,4
+	jmp	.next
+@@:
+	cmp	r8,0x0D				; preferred_address: v4 (4+2), v6 (16+2),
+	jne	@f				; its connection ID, a reset token
+	cmp	r9,4 + 2 + 16 + 2 + 1 + 16
+	jb	.bad
+	mov	eax,[rsi]
+	mov	[r15+QCC_PA4],eax
+	mov	ax,[rsi+4]
+	mov	[r15+QCC_PA4+4],ax
+	mov	rax,[rsi+6]
+	mov	[r15+QCC_PA6],rax
+	mov	rax,[rsi+14]
+	mov	[r15+QCC_PA6+8],rax
+	mov	ax,[rsi+22]
+	mov	[r15+QCC_PA6+16],ax
+	movzx	ecx,byte [rsi+24]
+	cmp	ecx,20
+	ja	.bad
+	lea	eax,[ecx+4+2+16+2+1+16]
+	cmp	r9,rax
+	jne	.bad
+	mov	[r15+QCC_PACIDL],ecx
+	push	rsi
+	lea	rsi,[rsi+25]
+	lea	rdi,[r15+QCC_PACID]
+	rep	movsb
+	pop	rsi
 	jmp	.next
 @@:
 	cmp	r8,0x01				; max_idle_timeout (ms): ours closes
@@ -1316,6 +1399,42 @@ kl_c0	db 'CLIENT_TRAFFIC_SECRET_0',0
 kl_s0	db 'SERVER_TRAFFIC_SECRET_0',0
 kl_cet	db 'CLIENT_EARLY_TRAFFIC_SECRET',0
 
+; qc_packet, a client connection's long-header packet (rdx): v2 when we
+; offered it and are still at v1 is the server's compatible choice (RFC
+; 9368): our Initial keys from our first ID again, v2's, and v2 from now on
+; (its labels, its packet types). Keeps all but rax, rcx, rdi, rsi, r8.
+qcc_compat:
+	cmp	dword [r15+QCC_V2],0
+	je	.out
+	cmp	dword [r15+QC_VER],QUIC_V1
+	jne	.out
+	test	byte [rdx],0x80
+	jz	.out
+	mov	eax,[rdx+1]
+	bswap	eax
+	cmp	eax,QUIC_V2
+	jne	.out
+	mov	dword [r15+QCC_V2],0
+	mov	dword [r15+QC_VER],QUIC_V2
+	push	rdx
+	push	r9
+	push	r10
+	push	r11
+	qc_key	QL_INIT, 1
+	mov	rdi,rax
+	qc_key	QL_INIT, 0
+	mov	rsi,rax
+	lea	rdx,[r15+QC_ODCID]
+	mov	ecx,[r15+QC_ODCIDLEN]
+	mov	r8d,QUIC_V2
+	call	quic_initial
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	rdx
+.out:
+	ret
+
 ; A Version Negotiation to one of our connections (RFC 9000 6.2): rsi =
 ; the packet, rdx = the datagram's end. Before the server answered, and
 ; with our version not in its list (else it is ignored: forged or late),
@@ -1519,5 +1638,247 @@ qcc_confirmed:
 	mov	[r15+QC_CS_SENT+4],eax
 	mov	dword [r15+QC_ACKED_ALL+0],1
 	mov	dword [r15+QC_ACKED_ALL+4],1
+	call	qcc_migrate			; (to its preferred address, if it gave one)
+.out:
+	ret
+
+; the handshake confirmed, the server gave a preferred address of our
+; family (RFC 9000 9.6.1): our packets go there under its connection ID, the
+; first with a PATH_CHALLENGE; its answer settles it (qcc_mig_tick), no
+; answer in time takes us back. Keeps all but rax.
+qcc_migrate:
+	cmp	dword [r15+QCC_MIG],0
+	jne	.out
+	cmp	dword [r15+QCC_PACIDL],0
+	je	.out
+	push	rcx
+	push	rsi
+	push	rdi
+	push	rdx
+	xor	ecx,ecx				; our other socket of the family
+	cmp	word [r15+QC_PEER],AF_INET6
+	je	.v6
+	cmp	dword [r15+QCC_PA4],0		; IPv4: its address there, or none
+	je	.none
+	cmp	word [r15+QCC_PA4+4],0
+	je	.none
+	mov	word [r15+QCC_NPEER],AF_INET
+	mov	ax,[r15+QCC_PA4+4]
+	mov	[r15+QCC_NPEER+2],ax
+	mov	eax,[r15+QCC_PA4]
+	mov	[r15+QCC_NPEER+4],eax
+	mov	dword [r15+QCC_NPEERL],16
+	jmp	.sock
+.v6:
+	inc	ecx
+	mov	rax,[r15+QCC_PA6]		; IPv6: its address there, or none
+	or	rax,[r15+QCC_PA6+8]
+	jz	.none
+	cmp	word [r15+QCC_PA6+16],0
+	je	.none
+	mov	word [r15+QCC_NPEER],AF_INET6
+	mov	ax,[r15+QCC_PA6+16]
+	mov	[r15+QCC_NPEER+2],ax
+	mov	dword [r15+QCC_NPEER+4],0
+	mov	rax,[r15+QCC_PA6]
+	mov	[r15+QCC_NPEER+8],rax
+	mov	rax,[r15+QCC_PA6+8]
+	mov	[r15+QCC_NPEER+16],rax
+	mov	dword [r15+QCC_NPEER+24],0
+	mov	dword [r15+QCC_NPEERL],28
+.sock:
+	mov	eax,[g_qcc_mslot+rcx*4]		; (none: the same socket, still a move)
+	dec	eax
+	jns	@f
+	mov	eax,[r15+QC_SOCK]
+@@:
+	mov	[r15+QCC_NSOCK],eax
+	rdtsc					; the challenge, answered on that path
+	shl	rdx,32
+	or	rax,rdx
+	mov	rdx,0x9E3779B97F4A7C15
+	imul	rax,rdx
+	xor	rax,[r15+QC_SCID]
+	mov	[r15+QC_PCHALO],rax
+	; moved now: the address before kept, a challenge of ours a round trip
+	; after (the server's first packet there is its own challenge: our
+	; first ones are not probing, RFC 9000 9.6.1, 9.3)
+	lea	rsi,[r15+QC_PEER]
+	lea	rdi,[r15+QCC_OPEER]
+	mov	ecx,28
+	rep	movsb
+	mov	eax,[r15+QC_PEERLEN]
+	mov	[r15+QCC_OPEERL],eax
+	mov	ecx,[r15+QC_DCIDLEN]
+	mov	[r15+QCC_ODCIDL],ecx
+	lea	rsi,[r15+QC_DCID]
+	lea	rdi,[r15+QCC_ODCIDX]
+	rep	movsb
+	mov	eax,[r15+QC_SOCK]
+	mov	[r15+QCC_OSOCK],eax
+	lea	rsi,[r15+QCC_NPEER]
+	lea	rdi,[r15+QC_PEER]
+	mov	ecx,28
+	rep	movsb
+	mov	eax,[r15+QCC_NPEERL]
+	mov	[r15+QC_PEERLEN],eax
+	mov	eax,[r15+QCC_NSOCK]
+	mov	[r15+QC_SOCK],eax
+	mov	ecx,[r15+QCC_PACIDL]
+	mov	[r15+QC_DCIDLEN],ecx
+	lea	rsi,[r15+QCC_PACID]
+	lea	rdi,[r15+QC_DCID]
+	rep	movsb
+	mov	dword [r15+QCC_MIG],1
+	mov	rax,[r15+QC_SRTT]
+	add	rax,[g_qnow]
+	mov	[r15+QCC_PROBEAT],rax
+	call	qc_pto_period
+	lea	rax,[rax*2+rax]
+	cmp	rax,1000000
+	jae	@f
+	mov	eax,1000000			; (a second at least)
+@@:
+	add	rax,[g_qnow]
+	mov	[r15+QCC_MIGAT],rax
+	call	qc_dirty
+	jmp	.done
+.none:
+	mov	dword [r15+QCC_MIG],3		; (none of our family: we stay)
+.done:
+	pop	rdx
+	pop	rdi
+	pop	rsi
+	pop	rcx
+.out:
+	ret
+
+bss
+	g_qb_probe	dd ?			; qc_build: a probing packet only (PATH_CHALLENGE, padding)
+end bss
+
+; r15 = a client connection validating its preferred address: a probing
+; packet there (RFC 9000 9.1: PATH_CHALLENGE, padded to 1200), from our
+; socket for it, under its connection ID; the connection's own path and ID
+; stay as they are until it answers. Keeps all but rax.
+qcc_probe:
+	push	rbx
+	push	rcx
+	push	rsi
+	push	rdi
+	push	rdx
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	push	r12
+	push	r13
+	push	r14
+	sub	rsp,64				; the path and ID now
+	lea	rsi,[r15+QC_PEER]
+	mov	rdi,rsp
+	mov	ecx,28
+	rep	movsb
+	lea	rsi,[r15+QC_DCID]
+	lea	rdi,[rsp+28]
+	mov	ecx,20
+	rep	movsb
+	mov	eax,[r15+QC_PEERLEN]
+	mov	[rsp+48],eax
+	mov	eax,[r15+QC_SOCK]
+	mov	[rsp+52],eax
+	mov	eax,[r15+QC_DCIDLEN]
+	mov	[rsp+56],eax
+	lea	rsi,[r15+QCC_NPEER]		; the new one's, for one packet
+	lea	rdi,[r15+QC_PEER]
+	mov	ecx,28
+	rep	movsb
+	mov	eax,[r15+QCC_NPEERL]
+	mov	[r15+QC_PEERLEN],eax
+	mov	eax,[r15+QCC_NSOCK]
+	mov	[r15+QC_SOCK],eax
+	mov	ecx,[r15+QCC_PACIDL]
+	mov	[r15+QC_DCIDLEN],ecx
+	lea	rsi,[r15+QCC_PACID]
+	lea	rdi,[r15+QC_DCID]
+	rep	movsb
+	mov	dword [g_qb_probe],1
+	mov	ecx,QL_APP
+	call	qc_build
+	mov	dword [g_qb_probe],0
+	mov	rsi,rsp				; and back
+	lea	rdi,[r15+QC_PEER]
+	mov	ecx,28
+	rep	movsb
+	lea	rsi,[rsp+28]
+	lea	rdi,[r15+QC_DCID]
+	mov	ecx,20
+	rep	movsb
+	mov	eax,[rsp+48]
+	mov	[r15+QC_PEERLEN],eax
+	mov	eax,[rsp+52]
+	mov	[r15+QC_SOCK],eax
+	mov	eax,[rsp+56]
+	mov	[r15+QC_DCIDLEN],eax
+	add	rsp,64
+	call	qc_pto_period			; again a probe period on, unanswered
+	add	rax,[g_qnow]
+	mov	[r15+QCC_PROBEAT],rax
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rdx
+	pop	rdi
+	pop	rsi
+	pop	rcx
+	pop	rbx
+	ret
+
+; qs_tick, a client connection moved to its preferred address: our
+; challenge goes once its first packets there had a round trip; answered
+; (QC_PATHNV cleared), the move stands; not in time, back to the address,
+; ID and socket before
+qcc_mig_tick:
+	cmp	dword [r15+QCC_MIG],1
+	jne	.out
+	mov	rax,[r15+QCC_PROBEAT]
+	test	rax,rax
+	jz	.waiting
+	cmp	rax,[g_qnow]
+	ja	.out
+	mov	qword [r15+QCC_PROBEAT],0	; (now: once)
+	mov	dword [r15+QC_PATHNV],1
+	or	dword [r15+QC_FL2],QF2_PCHAL
+	jmp	qc_dirty
+.waiting:
+	cmp	dword [r15+QC_PATHNV],0
+	jne	@f
+	mov	dword [r15+QCC_MIG],2		; answered: it stands
+	ret
+@@:
+	mov	rax,[g_qnow]
+	cmp	rax,[r15+QCC_MIGAT]
+	jb	.out
+	lea	rsi,[r15+QCC_OPEER]		; not answered: back
+	lea	rdi,[r15+QC_PEER]
+	mov	ecx,28
+	rep	movsb
+	mov	eax,[r15+QCC_OPEERL]
+	mov	[r15+QC_PEERLEN],eax
+	mov	ecx,[r15+QCC_ODCIDL]
+	mov	[r15+QC_DCIDLEN],ecx
+	lea	rsi,[r15+QCC_ODCIDX]
+	lea	rdi,[r15+QC_DCID]
+	rep	movsb
+	mov	eax,[r15+QCC_OSOCK]
+	mov	[r15+QC_SOCK],eax
+	mov	dword [r15+QC_PATHNV],0
+	and	dword [r15+QC_FL2],not QF2_PCHAL
+	mov	dword [r15+QCC_MIG],3
+	jmp	qc_dirty
 .out:
 	ret

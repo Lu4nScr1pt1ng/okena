@@ -1767,7 +1767,13 @@ server allows; past that, requests wait their turn on the least loaded one.
 200 with its bytes), for QUIC test servers. `key_update=N` on the same line
 updates the connection's keys every N packets of ours (by default before
 AES-GCM's limit, 2^22); `tls { ciphers chacha20 }` offers only
-TLS_CHACHA20_POLY1305_SHA256 (QUIC pools only). It needs `tls`
+TLS_CHACHA20_POLY1305_SHA256 (QUIC pools only); `version=v2` starts in
+QUIC v1 offering v2, which the server may move the connection to (compatible
+negotiation, RFC 9368). A server's preferred address is taken once the
+handshake is confirmed: the connection moves there from another local port,
+under the connection ID it gave, and goes back if the new path does not
+answer. Marks of ECN (ECT(0)) go on every packet and the server's are
+reported. It needs `tls`
 (QUIC is always encrypted; the certificate is checked as for any TLS
 pool, `verify off` included), and the pool's connect timeout bounds the
 handshake. A server's Retry is followed (its token taken); a Version

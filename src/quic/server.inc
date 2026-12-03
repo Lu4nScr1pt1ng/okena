@@ -2760,6 +2760,26 @@ qc_packet:
 	sub	rsp,QP_SIZE
 	mov	ebx,edi
 	qc_regs
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client of ours: the server may move
+	jz	@f				; it to v2: client.inc)
+	push	rsi
+	push	rdx
+	push	rcx
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	push	rdi
+	call	qcc_compat
+	pop	rdi
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rcx
+	pop	rdx
+	pop	rsi
+@@:
 	mov	[rsp+QP_LEVEL],esi
 	mov	dword [rsp+QP_EARLY],0
 	mov	dword [rsp+QP_NONPROBE],0
@@ -3081,6 +3101,8 @@ qc_packet:
 	; 1-RTT, the newest yet and not only probing, from another address or
 	; to another of our sockets (NAT rebinding, our preferred address): the
 	; connection moves there, the path validated (RFC 9000 9)
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (we are its client: the server's address
+	jnz	.stays				; changes when we move, not otherwise)
 	cmp	dword [rsp+QP_LEVEL],QL_APP
 	jne	.handshaking
 	cmp	dword [rsp+QP_EARLY],0
@@ -4017,6 +4039,12 @@ qc_build:
 	test	dword [r15+QC_FLAGS],QF_CAPP or QF_C0
 	jz	.nothing
 .keys_ok:
+	cmp	dword [g_qb_probe],0		; a client's probe of a new path: its
+	je	@f				; challenge alone, padded (client.inc)
+	mov	r13d,64
+	mov	[rsp+QB_FLAGS],r13d
+	jmp	.send_it
+@@:
 	; anything to say?
 	mov	r13d,0
 	imul	eax,r12d,PS_SIZE
@@ -4175,6 +4203,8 @@ qc_build:
 	mov	eax,[r15+QC_MTU_TRY]
 @@:
 .room_set:
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client: no amplification limit)
+	jnz	@f
 	test	dword [r15+QC_FLAGS],QF_VALID
 	jz	.limited
 	cmp	dword [r15+QC_PATHNV],0
@@ -4303,6 +4333,8 @@ qc_build:
 	add	r14,rax				; their limit
 	test	dword [rsp+QB_FLAGS],32
 	jnz	.close
+	cmp	dword [g_qb_probe],0		; (a probe carries probing frames only:
+	jne	@f				; no ACK, RFC 9000 9.1)
 	imul	eax,r12d,PS_SIZE
 	cmp	dword [r15+QC_PS+rax+PS_NR],0
 	je	@f
@@ -4468,6 +4500,8 @@ qc_build:
 @@:
 	; a datagram with an ack-eliciting Initial: 1200 bytes at least (a
 	; client's, every one: RFC 9000 14.1)
+	cmp	dword [g_qb_probe],0		; (a path probe: 1200 too, RFC 9000 8.2.1)
+	jne	@f
 	cmp	r12d,QL_INIT
 	jne	.padded
 	test	dword [r15+QC_FLAGS],QF_CLIENT
@@ -5137,6 +5171,7 @@ qs_tick:
 	call	h3u_late
 	jc	.unval_gone
 	call	h3u_idle			; idle: closed, or kept alive by a PING
+	call	qcc_mig_tick			; a move to the preferred address: settled
 @@:
 	call	qc_heads_expire			; http3.inc
 	mov	rax,[r15+QC_PS+QL_APP*PS_SIZE+PS_ACKAT]	; an ACK held: its time has come
