@@ -1208,7 +1208,12 @@ length), its window opened as read. A server's early, whole response
 with STOP_SENDING ends the body (RESET_STREAM H3_NO_ERROR, RFC 9114 4.1);
 the server side now sends that STOP_SENDING itself, and RESET_STREAM
 carries the real final size. The pool's connect timeout bounds the
-handshake. tests/h3/run.py on both engines, okena to okena. Left: loss
-and congestion checks of the client path under impairment, Retry and
-Version Negotiation as a client, health over h3, 0-RTT for safe requests,
-the interop client role, MASQUE.
+handshake. A relay losing a tenth of the datagrams each way: downloads and
+uploads intact (lost MAX_STREAM_DATA and request data now go again for the
+client's streams). Retry followed (integrity tag checked, its token in our
+Initials, retry_source_connection_id verified); a Version Negotiation with
+nothing in common fails at once. Health of an h3 pool: a QUIC probe from
+the health process (an Initial with a ClientHello, passed on an answer to
+our connection ID, closed with CONNECTION_CLOSE). A draining worker takes
+no new QUIC connection. tests/h3/run.py on both engines, okena to okena.
+Left: 0-RTT for safe requests, the interop client role, MASQUE.

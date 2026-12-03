@@ -1296,8 +1296,16 @@ qs_datagram:
 	je	@f
 	cmp	r13d,QUIC_V2
 	je	@f
-	test	r13d,r13d
-	jz	.out				; a Version Negotiation: not for a server
+	test	r13d,r13d			; a Version Negotiation: not for a server;
+	jnz	.not_vn				; for a client of ours, taken there
+	mov	eax,[rsp+QD_SLOT]
+	cmp	dword [g_qs_cli+rax*4],0
+	je	.out
+	mov	rsi,r12
+	mov	rdx,[rsp+QD_END]
+	call	qcc_vn
+	jmp	.out
+.not_vn:
 	cmp	r12,[rsp+QD_BUF]
 	jne	.out
 	cmp	dword [rsp+QD_LEN],1200
@@ -1335,8 +1343,17 @@ qs_datagram:
 	dec	ebp
 	and	ebp,3
 @@:
-	cmp	ebp,3
-	je	.out				; Retry: never to a server
+	cmp	ebp,3				; Retry: never to a server; to a client
+	jne	.not_retry			; of ours, taken there (client.inc)
+	mov	eax,[rsp+QD_SLOT]
+	cmp	dword [g_qs_cli+rax*4],0
+	je	.out
+	mov	rsi,r12
+	mov	rdx,[rsp+QD_END]
+	mov	ecx,r13d
+	call	qcc_retry
+	jmp	.out
+.not_retry:
 	push	r8
 	push	r9
 	push	r10
@@ -1375,6 +1392,8 @@ qs_datagram:
 	jne	.out
 	test	ebp,ebp
 	jnz	.out				; Handshake for nobody
+	cmp	dword [g_draining],2		; no new connection once draining (as
+	jae	.out				; TCP's accept stops)
 	cmp	dword [rsp+QD_LEN],1200		; a client's first datagram is padded
 	jb	.out
 	cmp	r9d,8
@@ -4112,6 +4131,19 @@ qc_build:
 	jne	@f
 	mov	byte [rdi],0			; no token
 	inc	rdi
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's after a Retry: its)
+	jz	@f
+	mov	ecx,[r15+QCC_TOKLEN]
+	test	ecx,ecx
+	jz	@f
+	dec	rdi
+	mov	eax,ecx				; (2-byte varint: QCC_TOKCAP < 16384)
+	or	eax,0x4000
+	xchg	al,ah
+	mov	[rdi],ax
+	add	rdi,2
+	lea	rsi,[r15+QCC_TOK]
+	rep	movsb
 @@:
 	mov	rax,rdi
 	sub	rax,[rsp+QB_BUF]

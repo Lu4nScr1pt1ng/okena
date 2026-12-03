@@ -1764,8 +1764,14 @@ numbers as written): at most 2 connections a server in each worker, each
 carrying as many requests at once as the server allows. It needs `tls`
 (QUIC is always encrypted; the certificate is checked as for any TLS
 pool, `verify off` included), and the pool's connect timeout bounds the
-handshake. Worth it towards an origin far away or over a lossy path (no
-head-of-line blocking across requests); inside a datacenter `h2` is as good.
+handshake. A server's Retry is followed (its token taken); a Version
+Negotiation with no version in common fails the requests at once. Health
+checks of an `h3` pool are QUIC probes, whatever kind is written: an
+Initial with a ClientHello to the server's UDP port, passed when the server
+answers it (then closed at once), failed on silence, an ICMP refusal or a
+Version Negotiation. Worth it towards an origin far away or over a lossy
+path (no head-of-line blocking across requests); inside a datacenter `h2`
+is as good.
 
 A pool's `tls` is spoken by `http` and `tcp` listeners (a `tcp` listener
 runs the handshake, then relays over kTLS; see [TLS on a `tcp`

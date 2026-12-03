@@ -72,7 +72,7 @@ W3_SLOT		:= 20				; d: its registry slot + 1
 W3_DEADLINE	:= 24				; q: µs (g_qnow) its handshake must be done by:
 						; the pool's connect timeout
 W3_ENT		:= 64				; (session, generation) each
-assert QCC_W + W3_ENT + H3U_WAIT_MAX * 8 <= QCC_RXHS
+assert QCC_W + W3_ENT + H3U_WAIT_MAX * 8 <= QCC_RTRY
 
 bss
 	g_uph3		rb 1 shl 20		; a session's upstream is an HTTP/3 stream

@@ -46,6 +46,14 @@ QCC_RXHSCAP	:= 32768
 QCC_RXBM	:= QCC_RXHS + QCC_RXHSCAP	; which of them came, a bit each
 QCC_SCR		:= QCC_RXBM + QCC_RXHSCAP / 8	; scratch: a record for tlsc, its output
 QCC_SCRCAP	:= QC_STREAMS - QCC_SCR
+; after a Retry (qcc_retry), at the end of the room before QCC_RXHS
+QCC_RTRY	:= QCC_RXHS - 1024		; d: 1 once one was taken (only one is)
+QCC_RSCIDLEN	:= QCC_RTRY + 4			; d: its Source Connection ID (retry_source_
+QCC_RSCID	:= QCC_RTRY + 8			; 20: connection_id must say it)
+QCC_TOKLEN	:= QCC_RTRY + 28		; d: its token, our Initials carry it
+QCC_TOK		:= QCC_RTRY + 32
+QCC_TOKCAP	:= 512
+assert QCC_TOK + QCC_TOKCAP <= QCC_RXHS
 assert QCC_TC + TC_FULL <= QCC_RXHS
 assert QCC_SCRCAP >= 8192
 
@@ -186,6 +194,9 @@ qcc_new:
 	lea	rdi,[r15+QCC_RXBM]		; and Handshake
 	mov	ecx,QCC_RXHSCAP / 8 / 8
 	rep	stosq
+	lea	rdi,[r15+QCC_RTRY]		; no Retry yet
+	mov	ecx,(QCC_TOK - QCC_RTRY) / 4
+	rep	stosd
 	pop	rcx
 	mov	[r15+QC_GEN],ecx
 	mov	dword [r15+QC_LW_SESS],NIL
@@ -620,6 +631,24 @@ qcc_peer_tp:
 	or	r12d,1
 	jmp	.next
 @@:
+	cmp	r8,0x10				; retry_source_connection_id: the Retry's
+	jne	@f				; (only after one)
+	cmp	dword [r15+QCC_RTRY],0
+	je	.bad
+	cmp	r9d,[r15+QCC_RSCIDLEN]
+	jne	.bad
+	push	rsi
+	push	rdx
+	lea	rdi,[r15+QCC_RSCID]
+	mov	edx,r9d
+	call	mem_eq
+	pop	rdx
+	pop	rsi
+	test	eax,eax
+	jz	.bad
+	or	r12d,4
+	jmp	.next
+@@:
 	cmp	r8,0x08				; initial_max_streams_bidi: how many
 	jne	.next				; requests at once
 	push	rdx
@@ -635,7 +664,12 @@ qcc_peer_tp:
 	mov	rsi,r10
 	jmp	.param
 .end:
-	cmp	r12d,3
+	mov	eax,3				; (after a Retry, its ID too: RFC 9000 7.3)
+	cmp	dword [r15+QCC_RTRY],0
+	je	@f
+	mov	eax,7
+@@:
+	cmp	r12d,eax
 	jne	.bad
 	clc
 	jmp	.out
@@ -648,6 +682,179 @@ qcc_peer_tp:
 
 ; qc_packet, a client's Initial opened: the server's Source Connection ID
 ; (g_qd_scid) is the Destination Connection ID of our packets from now on,
+
+; A Version Negotiation to one of our connections (RFC 9000 6.2): rsi =
+; the packet, rdx = the datagram's end. Before the server answered, and
+; with our version not in its list (else it is ignored: forged or late),
+; the connection goes: its requests fail now, not at the connect timeout.
+qcc_vn:
+	push	rbx
+	push	r12
+	push	r13
+	push	r14
+	push	r15
+	mov	r12,rsi
+	mov	r13,rdx
+	lea	rsi,[r12+5]
+	movzx	ecx,byte [rsi]			; its Destination: ours
+	cmp	ecx,20
+	ja	.out
+	lea	rax,[rsi+1+rcx]
+	cmp	rax,r13
+	jae	.out
+	movzx	edx,byte [rax]			; its Source
+	lea	r14,[rax+1+rdx]			; the versions
+	cmp	r14,r13
+	ja	.out
+	lea	rdi,[rsi+1]
+	mov	esi,ecx
+	call	qh_find
+	cmp	eax,NIL
+	je	.out
+	mov	ebx,eax
+	push	r14
+	qc_regs
+	pop	r14
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.out
+	test	dword [r15+QC_FLAGS],QF_HELLO or QF_DCIDSET
+	jnz	.out
+	mov	rax,r13
+	sub	rax,r14
+	test	eax,3
+	jnz	.out				; (not a list of versions)
+	test	rax,rax
+	jz	.out
+.version:
+	cmp	r14,r13
+	jae	.none
+	mov	eax,[r14]
+	bswap	eax
+	cmp	eax,[r15+QC_VER]
+	je	.out				; ours is there: not a real one
+	add	r14,4
+	jmp	.version
+.none:
+	call	qc_free				; nothing in common: it goes
+.out:
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbx
+	ret
+
+; A Retry to one of our connections (RFC 9000 17.2.5, 8.1.2): rsi = the
+; packet, rdx = the datagram's end (a Retry is all of it), r8/r9d its
+; Destination Connection ID (ours), r10/r11d its Source (the server's new
+; one), ecx = its version. Taken once, before any Initial of the server's,
+; when its integrity tag is good: the new ID is the one our packets carry,
+; the Initial keys come from it, the ClientHello goes again with the token.
+qcc_retry:
+	push	rbx
+	push	rbp
+	push	r12
+	push	r13
+	push	r14
+	push	r15
+	sub	rsp,64
+	mov	r12,rsi
+	mov	r13,rdx
+	mov	[rsp+16],r10
+	mov	[rsp+24],r11d
+	mov	[rsp+28],ecx
+	mov	rdi,r8
+	mov	esi,r9d
+	call	qh_find
+	cmp	eax,NIL
+	je	.out
+	mov	ebx,eax
+	qc_regs
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.out
+	test	dword [r15+QC_FLAGS],QF_HELLO or QF_DCIDSET
+	jnz	.out				; (the server answered already)
+	cmp	dword [r15+QCC_RTRY],0
+	jne	.out				; (a second one: ignored)
+	mov	eax,[rsp+28]
+	cmp	eax,[r15+QC_VER]
+	jne	.out
+	mov	r10,[rsp+16]
+	mov	r11d,[rsp+24]
+	test	r11d,r11d
+	jz	.out
+	cmp	r11d,[r15+QC_DCIDLEN]		; the same ID we sent to: not one
+	jne	@f
+	lea	rsi,[r15+QC_DCID]
+	mov	rdi,r10
+	mov	edx,r11d
+	call	mem_eq
+	test	eax,eax
+	jnz	.out
+@@:
+	mov	r10,[rsp+16]
+	mov	r11d,[rsp+24]
+	lea	rbp,[r10+r11]			; its token: to the tag
+	mov	rax,r13
+	sub	rax,16
+	sub	rax,rbp
+	jle	.out				; (none: not a Retry to take)
+	cmp	rax,QCC_TOKCAP
+	ja	.out
+	mov	[rsp+32],eax
+	lea	rdi,[rsp]			; the tag: over our first DCID and it
+	lea	rsi,[r15+QC_ODCID]
+	mov	edx,[r15+QC_ODCIDLEN]
+	mov	rcx,r12
+	mov	r8,r13
+	sub	r8,r12
+	sub	r8d,16
+	mov	r9d,[r15+QC_VER]
+	call	quic_retry_tag
+	mov	rax,[rsp]
+	xor	rax,[r13-16]
+	mov	rcx,[rsp+8]
+	xor	rcx,[r13-8]
+	or	rax,rcx
+	jnz	.out
+	; taken
+	mov	dword [r15+QCC_RTRY],1
+	mov	ecx,[rsp+32]
+	mov	[r15+QCC_TOKLEN],ecx
+	lea	rdi,[r15+QCC_TOK]
+	mov	rsi,rbp
+	rep	movsb
+	mov	r10,[rsp+16]
+	mov	ecx,[rsp+24]
+	mov	[r15+QCC_RSCIDLEN],ecx
+	mov	[r15+QC_DCIDLEN],ecx
+	lea	rdi,[r15+QCC_RSCID]
+	mov	rsi,r10
+	rep	movsb
+	mov	ecx,[rsp+24]
+	lea	rdi,[r15+QC_DCID]
+	mov	rsi,r10
+	rep	movsb
+	qc_key	QL_INIT, 1			; Initial keys from it
+	mov	rdi,rax
+	qc_key	QL_INIT, 0
+	mov	rsi,rax
+	lea	rdx,[r15+QC_DCID]
+	mov	ecx,[r15+QC_DCIDLEN]
+	mov	r8d,[r15+QC_VER]
+	call	quic_initial
+	mov	dword [r15+QC_CS_SENT+0],0	; the ClientHello again, all of it
+	call	qc_dirty
+.out:
+	add	rsp,64
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbp
+	pop	rbx
+	ret
+
 ; taken once (RFC 9000 7.2). Keeps all but rax, rcx, rsi, rdi.
 qcc_take_dcid:
 	test	dword [r15+QC_FLAGS],QF_DCIDSET

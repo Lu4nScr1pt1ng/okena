@@ -48,6 +48,7 @@ EARLY = BASE + 20
 SLOW = BASE + 21
 VIAH3 = BASE + 22
 H3DOWN = BASE + 23
+VNSRV = BASE + 24
 failures = 0
 
 
@@ -812,6 +813,26 @@ def version_negotiation():
           and d[23:31] == bytes.fromhex("6b3343cf00000001"), d.hex())
 
 
+def vn_server():
+    """A QUIC server that speaks no version of ours: a Version Negotiation
+    back to each long-header packet (RFC 9000 17.2.1)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", VNSRV))
+    while True:
+        d, a = s.recvfrom(65536)
+        if len(d) < 7 or not d[0] & 0x80:
+            continue
+        dl = d[5]
+        dcid = d[6:6 + dl]
+        sl = d[6 + dl]
+        scid = d[7 + dl:7 + dl + sl]
+        s.sendto(bytes([0x80 | 0x40]) + b"\0\0\0\0" + bytes([len(scid)]) + scid + bytes([len(dcid)]) + dcid
+                 + bytes.fromhex("1a2a3a4a6b3343ff"), a)
+
+
+tmp_dir = [None]
+
+
 def via_h3():
     """`protocol h3`: an HTTP/1.1 listener whose pool speaks HTTP/3 to this
     okena's own QUIC listener (okena as a QUIC client)."""
@@ -889,6 +910,19 @@ def via_h3():
         check("protocol h3: a tenth of the datagrams lost each way: 4 downloads and an upload of 300 KB intact",
               all(ok), ok)
         check("  and in good time", time.monotonic() - t0 < 20, f"{time.monotonic() - t0:.1f} s")
+        st, d = lossy("GET", "/retry/x")
+        check("protocol h3: a server that sends a Retry first: its token taken, the request answered",
+              st == 200 and d == b"hello /retry/x h3.test\n", (st, d[:80]))
+        threading.Thread(target=vn_server, daemon=True).start()
+        time.sleep(0.05)
+        st, t = down("/vn/x")
+        check("protocol h3: a server with no version in common: 502 at its Version Negotiation", st == 502 and t < 1, (st, t))
+        time.sleep(0.8)
+        log = (tmp_dir[0] / "okena.log").read_text()
+        check("protocol h3: health checks are QUIC probes: the server that answers stays up, the other goes down",
+              f"127.0.0.1:{BASE + 8} is down" in log and f"127.0.0.1:{LST} is down" not in log, log[-400:])
+        res = [lossy("GET", f"/hc/{i}")[0] for i in range(6)]
+        check("  and requests go to the one up only", res == [200] * 6, res)
         st, hd, b = ask("GET", "/viah3/after")
         check("protocol h3: fine after those", st == 200, st)
     except Exception as e:
@@ -897,6 +931,7 @@ def via_h3():
 
 def main():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-h3-"))
+    tmp_dir[0] = tmp
     subprocess.run(["openssl", "ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", tmp / "k.pem"],
                    check=True, capture_output=True)
     subprocess.run(["openssl", "req", "-new", "-x509", "-key", tmp / "k.pem", "-subj", "/CN=h3.test",
@@ -955,6 +990,9 @@ http 127.0.0.1:{VIAH3} {{
 http 127.0.0.1:{H3DOWN} {{
     route /bad/* {{ to pool h3badname }}
     route /loss/* {{ to pool h3loss }}
+    route /retry/* {{ to pool h3retry }}
+    route /vn/* {{ to pool h3vn }}
+    route /hc/* {{ to pool h3health }}
     route /* {{ to pool h3down }}
 }}
 pool h3down {{
@@ -962,6 +1000,24 @@ pool h3down {{
     connect timeout=1s
     tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
     server 127.0.0.1:{BASE + 9}
+}}
+pool h3health {{
+    protocol h3
+    health tcp every=200ms timeout=300ms rise=1 fall=1
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{LST}
+    server 127.0.0.1:{BASE + 8}
+}}
+pool h3retry {{
+    protocol h3
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{RETRY}
+}}
+pool h3vn {{
+    protocol h3
+    connect timeout=5s
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{VNSRV}
 }}
 pool h3loss {{
     protocol h3

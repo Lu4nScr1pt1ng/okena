@@ -468,6 +468,7 @@ rodata
 	sc_allow filter_health, SYS_epoll_wait
 	sc_allow filter_health, SYS_read		; HTTP checks: the status line
 	sc_allow filter_health, SYS_clock_gettime
+	sc_allow filter_health, SYS_getrandom	; (protocol h3: a QUIC probe's IDs, key shares)
 	sc_end filter_health
 
 	; okena-fleet: its socket made before; datagrams out and in (fleetlim.inc)

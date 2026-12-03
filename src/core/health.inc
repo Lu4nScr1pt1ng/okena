@@ -56,6 +56,21 @@ HC_GBUF		:= 512
 HC_CARRY	:= 256		; match= is at most 255 bytes
 HC_NOMATCH	:= 400000	; -HC_NOMATCH: the answer did not hold match=
 HC_SCAN_MAX	:= 1 shl 20	; and gave up on after this much
+HC_QUIC_VN	:= 500000	; -HC_QUIC_VN: a QUIC server with no version of ours
+
+; `protocol h3` pools: the check is a QUIC probe (stage 3), whatever kind
+; is written: an Initial with a ClientHello to the server's UDP port from
+; a connection ID of our own (random, in g_hc_rbuf; the server's first
+; after it, for the keys at the close), passed when a packet
+; addressed to that ID comes back (its Initial, Handshake or a Retry: a
+; QUIC server that read ours and answers); a Version Negotiation fails it.
+bss
+	align 16
+	g_hc_qk		rb QK_SIZE * 2	; Initial keys: ours, the server's
+	g_hc_tc		rb TC_FULL	; the TLS client's state (the ClientHello)
+	g_hc_qch	rb 4096		; the ClientHello record
+	g_hc_qpkt	rb 1280
+end bss
 
 ; Shared table, before forking a generation (zero: everyone up).
 health_table_init:
@@ -282,8 +297,11 @@ hc_start:
 	lea	r12,[g_servers+r12]
 	mov	edi,[r12+SV_FAMILY]
 	mov	esi,SOCK_STREAM or SOCK_NONBLOCK or SOCK_CLOEXEC
+	cmp	dword [r13+PL_H3],0
+	jne	.dgram
 	cmp	dword [r13+PL_H_HTTP],3
 	jne	@f
+.dgram:
 	mov	esi,SOCK_DGRAM or SOCK_NONBLOCK or SOCK_CLOEXEC
 @@:
 	xor	edx,edx
@@ -308,6 +326,8 @@ hc_start:
 	mov	edx,[r12+SV_SALEN]
 	mov	eax,SYS_connect
 	syscall
+	cmp	dword [r13+PL_H3],0
+	jne	.quic
 	cmp	dword [r13+PL_H_HTTP],3
 	je	.udp
 	test	eax,eax
@@ -326,6 +346,17 @@ hc_start:
 	syscall
 	add	rsp,16
 	jmp	.out
+.quic:
+	test	eax,eax
+	jnz	.failed
+	mov	edi,ebx
+	mov	rsi,r13
+	call	hc_quic_send
+	test	rax,rax
+	js	.failed
+	mov	dword [g_hc_phase+rbx*4],1
+	mov	dword [g_hc_stage+rbx*4],3
+	jmp	.wait_in
 .udp:
 	; a datagram: send= goes at once, then the answer is waited for
 	test	eax,eax
@@ -339,6 +370,7 @@ hc_start:
 	js	.failed
 	mov	dword [g_hc_phase+rbx*4],1
 	mov	dword [g_hc_stage+rbx*4],2
+.wait_in:
 	sub	rsp,16
 	mov	dword [rsp],EPOLLIN
 	mov	[rsp+4],rbx
@@ -609,6 +641,8 @@ hc_http_read:
 hc_answer:
 	cmp	edi,MAX_SERVERS
 	jae	.none
+	cmp	dword [g_hc_stage+rdi*4],3
+	je	hc_quic_read
 	cmp	dword [g_hc_stage+rdi*4],0
 	jne	hc_scan_read			; match=: past the status (or tcp, udp)
 	push	rbx
@@ -623,6 +657,264 @@ hc_answer:
 	je	hc_grpc_read
 	jmp	hc_http_read
 .none:
+	ret
+
+; edi = server, rsi = its pool (`protocol h3`), its socket connected: the
+; probe's Initials (the ClientHello, padded datagrams of 1200 bytes). rax
+; < 0 when it could not go.
+hc_quic_send:
+	push	rbx
+	push	r12
+	push	r13
+	push	r14
+	push	rbp
+	sub	rsp,16
+	mov	ebx,edi
+	mov	r13,rsi
+	mov	eax,ebx
+	shl	rax,4
+	lea	rdi,[g_hc_rbuf+rax]		; our ID; the server's first, random
+	mov	[rsp+8],rdi
+	mov	esi,8
+	xor	edx,edx
+	mov	eax,SYS_getrandom
+	syscall
+	mov	rdi,rsp
+	mov	esi,8
+	xor	edx,edx
+	mov	eax,SYS_getrandom
+	syscall
+	mov	rax,[rsp]			; (kept beside ours: the keys again at
+	mov	rdi,[rsp+8]			; its close, other probes in between)
+	mov	[rdi+8],rax
+	lea	rdi,[g_hc_qk]
+	lea	rsi,[g_hc_qk+QK_SIZE]
+	mov	rdx,rsp
+	mov	ecx,8
+	mov	r8d,QUIC_V1
+	call	quic_initial
+	lea	rdi,[g_tlsc_qtp]		; the ClientHello, as a client of ours
+	lea	rsi,[qcc_tp]			; sends it (client.inc)
+	mov	ecx,qcc_tp_len
+	rep	movsb
+	mov	rax,[rsp+8]
+	mov	rax,[rax]
+	mov	[rdi],rax
+	mov	dword [g_tlsc_qtplen],qcc_tp_len + 8
+	mov	dword [g_tlsc_quic],1
+	lea	rdi,[g_hc_tc]
+	lea	rsi,[g_hc_qch]
+	mov	rdx,[r13+PL_TLS_SNI]
+	mov	ecx,[r13+PL_TLS_SNILEN]
+	call	tlsc_client_hello
+	mov	dword [g_tlsc_quic],0
+	sub	eax,5
+	jbe	.failed
+	cmp	eax,4096 - 5
+	ja	.failed
+	mov	r14d,eax			; its length
+	xor	r12d,r12d			; sent of it
+	xor	ebp,ebp				; packet number
+.packet:
+	cmp	r12d,r14d
+	jae	.sent
+	lea	rdi,[g_hc_qpkt]
+	mov	byte [rdi],0xC3			; Initial, a 4-byte packet number
+	mov	dword [rdi+1],0x01000000	; version 1
+	mov	byte [rdi+5],8
+	mov	rax,[rsp]
+	mov	[rdi+6],rax
+	mov	byte [rdi+14],8
+	mov	rax,[rsp+8]
+	mov	rax,[rax]
+	mov	[rdi+15],rax
+	mov	byte [rdi+23],0			; no token
+	mov	word [rdi+24],((1200 - 26) shr 8) or 0x40 or (((1200 - 26) and 255) shl 8)	; (the number, the payload, its tag)
+	mov	eax,ebp
+	bswap	eax
+	mov	[rdi+26],eax
+	add	rdi,30				; CRYPTO: offset, length (4-byte, 2-byte)
+	mov	byte [rdi],6
+	mov	eax,r12d
+	or	eax,0x80000000
+	bswap	eax
+	mov	[rdi+1],eax
+	mov	ecx,r14d
+	sub	ecx,r12d
+	cmp	ecx,1200 - 30 - 16 - 7
+	jbe	@f
+	mov	ecx,1200 - 30 - 16 - 7
+@@:
+	mov	eax,ecx
+	or	eax,0x4000
+	xchg	al,ah
+	mov	[rdi+5],ax
+	add	rdi,7
+	lea	rsi,[g_hc_qch+5+r12]
+	add	r12d,ecx
+	rep	movsb
+	lea	rcx,[g_hc_qpkt+1200-16]		; PADDING to the tag
+	sub	rcx,rdi
+	xor	eax,eax
+	rep	stosb
+	lea	rdi,[g_hc_qk]
+	lea	rsi,[g_hc_qpkt]
+	mov	edx,30
+	mov	ecx,4
+	mov	r8d,ebp
+	mov	r9d,1200 - 30 - 16
+	call	quic_seal
+	mov	edx,eax
+	mov	edi,[g_hc_fd+rbx*4]
+	lea	rsi,[g_hc_qpkt]
+	mov	eax,SYS_write
+	syscall
+	test	rax,rax
+	js	.out
+	inc	ebp
+	jmp	.packet
+.sent:
+	xor	eax,eax
+	jmp	.out
+.failed:
+	mov	rax,-EINVAL
+.out:
+	add	rsp,16
+	pop	rbp
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbx
+	ret
+
+; edi = server, rsi/ecx = the server's connection ID (its Initial's
+; Source): CONNECTION_CLOSE (NO_ERROR) in an Initial, padded
+hc_quic_close:
+	push	rbx
+	mov	ebx,edi
+	lea	rdi,[g_hc_qpkt]
+	mov	byte [rdi],0xC3
+	mov	dword [rdi+1],0x01000000
+	mov	[rdi+5],cl
+	add	rdi,6
+	rep	movsb
+	mov	byte [rdi],8
+	mov	eax,ebx
+	shl	rax,4
+	mov	rax,qword [g_hc_rbuf+rax]
+	mov	[rdi+1],rax
+	mov	byte [rdi+9],0			; no token
+	add	rdi,10
+	lea	rdx,[rdi+2+4]			; (the header's length: to the payload)
+	lea	rax,[g_hc_qpkt]
+	sub	rdx,rax
+	mov	ecx,1200 + 4
+	sub	ecx,edx				; the rest: number, payload, tag
+	mov	eax,ecx
+	or	eax,0x4000
+	xchg	al,ah
+	mov	[rdi],ax
+	mov	dword [rdi+2],0x63000000	; packet number 99 (past the probe's)
+	add	rdi,6
+	push	rdx
+	mov	dword [rdi],0x0000001C		; CONNECTION_CLOSE: NO_ERROR, frame 0,
+	add	rdi,4				; no reason
+	lea	rcx,[g_hc_qpkt+1200-16]
+	sub	rcx,rdi
+	xor	eax,eax
+	rep	stosb
+	push	rdx
+	lea	rdi,[g_hc_qk]			; the Initial keys of this probe
+	lea	rsi,[g_hc_qk+QK_SIZE]
+	mov	eax,ebx
+	shl	rax,4
+	lea	rdx,[g_hc_rbuf+rax+8]
+	mov	ecx,8
+	mov	r8d,QUIC_V1
+	call	quic_initial
+	pop	rdx
+	pop	rdx
+	lea	rdi,[g_hc_qk]
+	lea	rsi,[g_hc_qpkt]
+	mov	ecx,4
+	mov	r8d,99
+	mov	r9d,1200 - 16
+	sub	r9d,edx
+	call	quic_seal
+	mov	edx,eax
+	mov	edi,[g_hc_fd+rbx*4]
+	lea	rsi,[g_hc_qpkt]
+	mov	eax,SYS_write
+	syscall
+	pop	rbx
+	ret
+
+; edi = server whose QUIC probe was answered: its datagrams looked at
+hc_quic_read:
+	push	rbx
+	push	r12
+	mov	ebx,edi
+	mov	r12d,edi
+	shl	r12,4
+	add	r12,g_hc_rbuf
+	sub	rsp,2048
+.datagram:
+	mov	edi,[g_hc_fd+rbx*4]
+	cmp	edi,-1
+	je	.done
+	mov	rsi,rsp
+	mov	edx,2048
+	xor	eax,eax				; SYS_read
+	syscall
+	cmp	rax,-EAGAIN
+	je	.done
+	test	rax,rax
+	js	.result				; (refused, by ICMP)
+	cmp	eax,7
+	jb	.datagram
+	test	byte [rsp],0x80
+	jz	.datagram			; (a short header: not to ours yet)
+	mov	ecx,[rsp+1]
+	test	ecx,ecx
+	jz	.vn
+	cmp	ecx,0x01000000
+	jne	.datagram
+	cmp	eax,14
+	jb	.datagram
+	cmp	byte [rsp+5],8			; to our ID: answered
+	jne	.datagram
+	mov	rcx,[rsp+6]
+	cmp	rcx,[r12]
+	jne	.datagram
+	mov	al,[rsp]			; an Initial (not a Retry): the probe
+	and	al,0x30				; ends there, CONNECTION_CLOSE to its ID,
+	jnz	.passed				; nothing left for the server to keep
+	movzx	ecx,byte [rsp+14]
+	cmp	ecx,20
+	ja	.passed
+	lea	rsi,[rsp+15]
+	mov	edi,ebx
+	call	hc_quic_close
+.passed:
+	xor	eax,eax
+	jmp	.result
+.vn:
+	cmp	eax,14
+	jb	.datagram
+	cmp	byte [rsp+5],8
+	jne	.datagram
+	mov	rcx,[rsp+6]
+	cmp	rcx,[r12]
+	jne	.datagram
+	mov	rax,-HC_QUIC_VN
+.result:
+	mov	rsi,rax
+	mov	edi,ebx
+	call	hc_result
+.done:
+	add	rsp,2048
+	pop	r12
+	pop	rbx
 	ret
 
 ; edi = server whose answer is looked through for match=: read what came
@@ -1150,6 +1442,8 @@ hc_result:
 	neg	rax
 	cmp	rax,HC_NOMATCH
 	je	.nomatch
+	cmp	rax,HC_QUIC_VN
+	je	.quic_vn
 	cmp	rax,HC_GRPC_FAILED
 	je	.grpc_failed
 	cmp	rax,HC_GRPC_BASE
@@ -1174,6 +1468,9 @@ hc_result:
 	jmp	.reason
 .nomatch:
 	out_lit 'its answer does not hold match='
+	jmp	.reason
+.quic_vn:
+	out_lit 'QUIC: no version in common'
 	jmp	.reason
 .errno:
 	call	errno_text
