@@ -984,6 +984,36 @@ The access log has one line per tunnel: method `CONNECT`, the target, and the
 target as its `upstream`. Other methods on a route with `tunnel` go to its
 `to`, or get 405 when it has none; a CONNECT on any other route gets 405.
 
+### MASQUE: UDP through HTTP (CONNECT-UDP)
+
+`tunnel udp` on a route proxies UDP the way RFC 9298 says (MASQUE): a client
+asks for `/.well-known/masque/udp/{host}/{port}/` with an upgrade to
+`connect-udp` (HTTP/1.1 `Upgrade: connect-udp`; HTTP/2's and HTTP/3's
+extended CONNECT with `:protocol connect-udp`), and its datagrams go to that
+target and back:
+
+```nginx
+http :443 {
+    http3 on
+    tls { cert /etc/okena/proxy.pem; key /etc/okena/proxy.key }
+    route /.well-known/masque/udp/* {
+        tunnel udp ports=443,53           # QUIC and DNS, say; 443 alone by default
+        auth basic users=/etc/okena/proxy.users
+    }
+}
+```
+
+The target is checked as a `tunnel`'s: its port one of `ports=`, a name looked
+up by okena-resolve, loopback, link-local, unspecified and multicast addresses
+refused, private ones unless `private=on` (an IPv6 literal comes with `%3A` for
+its colons). The answer is `101` (HTTP/1.1) or `200` with `Capsule-Protocol:
+?1`; then each datagram travels as a DATAGRAM capsule on the stream (RFC
+9297), and over HTTP/3, when the client takes them (`SETTINGS_H3_DATAGRAM`,
+`max_datagram_frame_size`), as a QUIC DATAGRAM frame: no head-of-line
+blocking, no retransmission, as UDP is. A datagram too large for the path's
+packets goes as a capsule instead of being lost. Other requests on the route
+go to its `to`, or get 405.
+
 ### Handler modules: code of your own, in okena
 
 For an answer no configuration can give (computed from the request, from data

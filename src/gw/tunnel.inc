@@ -181,6 +181,15 @@ tun_compile:
 	jne	.pool
 	mov	dword [r14+TNL_PRIV],1
 .pool:
+	mov	rax,[rbx+N_ARGS]		; `tunnel udp`: CONNECT-UDP (masque.inc)
+	test	rax,rax
+	jz	@f
+	mov	rax,[rax+A_VAL]
+	cmp	byte [rax],'u'
+	jne	@f
+	mov	dword [r14+TNL_UDP],1
+	inc	dword [g_plan_mq]
+@@:
 	cmp	dword [g_plan_tunpool],0
 	jne	.done
 	; the hidden pool and its slots

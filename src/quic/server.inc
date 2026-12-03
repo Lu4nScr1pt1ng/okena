@@ -2248,6 +2248,12 @@ qc_tp_build:
 	lea	rsi,[qtp_fixed]
 	mov	ecx,qtp_fixed.len
 	rep	movsb
+	cmp	dword [g_plan_mq],0		; `tunnel udp`: QUIC DATAGRAMs taken
+	je	@f				; (max_datagram_frame_size 65535)
+	mov	dword [rdi],0x00800420		; (20 04 80 00 FF FF: 65535)
+	mov	word [rdi+4],0xFFFF
+	add	rdi,6
+@@:
 	lea	rax,[r15+QC_QT+QT_TPS]
 	sub	rdi,rax
 	mov	[r15+QC_QT+QT_TPSLEN],edi
@@ -4072,7 +4078,14 @@ qc_build:
 @@:
 	call	qc_app_pending			; http3.inc: stream data, flow control
 	test	eax,eax
+	jnz	.app_data
+	cmp	dword [r15+QC_DGN],0		; (datagrams queued: masque.inc)
+	je	@f
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's before its 1-RTT keys:
+	jz	.app_data			; none, they wait)
+	test	dword [r15+QC_FLAGS],QF_CAPP
 	jz	@f
+.app_data:
 	or	r13d,16
 @@:
 	test	dword [r15+QC_FL2],QF2_PCHAL	; a new path's PATH_CHALLENGE: in the
@@ -4449,6 +4462,7 @@ qc_build:
 @@:
 	test	dword [rsp+QB_FLAGS],16
 	jz	@f
+	call	qc_dgram_write			; datagrams first (as far as they fit)
 	mov	rsi,r14				; stream frames, as far as they fit
 	call	qc_app_write			; rdi past them; eax = 1 when any
 	or	[rsp+QB_ACKEL],eax

@@ -138,6 +138,7 @@ include 'gw/jwt.inc'
 include 'gw/jwks.inc'
 include 'gw/forward.inc'
 include 'gw/tunnel.inc'
+include 'gw/masque.inc'
 include 'core/mpush.inc'
 include 'core/modules.inc'
 include 'http/ws.inc'		; (WebSocket answered by a module)

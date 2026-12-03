@@ -104,6 +104,8 @@ SUITES = [
     ("dns", ["tests/dns/run.py"]),
     ("tunnel io_uring", ["tests/gateway/tunnel.py", "io_uring"]),
     ("tunnel epoll", ["tests/gateway/tunnel.py", "epoll"]),
+    ("masque io_uring", ["tests/gateway/masque.py", "io_uring"]),
+    ("masque epoll", ["tests/gateway/masque.py", "epoll"]),
     ("overload io_uring", ["tests/overload/run.py", "io_uring"]),
     ("overload epoll", ["tests/overload/run.py", "epoll"]),
     ("reload", ["tests/reload/run.py"]),

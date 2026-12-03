@@ -1173,7 +1173,7 @@ WebSocket answered by a module (src/http/ws.inc, tests/modules/ws.py): a
 handler returns 101 with a message function; okena takes the RFC 6455
 upgrade and framing. **Done 2026-12-01.**
 
-## Phase 17 — HTTP/3 to backends (in progress)
+## Phase 17 — HTTP/3 to backends
 
 Pools that speak QUIC: `protocol h3` on a pool, okena a QUIC client of its
 backends. Worth it where the path to the origin is long or lossy (an edge
@@ -1219,5 +1219,17 @@ no new QUIC connection. Client connections close on their own idle rule
 (the pool's idle=, the server's idle timeout) and resume with the last
 ticket (TLS 1.3 PSK, no certificate); with a ticket that allows early data,
 GET/HEAD/OPTIONS without a body go in 0-RTT (refused: sent again in
-1-RTT). tests/h3/run.py on both engines, okena to okena. Left: the interop
-client role, MASQUE.
+1-RTT). tests/h3/run.py on both engines, okena to okena.
+
+The interop client role is in (tests/interop/run_endpoint.sh: okena a
+loopback proxy whose pool speaks hq-interop or HTTP/3, curl through it):
+hq-interop, keylog, connections=, ChaCha20, key updates of ours, v2 by
+compatible negotiation, ECN, active migration to a preferred address.
+
+MASQUE (CONNECT-UDP, RFC 9298) is in, server side (src/gw/masque.inc,
+tests/gateway/masque.py): `tunnel udp` on a route; HTTP/1.1 Upgrade,
+HTTP/2 and HTTP/3 extended CONNECT (SETTINGS_ENABLE_CONNECT_PROTOCOL);
+DATAGRAM capsules on the stream (RFC 9297) and QUIC DATAGRAM frames (RFC
+9221, SETTINGS_H3_DATAGRAM, max_datagram_frame_size) over HTTP/3; targets
+checked as a TCP tunnel's; a connected UDP socket a tunnel on an epoll of
+its own both engines watch.

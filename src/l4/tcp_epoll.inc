@@ -94,6 +94,7 @@ ep_main:
 	call	ep_add_listeners
 	call	qs_worker_init			; http3: the UDP sockets
 	call	udp_worker_init
+	call	mq_worker_init
 	call	hash_tables_init
 	call	sv_live_worker
 	mov	edi,[g_sigfd]
@@ -510,6 +511,8 @@ ep_dispatch:
 @@:
 	cmp	eax,EK_UDP
 	je	udp_ready
+	cmp	eax,EK_MQ
+	je	mq_ready
 	cmp	eax,EK_ADDON
 	je	addon_ep_ready
 	; a session side: check the generation
@@ -1822,6 +1825,7 @@ ep_close:
 	call	h2u_detach			; its upstream stream goes too
 @@:
 	call	h3u_detach			; (an HTTP/3 one: g_uph3)
+	call	mq_detach			; (a UDP tunnel: its socket)
 	test	dword [r12+S_FLAGS],SF_H2U
 	jz	@f
 	call	h2uc_closing			; an upstream HTTP/2 connection

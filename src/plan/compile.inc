@@ -455,6 +455,7 @@ plan_compile:
 	mov	dword [g_hh_npend],0
 	mov	dword [g_rh_npend],0
 	mov	dword [g_plan_h3u],0		; (pools that speak HTTP/3, counted below)
+	mov	dword [g_plan_mq],0		; (routes with `tunnel udp`)
 	mov	byte [g_plan_keylog],0
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
 	mov	qword [g_plan_drain_timeout],DEFAULT_DRAIN_US

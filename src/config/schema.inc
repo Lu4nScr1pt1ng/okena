@@ -149,6 +149,7 @@ enumdef e_mirror_what, 'pool'
 enumdef e_quic_cc, 'cubic', 'bbr'
 enumdef e_h3, 'on', 'off', 'retry', 'v2'
 enumdef e_tlsver, '1.2', '1.3'
+enumdef e_tunkind, 'tcp', 'udp'
 enumdef e_upciphers, 'default', 'chacha20'
 enumdef e_reload, 'on-change', 'signal'
 enumdef e_profile, 'balanced', 'latency', 'throughput', 'memory-lean'
@@ -341,7 +342,7 @@ dirdef DIR_ERRORS, 'errors',    M_HTTP or M_ROUTE, 0,  0, 1, 32, T_ANY, T_ANY, k
 dirdef DIR_MAINTENANCE, 'maintenance', M_HTTP, 0,     F_UNIQUE, 0, 0, T_NONE, T_NONE, k_maint
 dirdef DIR_REDIRECTS, 'redirects', M_ROUTE, 0,         F_UNIQUE, 1, 1, T_ANY, T_NONE, k_rmap
 dirdef DIR_FILES, 'files',      M_ROUTE,   0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, k_files
-dirdef DIR_TUNNEL, 'tunnel',    M_ROUTE,   0,           F_UNIQUE, 0, 0, T_NONE, T_NONE, k_tunnel
+dirdef DIR_TUNNEL, 'tunnel',    M_ROUTE,   0,           F_UNIQUE, 0, 1, e_tunkind, T_NONE, k_tunnel
 dirdef DIR_HANDLER, 'handler',  M_ROUTE,   0,           F_UNIQUE, 1, 2, T_ANY, T_ANY, 0
 dirdef DIR_PHP, 'php',          M_ROUTE,   0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, k_php
 dirdef DIR_MATCH, 'match',      M_ROUTE,   CTX_ROUTE,   F_BLOCK_REQ or F_FREE_KEYS, 0, 256, T_ANY, T_ANY, 0

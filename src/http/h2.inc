@@ -3316,6 +3316,28 @@ h2_stream_new:
 	jne	.not_connect
 	cmp	byte [rax+6],'T'
 	jne	.not_connect
+	cmp	qword [rsp+H2N_PROTO+8],11	; connect-udp (RFC 9298: masque.inc)
+	jne	.not_cu
+	mov	rax,[rsp+H2N_PROTO]
+	mov	rdx,[rax]
+	mov	rcx,0x2020202020202020
+	or	rdx,rcx
+	mov	rcx,'connect-'
+	cmp	rdx,rcx
+	jne	.malformed
+	movzx	edx,word [rax+8]
+	or	edx,0x2020
+	cmp	dx,'ud'
+	jne	.malformed
+	movzx	edx,byte [rax+10]
+	or	edx,0x20
+	cmp	edx,'p'
+	jne	.malformed
+	cmp	qword [rsp+H2N_AUTH],0
+	je	.malformed
+	mov	dword [rsp+H2N_WS],2
+	jmp	@f
+.not_cu:
 	cmp	qword [rsp+H2N_PROTO+8],9
 	jne	.malformed
 	mov	rax,[rsp+H2N_PROTO]
@@ -3483,6 +3505,13 @@ h2_stream_new:
 	add	rdi,2
 	cmp	dword [rsp+H2N_WS],0
 	je	.fields
+	cmp	dword [rsp+H2N_WS],2		; connect-udp: its upgrade, capsules
+	jne	.ws_head
+	lea	rsi,[.cu]
+	mov	ecx,.cu.len
+	call	.put
+	jmp	.fields
+.ws_head:
 	lea	rsi,[.ws]			; Upgrade, Connection, a fresh key
 	mov	ecx,.ws.len
 	call	.put
@@ -3729,6 +3758,7 @@ h2_stream_new:
 .chunked.len = $ - .chunked
 .get	db 'GET'
 cstring .ws, 'upgrade: websocket',13,10,'connection: Upgrade',13,10,'sec-websocket-key: '
+cstring .cu, 'upgrade: connect-udp',13,10,'connection: Upgrade',13,10
 .n_ws	db 20,'sec-websocket-accept',0
 .n_conn	db 10,'connection',10,'keep-alive',16,'proxy-connection',17,'transfer-encoding',7,'upgrade',0
 

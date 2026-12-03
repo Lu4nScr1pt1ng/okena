@@ -31,6 +31,7 @@ H3F_SENDING	:= 2				; an h_send is pending
 H3F_FINISH	:= 4				; the exchange is over: FIN after the ring
 H3F_ENDED	:= 8				; the client ended its request
 H3F_HQ		:= 16				; hq-interop: the body alone, no frames
+H3F_CU		:= 512				; connect-udp (extended CONNECT: masque.inc)
 H3F_TM		:= S2F_TM			; its head was its connection's H3Q text when
 						; made (the parse memo compares it all the same)
 assert H3F_TM > H3F_HQ
@@ -196,7 +197,17 @@ QC_KUPKTS	:= QC_KUX + 8			; q: sent in this phase
 QC_KUPN1	:= QC_KUX + 16			; q: the first of ours in this phase
 QC_LACKED	:= QC_KUX + 24			; q: the largest of our 1-RTT packets acknowledged
 QC_KUOLDAT	:= QC_KUX + 32			; q: µs the old keys go
-QC_KUX_END	:= QC_KUX + 40
+; QUIC DATAGRAM (RFC 9221) and HTTP Datagrams (RFC 9297): connect-udp's
+QC_DGMAX	:= QC_KUX + 40			; q: the peer's max_datagram_frame_size, 0 none
+QC_H3DGP	:= QC_KUX + 48			; d: the peer's SETTINGS_H3_DATAGRAM
+QC_DGN		:= QC_KUX + 52			; d: datagrams queued
+QC_DGH		:= QC_KUX + 56			; d: the first of them (a ring of DGQ_N)
+QC_KUX_END	:= QC_KUX + 64
+DGQ_N		:= 4				; (past them, a capsule on the stream)
+DGQ_SZ		:= 1472				; (a frame's payload: the quarter stream ID,
+QC_DGLEN	:= QC_KUX_END			; the context, the datagram)
+QC_DGQ		:= QC_DGLEN + DGQ_N * 4
+assert QC_DGQ + DGQ_N * DGQ_SZ <= 1 shl HB_SHIFT
 assert QC_KUX_END <= 1 shl HB_SHIFT
 QUIC_KU_LIMIT	:= 1 shl 22			; packets a phase, by default (AES-GCM's confidentiality
 						; limit is 2^23: RFC 9001 6.6)
@@ -337,6 +348,8 @@ qc_established:
 	je	.uni
 	cmp	r12,0x0E
 	je	.acidl
+	cmp	r12,0x20			; max_datagram_frame_size (RFC 9221)
+	je	.dgmax
 	cmp	r12,3
 	je	.pmax
 	mov	rsi,r8
@@ -351,6 +364,12 @@ qc_established:
 	call	qv_read
 	jc	.done
 	mov	[r15+QC_ACIDL],rax
+	mov	rsi,r8
+	jmp	.param
+.dgmax:
+	call	qv_read
+	jc	.done
+	mov	[r15+QC_DGMAX],rax
 	mov	rsi,r8
 	jmp	.param
 .maxd:
@@ -692,6 +711,10 @@ qc_app_frame:
 	je	.challenge
 	cmp	rax,0x1B
 	je	.response
+	cmp	rax,0x30			; DATAGRAM (RFC 9221): when we said we take
+	je	.datagram			; them (a server with `tunnel udp`)
+	cmp	rax,0x31
+	je	.datagram
 	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client (client.inc): what a
 	jz	.violation			; server sends us
 	cmp	rax,0x1E
@@ -699,6 +722,28 @@ qc_app_frame:
 	cmp	rax,0x07
 	je	.new_token
 	jmp	.violation			; NEW_TOKEN, HANDSHAKE_DONE (to a server), DATAGRAM, unknown
+.datagram:
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	.violation
+	cmp	dword [g_plan_mq],0
+	je	.violation			; (not offered: RFC 9221 3)
+	mov	dword [r12+QP_ACKEL],1
+	mov	r8,rdx				; 0x30: to the packet's end
+	cmp	eax,0x31
+	jne	@f
+	call	qv_read				; 0x31: its length
+	jc	.encoding
+	lea	r8,[rsi+rax]
+	cmp	r8,rdx
+	ja	.encoding
+@@:
+	push	rdx
+	push	r8
+	mov	rdx,r8
+	call	mq_h3_dgram			; (rsi..rdx: its payload; masque.inc)
+	pop	rsi
+	pop	rdx
+	jmp	.ok
 .hdone:
 	mov	dword [r12+QP_ACKEL],1		; HANDSHAKE_DONE: confirmed
 	call	qcc_confirmed
@@ -2597,6 +2642,12 @@ h3_ctl_bytes:
 	jne	@f				; table, up to QE_DCAP
 	call	qe_settings
 @@:
+	cmp	r8,0x33				; SETTINGS_H3_DATAGRAM (RFC 9297): 0 or 1
+	jne	@f
+	cmp	rax,1
+	ja	.settings_error
+	mov	[r15+QC_H3DGP],eax
+@@:
 	lea	rax,[r8-2]
 	cmp	rax,3
 	jbe	.settings_error
@@ -3309,7 +3360,9 @@ H3N_SCHEME	:= 64
 H3N_CLEN	:= 80				; q
 H3N_SESS	:= 88				; d
 H3N_TM		:= 92				; d: 1 when its head is H3Q's
-H3N_SIZE	:= 104
+H3N_PROTO	:= 104				; :protocol (q, length at +8)
+H3N_CU		:= 120				; d: an extended CONNECT for connect-udp
+H3N_SIZE	:= 136
 h3_request_new:
 	push	rbx
 	push	rbp
@@ -3320,6 +3373,8 @@ h3_request_new:
 	sub	rsp,H3N_SIZE
 	mov	[rsp+H3N_ENTRY],rdi
 	mov	dword [rsp+H3N_TM],0
+	mov	qword [rsp+H3N_PROTO],0
+	mov	dword [rsp+H3N_CU],0
 	call	h3_rq_same			; the same section as the last: its head
 	jnc	.same_head
 	lea	rsi,[g_h3tmp]
@@ -3453,6 +3508,16 @@ h3_request_new:
 	mov	edi,H3N_PATH
 	jmp	.pseudo_set
 @@:
+	cmp	ecx,9				; :protocol (extended CONNECT, RFC 9220)
+	jne	@f
+	mov	rax,':protoco'
+	cmp	[rsi],rax
+	jne	.malformed
+	cmp	byte [rsi+8],'l'
+	jne	.malformed
+	mov	edi,H3N_PROTO
+	jmp	.pseudo_set
+@@:
 	cmp	ecx,10
 	jne	.malformed
 	mov	rax,':authori'
@@ -3492,11 +3557,35 @@ h3_request_new:
 	cmp	dword [rax],'host'
 	jne	.host
 .authority:
-	mov	rax,[rsp+H3N_METHOD]		; CONNECT: not over HTTP/3 (yet)
-	cmp	qword [rsp+H3N_METHOD+8],7
-	jne	@f
+	mov	rax,[rsp+H3N_METHOD]		; CONNECT: only its extended form for
+	cmp	qword [rsp+H3N_METHOD+8],7	; connect-udp (masque.inc), with a
+	jne	.not_connect			; route of `tunnel udp` somewhere
 	cmp	dword [rax],'CONN'
+	jne	.not_connect
+	cmp	dword [g_plan_mq],0
 	je	.malformed
+	cmp	qword [rsp+H3N_PROTO+8],11
+	jne	.malformed
+	mov	rax,[rsp+H3N_PROTO]
+	mov	rdx,[rax]
+	mov	rcx,0x2020202020202020
+	or	rdx,rcx
+	mov	rcx,'connect-'
+	cmp	rdx,rcx
+	jne	.malformed
+	movzx	edx,word [rax+8]
+	or	edx,0x2020
+	cmp	dx,'ud'
+	jne	.malformed
+	movzx	edx,byte [rax+10]
+	or	edx,0x20
+	cmp	edx,'p'
+	jne	.malformed
+	mov	dword [rsp+H3N_CU],1
+	jmp	@f
+.not_connect:
+	cmp	qword [rsp+H3N_PROTO],0
+	jne	.malformed			; (:protocol goes with CONNECT only)
 @@:
 	; in 0-RTT (which may be replayed): only what is safe to do twice,
 	; GET, HEAD, OPTIONS; anything else is refused unprocessed (the client
@@ -3666,6 +3755,11 @@ h3_request_new:
 	lea	r11,[r13+Q_DATA+H_IN_CAP-8]
 	mov	rsi,[rsp+H3N_METHOD]
 	mov	rcx,[rsp+H3N_METHOD+8]
+	cmp	dword [rsp+H3N_CU],0		; connect-udp: an HTTP/1.1 upgrade
+	je	@f
+	lea	rsi,[h2_stream_new.get]
+	mov	ecx,3
+@@:
 	call	h2_stream_new.put
 	mov	byte [rdi],' '
 	inc	rdi
@@ -3685,6 +3779,11 @@ h3_request_new:
 	call	h2_stream_new.put
 	mov	word [rdi],0x0A0D
 	add	rdi,2
+	cmp	dword [rsp+H3N_CU],0
+	je	.fields
+	lea	rsi,[h2_stream_new.cu]
+	mov	ecx,h2_stream_new.cu.len
+	call	h2_stream_new.put
 .fields:
 	xor	r12d,r12d			; cookies seen
 	xor	r8d,r8d
@@ -3768,6 +3867,11 @@ h3_request_new:
 	lea	rsi,[.early_line]
 	mov	ecx,.early_line.len
 	call	h2_stream_new.put
+@@:
+	cmp	dword [rsp+H3N_CU],0		; connect-udp: capsules as they come,
+	je	@f				; unframed
+	or	dword [r14+H_H3F],H3F_CU
+	jmp	.end_head
 @@:
 	; a body of unknown length (no content-length) goes chunk-framed; the
 	; stream may still end with nothing more (then "0" ends it)
@@ -4443,7 +4547,13 @@ h3_head_out:
 	add	rdi,2				; (until the table is used: qe_prefix)
 	call	qe_section
 	; :status: the static table's own line for it when it has one (200 is
-	; one byte), else by its name
+	; one byte), else by its name; connect-udp's 101 is the stream's 200
+	test	dword [r12+H_H3F],H3F_CU
+	jz	@f
+	cmp	dword [rsi+9],'101 '
+	jne	@f
+	mov	dword [rsi+9],'200 '
+@@:
 	push	rsi
 	lea	rcx,[rsi+9]
 	lea	rsi,[.n_status]
@@ -4921,11 +5031,28 @@ h3s_closing:
 
 ; r15 = connection: eax = our control stream's length (its type and
 ; SETTINGS, and GOAWAY when queued). Keeps all but rax, rcx.
+; r15 = connection: NZ when its SETTINGS say more (a server's, with a route
+; of `tunnel udp`: extended CONNECT). Keeps all but flags.
+qc_ctl_xset:
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	.no
+	cmp	dword [g_plan_mq],0
+	je	.no
+	cmp	dword [g_plan_mq],0		; (NZ)
+	ret
+.no:
+	cmp	eax,eax				; (ZF)
+	ret
+
 qc_ctl_len:
 	xor	eax,eax
 	cmp	dword [r15+QC_HQ],0		; hq-interop: no control stream
 	jne	.out
 	mov	eax,6
+	call	qc_ctl_xset			; (SETTINGS for connect-udp: 4 bytes more)
+	jz	@f
+	add	eax,4
+@@:
 	mov	rcx,[r15+QC_GOAWAY]
 	test	rcx,rcx
 	jz	.out
@@ -4973,6 +5100,52 @@ qc_drain:
 	mov	qword [r15+QC_ERR],H3E_NO_ERROR
 	or	dword [r15+QC_FLAGS],QF_APP_ERR
 	jmp	qc_fail
+.out:
+	ret
+
+; qc_build, 1-RTT frames: the datagrams queued (QC_DGQ), as DATAGRAM frames
+; with a length, as many as fit before r14; one that never would (past the
+; packet's room) dropped. rdi past them; QB_ACKEL set when any (an rsp+8
+; frame: qc_build's). Keeps all but rax, rcx, rdx, rsi.
+qc_dgram_write:
+	cmp	dword [r15+QC_DGN],0
+	je	.out
+.next:
+	cmp	dword [r15+QC_DGN],0
+	je	.out
+	mov	eax,[r15+QC_DGH]
+	mov	ecx,[r15+QC_DGLEN+rax*4]	; its length
+	mov	rdx,r14
+	sub	rdx,rdi
+	sub	rdx,3				; (type, 2-byte length)
+	jl	.out
+	cmp	rcx,rdx
+	jbe	.fits
+	cmp	ecx,1100			; (an empty packet takes it: wait for one)
+	jbe	.out
+.drop:
+	call	.pop
+	jmp	.next
+.fits:
+	mov	byte [rdi],0x31
+	mov	edx,ecx
+	or	edx,0x4000
+	xchg	dl,dh
+	mov	[rdi+1],dx
+	add	rdi,3
+	imul	esi,eax,DGQ_SZ
+	lea	rsi,[r15+QC_DGQ+rsi]
+	rep	movsb
+	mov	dword [rsp+8+QB_ACKEL],1
+	call	.pop
+	jmp	.next
+.pop:
+	mov	eax,[r15+QC_DGH]
+	inc	eax
+	and	eax,DGQ_N - 1
+	mov	[r15+QC_DGH],eax
+	dec	dword [r15+QC_DGN]
+	ret
 .out:
 	ret
 
@@ -5315,6 +5488,13 @@ qc_app_write:
 	mov	word [rdi+8],0x0040		; literals: h3u.inc decodes them as they
 @@:						; come, never blocked)
 	add	rdi,10
+	call	qc_ctl_xset			; ENABLE_CONNECT_PROTOCOL (RFC 9220):
+	jz	@f				; extended CONNECT for connect-udp
+	mov	byte [rdi-4],7			; (SETTINGS' length)
+	mov	word [rdi],0x0108		; and H3_DATAGRAM (RFC 9297)
+	mov	word [rdi+2],0x0133
+	add	rdi,4
+@@:
 	mov	rax,[r15+QC_GOAWAY]
 	test	rax,rax
 	jz	@f

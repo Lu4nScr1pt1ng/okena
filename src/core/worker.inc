@@ -119,6 +119,7 @@ worker_main:
 	call	addon_arm
 	call	qs_worker_init			; http3: the UDP sockets
 	call	udp_worker_init
+	call	mq_worker_init
 	call	hash_tables_init
 	call	sv_live_worker
 	mov	rax,[g_plan_busy_poll]
@@ -146,6 +147,8 @@ worker_main:
 	call	priv_drop
 	call	worker_ready			; (its accepts go in with the first wait)
 	cmp	dword [g_ud_on],0
+	jne	.with_udp
+	cmp	dword [g_plan_mq],0		; (`tunnel udp`: sockets of its own too)
 	jne	.with_udp
 	cmp	dword [g_plan_files],0
 	jne	.with_files

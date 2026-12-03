@@ -1434,6 +1434,21 @@ http_request:
 	jne	mod_request
 	cmp	dword [g_acts+rdx+RA_TUN],0	; `tunnel`: a CONNECT's (tunnel.inc)
 	je	@f
+	mov	eax,[g_acts+rdx+RA_TUN]		; `tunnel udp`: a connect-udp upgrade's
+	dec	eax				; (masque.inc); a CONNECT there: 405
+	imul	rax,rax,TNL_SIZE
+	cmp	dword [g_tuns+rax+TNL_UDP],0
+	je	.tcp_tunnel
+	cmp	dword [g_hm_conn],0
+	jne	.tun_405
+	call	mq_is_request
+	jnc	mq_request
+	cmp	dword [rcx+RT_POOL],-1
+	jne	@f
+.tun_405:
+	mov	edi,405
+	jmp	http_error
+.tcp_tunnel:
 	cmp	dword [g_hm_conn],0
 	jne	tun_request
 	cmp	dword [rcx+RT_POOL],-1		; anything else: its `to`, or 405
@@ -2956,6 +2971,8 @@ http_recv_plain:
 	je	mod_body_in			; (a body a handler waits for)
 	cmp	edx,HS_WS
 	je	ws_in				; a WebSocket's frames (ws.inc)
+	cmp	edx,HS_MQ
+	je	mq_in				; a UDP tunnel's capsules (masque.inc)
 	cmp	edx,HS_ADRBODY
 	je	addon_rbody_in			; (a response's body, the same)
 	cmp	edx,HS_RESP_HEAD
@@ -3111,6 +3128,10 @@ http_send_plain:
 	je	http_next_request		; (now the read)
 	cmp	edx,HS_WS_SEND
 	je	ws_sent				; WebSocket (ws.inc)
+	cmp	edx,HS_MQ
+	je	mq_sent				; a UDP tunnel (masque.inc)
+	cmp	edx,HS_MQ_UP
+	je	mq_upgraded
 	cmp	edx,HS_WS_UP
 	je	ws_upgraded
 	cmp	edx,HS_WS_CLOSE

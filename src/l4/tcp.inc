@@ -1554,6 +1554,7 @@ session_alloc:
 	mov	byte [g_sbig+rax],0		; (its extras start clear)
 	mov	byte [g_utun+rax],0
 	mov	byte [g_uph3+rax],0
+	mov	byte [g_mqs+rax],0
 	mov	qword [g_sops+rax*8],0
 	mov	dword [g_bfd_c+rax*4],0
 	mov	dword [g_bfd_u+rax*4],0
@@ -1567,6 +1568,7 @@ session_alloc:
 	mov	byte [g_sbig+rax],0
 	mov	byte [g_utun+rax],0
 	mov	byte [g_uph3+rax],0
+	mov	byte [g_mqs+rax],0
 	mov	qword [g_sops+rax*8],0
 	mov	dword [g_bfd_c+rax*4],0
 	mov	dword [g_bfd_u+rax*4],0
@@ -3714,6 +3716,7 @@ session_close:
 	call	h2u_detach			; its upstream stream goes too
 @@:
 	call	h3u_detach			; (an HTTP/3 one: g_uph3)
+	call	mq_detach			; (a UDP tunnel: its socket)
 	test	dword [r12+S_FLAGS],SF_H2U
 	jz	@f
 	call	h2uc_closing			; an upstream HTTP/2 connection: its requests are told
