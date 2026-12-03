@@ -19,6 +19,12 @@ bss
 	g_tlsc_quic	dd ?		; 1: for QUIC (proto=h3): h3, g_tlsc_qtp
 	g_tlsc_qtplen	dd ?		; its transport parameters
 	g_tlsc_qtp	rb 64
+	align 8
+	g_tlsc_tkt	dq ?		; resumption (QUIC: client.inc): a ticket to offer,
+	g_tlsc_tktpsk	dq ?		; its PSK (32 bytes),
+	g_tlsc_tktlen	dd ?		; its length (0: none offered),
+	g_tlsc_tktage	dd ?		; its obfuscated age,
+	g_tlsc_early	dd ?		; 1: early_data offered with it
 end bss
 
 TC_X25519_SK	:= 0				; ephemeral private keys
@@ -29,6 +35,17 @@ TC_SHA		:= 128				; the transcript (SHA256_CTX)
 TC_X25519_PK	:= TC_SHA + SHA256_CTX_SIZE	; the public keys sent
 TC_P256_PK	:= TC_X25519_PK + 32		; 65 bytes
 TC_SIZE		:= TC_P256_PK + 72
+
+; TC_TH = the transcript's hash so far (TC_SHA kept going)
+macro tc_snapshot_th
+	lea	rsi,[rbx+TC_SHA]
+	lea	rdi,[rbx+TC_GCM]
+	mov	ecx,SHA256_CTX_SIZE
+	rep	movsb
+	lea	rdi,[rbx+TC_GCM]
+	lea	rsi,[rbx+TC_TH]
+	call	sha256_final
+end macro
 
 ; append literal bytes at rdi (advancing rdi); clobbers rsi, rcx
 macro ch_lit bytes&
@@ -176,6 +193,47 @@ tlsc_client_hello:
 	mov	ecx,r14d
 	rep	movsb
 .ext_done:
+	; a ticket to resume with: early_data (42) when asked, the PSK modes
+	; (45: psk_dhe_ke), pre_shared_key (41) last, its binder filled below
+	mov	dword [rbx+TC_PSKON],0
+	mov	dword [rbx+TC_RESUMED],0
+	mov	dword [rbx+TC_RMSOK],0
+	mov	qword [rbx+TC_THX],0
+	mov	ecx,[g_tlsc_tktlen]
+	test	ecx,ecx
+	jz	.psk_done
+	cmp	dword [g_tlsc_early],0
+	je	@f
+	mov	dword [rdi],0x00002A00		; early_data, empty
+	add	rdi,4
+@@:
+	mov	dword [rdi],0x02002D00		; psk_key_exchange_modes: psk_dhe_ke
+	mov	word [rdi+4],0x0101
+	add	rdi,6
+	mov	word [rdi],0x2900		; pre_shared_key: identities, binders
+	lea	eax,[rcx+2+2+4+2+1+32]
+	xchg	al,ah
+	mov	[rdi+2],ax
+	lea	eax,[rcx+2+4]			; identities: one, the ticket and its age
+	xchg	al,ah
+	mov	[rdi+4],ax
+	mov	eax,ecx
+	xchg	al,ah
+	mov	[rdi+6],ax
+	add	rdi,8
+	push	r8
+	mov	rsi,[g_tlsc_tkt]
+	rep	movsb
+	pop	r8
+	mov	eax,[g_tlsc_tktage]
+	bswap	eax
+	stosd
+	mov	[rbx+TC_THX],rdi		; the binders (their length first)
+	mov	dword [rdi],0x00202100		; 33 bytes: one of 32
+	add	rdi,3
+	add	rdi,32				; (the binder: computed once the lengths are in)
+	mov	dword [rbx+TC_PSKON],1
+.psk_done:
 	; extensions length
 	mov	eax,edi
 	sub	eax,r8d
@@ -199,6 +257,35 @@ tlsc_client_hello:
 	mov	word [r12+1],0x0103
 	rol	ax,8
 	mov	[r12+3],ax
+	cmp	dword [rbx+TC_PSKON],0
+	je	.no_binder
+	; the binder: HMAC over the ClientHello up to the binders, its key from
+	; the PSK's early secret (res binder, finished)
+	mov	rsi,[g_tlsc_tktpsk]
+	lea	rdi,[rbx+TC_PSK]
+	mov	ecx,32
+	rep	movsb
+	lea	rdi,[rbx+TC_ES]
+	lea	rsi,[tls13_zero32]
+	mov	edx,32
+	lea	rcx,[rbx+TC_PSK]
+	mov	r8d,32
+	call	hkdf_extract
+	tls_label [rbx+TC_TMP], 32, [rbx+TC_ES], lbl_res_binder, [sha256_empty], 32
+	tls_label [rbx+TC_FIN], 32, [rbx+TC_TMP], lbl_finished
+	lea	rdi,[rbx+TC_TH]
+	lea	rsi,[r12+5]
+	mov	rdx,[rbx+TC_THX]
+	sub	rdx,rsi
+	call	sha256
+	mov	rdi,[rbx+TC_THX]
+	add	rdi,3
+	lea	rsi,[rbx+TC_FIN]
+	mov	edx,32
+	lea	rcx,[rbx+TC_TH]
+	mov	r8d,32
+	call	hmac_sha256
+.no_binder:
 	; transcript: the handshake message (record payload)
 	lea	rdi,[rbx+TC_SHA]
 	call	sha256_init
@@ -206,6 +293,13 @@ tlsc_client_hello:
 	lea	rsi,[r12+5]
 	mov	edx,r14d
 	call	sha256_update
+	cmp	dword [rbx+TC_PSKON],0		; 0-RTT: the client's early secret from
+	je	@f				; the hash of the whole ClientHello
+	cmp	dword [g_tlsc_early],0
+	je	@f
+	tc_snapshot_th
+	tls_label [rbx+TC_CET], 32, [rbx+TC_ES], lbl_c_e, [rbx+TC_TH], 32
+@@:
 	mov	eax,r13d			; the record's total length
 	sub	eax,r12d
 	jmp	.out
@@ -281,7 +375,15 @@ TC_CREQ		:= TC_QSAP + 32			; d: the server sent a CertificateRequest
 TC_CID		:= TC_CREQ + 4			; d: the certificate to answer with (g_tls + 1), 0 none
 TC_THSF		:= TC_CREQ + 8			; 32: the transcript through the server Finished
 TC_CRCTX	:= TC_CREQ + 40			; its certificate_request_context: u8 length, bytes
-TC_FULL		:= TC_CRCTX + 256
+; resumption (RFC 8446 2.2, 4.2.11, 4.6.1)
+TC_PSK		:= TC_CRCTX + 256		; the PSK offered (32)
+TC_ES		:= TC_PSK + 32			; its early secret
+TC_CET		:= TC_ES + 32			; client_early_traffic_secret (0-RTT)
+TC_RMS		:= TC_CET + 32			; resumption_master_secret (tickets)
+TC_PSKON	:= TC_RMS + 32			; d: a PSK offered
+TC_RESUMED	:= TC_PSKON + 4			; d: the server took it
+TC_RMSOK	:= TC_PSKON + 8			; d: TC_RMS holds this connection's
+TC_FULL		:= TC_PSKON + 16
 
 ; rdi = tc, rsi = in (the server's bytes), edx = in length, rcx = out:
 ; parses the ServerHello, computes the ECDH secret, derives the server
@@ -348,6 +450,34 @@ tlsc_server_flight:
 	lea	r15,[rsi+rcx]			; extensions end
 	cmp	r15,rax
 	ja	.bad
+	; pre_shared_key (41): the server took our ticket (identity 0, the only)
+	push	rsi
+.psk_ext:
+	lea	rax,[rsi+4]
+	cmp	rax,r15
+	ja	.psk_scanned
+	movzx	eax,word [rsi]
+	rol	ax,8
+	movzx	ecx,word [rsi+2]
+	rol	cx,8
+	add	rsi,4
+	cmp	eax,41
+	jne	.psk_skip
+	cmp	ecx,2
+	jne	.psk_bad
+	cmp	word [rsi],0
+	jne	.psk_bad
+	cmp	dword [rbx+TC_PSKON],0
+	je	.psk_bad			; (none offered)
+	mov	dword [rbx+TC_RESUMED],1
+.psk_skip:
+	add	rsi,rcx
+	jmp	.psk_ext
+.psk_bad:
+	pop	rsi
+	jmp	.bad
+.psk_scanned:
+	pop	rsi
 .ext:
 	lea	rax,[rsi+4]
 	cmp	rax,r15
@@ -424,9 +554,15 @@ tlsc_server_flight:
 	call	x25519
 	mov	dword [rbx+TC_KXLEN],32
 .secret_done:
-	; handshake_secret = HKDF-Extract(derived_early, shared)
-	lea	rdi,[rbx+TC_HS]
+	; handshake_secret = HKDF-Extract(derived_early, shared); resumed, the
+	; derived secret is the PSK's early secret's
 	lea	rsi,[tls13_derived_early]
+	cmp	dword [rbx+TC_RESUMED],0
+	je	@f
+	tls_label [rbx+TC_TMP], 32, [rbx+TC_ES], lbl_derived, [sha256_empty], 32
+	lea	rsi,[rbx+TC_TMP]
+@@:
+	lea	rdi,[rbx+TC_HS]
 	mov	edx,32
 	lea	rcx,[rbx+TC_SHARED]
 	mov	r8d,32
@@ -599,6 +735,8 @@ tlsc_verify:
 	je	.certverify
 	cmp	eax,20
 	je	.finished
+	cmp	eax,8				; (EncryptedExtensions: before them all)
+	je	.other
 	cmp	eax,13
 	jne	.other
 	; CertificateRequest: our flight answers it (its context goes back as it came)
@@ -736,6 +874,7 @@ tlsc_verify:
 	test	eax,eax
 	jz	.bad
 .cv_ok:
+	or	r15d,2				; (a signature checked)
 	; transcript the CertificateVerify message
 	mov	rsi,r12
 	mov	edx,r14d
@@ -743,6 +882,17 @@ tlsc_verify:
 	tc_add
 	jmp	.next
 .finished:
+	; a full handshake has its certificate and signature by now; a
+	; resumed one has neither (the ticket's PSK vouches for the server)
+	cmp	dword [rbx+TC_RESUMED],0
+	jne	.fin_resumed
+	cmp	r15d,3
+	jne	.bad
+	jmp	.fin_check
+.fin_resumed:
+	test	r15d,r15d
+	jnz	.bad
+.fin_check:
 	; server Finished = HMAC(SFK, TH through CertificateVerify)
 	tc_snapshot
 	lea	rdi,[rbx+TC_FIN]
@@ -845,6 +995,31 @@ tlsc_finish:
 	call	hkdf_extract
 	tls_label [rbx+TC_QCAP], 32, [rbx+TC_MS], lbl_c_ap, [rbx+TC_THX], 32
 	tls_label [rbx+TC_QSAP], 32, [rbx+TC_MS], lbl_s_ap, [rbx+TC_THX], 32
+	; resumption_master_secret: over the transcript through our Finished
+	; (not when a certificate of ours went before it: those tickets unused)
+	cmp	dword [rbx+TC_CREQ],0
+	jne	.no_rms
+	lea	rsi,[rbx+TC_SHA]
+	lea	rdi,[rbx+TC_GCM]
+	mov	ecx,SHA256_CTX_SIZE
+	rep	movsb
+	sub	rsp,48
+	mov	dword [rsp],0x20000014		; Finished, 32 bytes
+	lea	rsi,[rbx+TC_FIN]
+	lea	rdi,[rsp+4]
+	mov	ecx,32
+	rep	movsb
+	lea	rdi,[rbx+TC_GCM]
+	mov	rsi,rsp
+	mov	edx,36
+	call	sha256_update
+	add	rsp,48
+	lea	rdi,[rbx+TC_GCM]
+	lea	rsi,[rbx+TC_TH]
+	call	sha256_final
+	tls_label [rbx+TC_RMS], 32, [rbx+TC_MS], lbl_res_master, [rbx+TC_TH], 32
+	mov	dword [rbx+TC_RMSOK],1
+.no_rms:
 	tls_label [rbx+TC_TMP], 32, [rbx+TC_MS], lbl_c_ap, [rbx+TC_THX], 32
 	tls_label [rbx+TC_CAPK], 16, [rbx+TC_TMP], lbl_key
 	tls_label [rbx+TC_CAPIV], 12, [rbx+TC_TMP], lbl_iv

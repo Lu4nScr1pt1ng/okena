@@ -1768,7 +1768,9 @@ handshake. A server's Retry is followed (its token taken); a Version
 Negotiation with no version in common fails the requests at once. A
 connection with no request on it closes after the pool's `idle=` (or the
 server's idle timeout, or 30 s, whichever is least), before the server
-would; one carrying requests to a quiet server is kept alive with PINGs. Health
+would; one carrying requests to a quiet server is kept alive with PINGs.
+The next connection to a server resumes with the ticket the last one got
+(TLS 1.3 PSK with a fresh key exchange: no certificate sent again). Health
 checks of an `h3` pool are QUIC probes, whatever kind is written: an
 Initial with a ClientHello to the server's UDP port, passed when the server
 answers it (then closed at once), failed on silence, an ICMP refusal or a

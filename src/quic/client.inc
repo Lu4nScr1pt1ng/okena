@@ -56,7 +56,36 @@ QCC_TOKCAP	:= 512
 QCC_PIDLE	:= QCC_TOK + QCC_TOKCAP		; d: the server's max_idle_timeout, s (0 none)
 QCC_LASTRX	:= QCC_PIDLE + 4		; d: g_tick of its last packet (h3u_idle)
 QCC_NSTOFF	:= QCC_PIDLE + 8		; d: 1-RTT CRYPTO read so far (tickets)
-QCC_FEND	:= QCC_PIDLE + 12
+QCC_SRV		:= QCC_PIDLE + 12		; d: the server (its tickets: g_qtk)
+QCC_FEND	:= QCC_PIDLE + 16
+; after the handshake, the scratch holds the 1-RTT CRYPTO stream (tickets)
+QCC_NSTB	:= QCC_SCR
+QCC_NSTCAP	:= 4096
+QCC_NSTBM	:= QCC_SCR + QCC_NSTCAP
+assert QCC_NSTBM + QCC_NSTCAP / 8 <= QCC_SCR + QCC_SCRCAP
+
+; Tickets (RFC 8446 4.6.1), a server's latest in each worker: offered once
+; (a ClientHello with pre_shared_key), the next connection resumes without
+; a certificate (its PSK vouches for the server, checked when it was got).
+; With them the server's transport parameters (0-RTT's limits).
+QTK_N		:= 256				; (by server index, modulo)
+QTK_SRV		:= 0				; d: server + 1, 0 free
+QTK_LIFE	:= 4				; d: seconds
+QTK_AGEADD	:= 8				; d
+QTK_MAXED	:= 12				; d: max_early_data_size
+QTK_AT		:= 16				; q: ms (g_qnow / 1000) it came
+QTK_PSK		:= 24				; 32
+QTK_TLEN	:= 56				; d
+QTK_TPLEN	:= 60				; d
+QTK_TKT		:= 64
+QTK_TCAP	:= 512
+QTK_TP		:= QTK_TKT + QTK_TCAP
+QTK_SIZE	:= 2048
+assert QTK_TP + QT_TPC_MAX <= QTK_SIZE
+bss
+	align 8
+	g_qtk		rb QTK_N * QTK_SIZE
+end bss
 assert QCC_FEND <= QCC_RXHS
 assert QCC_TC + TC_FULL <= QCC_RXHS
 assert QCC_SCRCAP >= 8192
@@ -274,6 +303,14 @@ qcc_new:
 	mov	ecx,8
 	mov	r8d,QUIC_V1
 	call	quic_initial
+	mov	rax,r13				; the server's index: a ticket of its?
+	lea	rcx,[g_servers]
+	sub	rax,rcx
+	xor	edx,edx
+	mov	ecx,SV_SIZE
+	div	rcx
+	mov	[r15+QCC_SRV],eax
+	call	qcc_ticket_offer
 	; the ClientHello: QUIC mode (ALPN h3, our transport parameters), the
 	; pool's SNI when it has one
 	lea	rdi,[g_tlsc_qtp]
@@ -294,6 +331,8 @@ qcc_new:
 	mov	ecx,[rcx+PL_TLS_SNILEN]
 	call	tlsc_client_hello
 	mov	dword [g_tlsc_quic],0
+	mov	dword [g_tlsc_tktlen],0
+	mov	dword [g_tlsc_early],0
 	sub	eax,5				; (the record's header: CRYPTO carries the message)
 	jbe	.failed
 	cmp	eax,QCC_OUTCAP - 64
@@ -349,8 +388,6 @@ qcc_crypto_in:
 	push	r14
 	sub	rsp,8
 	mov	r12d,edi
-	cmp	r12d,QL_APP			; (a NewSessionTicket: not kept)
-	je	.ok
 	lea	r13,[r15+QC_CRX]
 	lea	r14,[r15+QC_CRBM]
 	mov	eax,CH_MAX
@@ -359,6 +396,17 @@ qcc_crypto_in:
 	lea	r13,[r15+QCC_RXHS]
 	lea	r14,[r15+QCC_RXBM]
 	mov	eax,QCC_RXHSCAP
+@@:
+	cmp	r12d,QL_APP			; 1-RTT: tickets
+	jne	@f
+	test	dword [r15+QC_FLAGS],QF_CAPP
+	jz	.ok
+	lea	r13,[r15+QCC_NSTB]
+	lea	r14,[r15+QCC_NSTBM]
+	mov	eax,QCC_NSTCAP
+	lea	r8,[rcx+rdx]
+	cmp	r8,rax
+	ja	.ok				; (more than tickets: not kept, not an error)
 @@:
 	lea	r8,[rcx+rdx]
 	cmp	r8,rax
@@ -398,6 +446,8 @@ qcc_crypto_in:
 	je	.ok				; nothing new in order
 	cmp	r12d,QL_HS
 	je	.flight
+	cmp	r12d,QL_APP
+	je	.tickets
 	; Initial: the ServerHello, whole?
 	test	dword [r15+QC_FLAGS],QF_HELLO
 	jnz	.ok
@@ -469,12 +519,15 @@ qcc_crypto_in:
 	call	tlsc_verify
 	test	eax,eax
 	jz	.bad_cert
+	cmp	dword [r15+QCC_TC+TC_RESUMED],0	; resumed: no certificate (checked
+	jne	.peer_ok			; when its ticket came)
 	call	qcc_pool			; rcx = the pool: its anchors, times, SNI
 	lea	rdi,[r15+QCC_TC]
 	lea	rsi,[r15+QCC_SCR]
 	call	tls_peer_ok
 	test	eax,eax
 	jz	.bad_cert
+.peer_ok:
 	lea	rdi,[r15+QCC_TC]		; our Finished; the 1-RTT secrets
 	lea	rsi,[r15+QCC_SCR]
 	call	tlsc_finish
@@ -501,10 +554,37 @@ qcc_crypto_in:
 	mov	edx,[r15+QC_VER]
 	xor	ecx,ecx
 	call	quic_keys
+	lea	rdi,[r15+QCC_NSTBM]		; (the scratch now: 1-RTT CRYPTO, tickets)
+	xor	eax,eax
+	mov	ecx,QCC_NSTCAP / 8 / 8
+	rep	stosq
+	mov	dword [r15+QCC_NSTOFF],0
 	or	dword [r15+QC_FLAGS],QF_CAPP
 	call	qc_established			; streams, flow control (the server's parameters)
 	call	h3u_ready			; the requests waiting for it go
 	jmp	.ok
+.tickets:
+	; 1-RTT CRYPTO in order: whole messages, the tickets kept
+	mov	eax,[r15+QCC_NSTOFF]
+	mov	ecx,[r15+QC_CR_END+8]
+	sub	ecx,eax
+	cmp	ecx,4
+	jb	.ok
+	mov	edx,[r13+rax]
+	bswap	edx
+	mov	r8d,edx
+	shr	r8d,24				; its type
+	and	edx,0xFFFFFF
+	lea	r9d,[rdx+4]
+	cmp	r9d,ecx
+	ja	.ok				; (not whole yet)
+	add	[r15+QCC_NSTOFF],r9d
+	cmp	r8d,4				; NewSessionTicket
+	jne	.tickets
+	lea	rsi,[r13+rax+4]
+	mov	ecx,edx
+	call	qcc_ticket_store
+	jmp	.tickets
 .bad_cert:
 	mov	dword [g_tlsc_quic],0
 	mov	qword [r15+QC_ERR],0x12A	; CRYPTO_ERROR: bad_certificate (42)
@@ -708,6 +788,164 @@ qcc_peer_tp:
 
 ; qc_packet, a client's Initial opened: the server's Source Connection ID
 ; (g_qd_scid) is the Destination Connection ID of our packets from now on,
+
+; r15 = a client connection, QCC_SRV its server: its ticket, if one is
+; there and in time, offered (g_tlsc_tkt...: tlsc_client_hello) and used up
+qcc_ticket_offer:
+	mov	dword [g_tlsc_tktlen],0
+	mov	dword [g_tlsc_early],0
+	mov	eax,[r15+QCC_SRV]
+	mov	ecx,eax
+	and	ecx,QTK_N - 1
+	imul	rcx,rcx,QTK_SIZE
+	lea	r8,[g_qtk+rcx]
+	inc	eax
+	cmp	[r8+QTK_SRV],eax
+	jne	.out
+	mov	dword [r8+QTK_SRV],0		; (once)
+	cmp	dword [r8+QTK_TLEN],0
+	je	.out
+	push	r8
+	call	qs_clock
+	pop	r8
+	xor	edx,edx
+	mov	ecx,1000
+	div	rcx
+	sub	rax,[r8+QTK_AT]			; its age, ms
+	jb	.out
+	mov	rcx,rax
+	xor	edx,edx
+	push	rax
+	mov	eax,ecx
+	mov	ecx,1000
+	div	ecx
+	mov	ecx,eax
+	pop	rax
+	cmp	ecx,[r8+QTK_LIFE]
+	jae	.out				; (past its lifetime)
+	add	eax,[r8+QTK_AGEADD]
+	mov	[g_tlsc_tktage],eax
+	lea	rax,[r8+QTK_TKT]
+	mov	[g_tlsc_tkt],rax
+	lea	rax,[r8+QTK_PSK]
+	mov	[g_tlsc_tktpsk],rax
+	mov	eax,[r8+QTK_TLEN]
+	mov	[g_tlsc_tktlen],eax
+.out:
+	ret
+
+; r15 = a client connection, rsi/ecx = a NewSessionTicket's body: kept for
+; its server (its PSK from our resumption_master_secret and its nonce), with
+; the server's transport parameters
+qcc_ticket_store:
+	cmp	dword [r15+QCC_TC+TC_RMSOK],0
+	je	.out
+	push	rbx
+	push	r12
+	push	r13
+	lea	r12,[rsi+rcx]			; its end
+	cmp	ecx,4 + 4 + 1 + 2 + 2
+	jb	.done
+	mov	eax,[rsi]			; ticket_lifetime
+	bswap	eax
+	test	eax,eax
+	jz	.done				; (not to be used)
+	cmp	eax,604800
+	jbe	@f
+	mov	eax,604800
+@@:
+	mov	r13d,eax
+	movzx	ecx,byte [rsi+8]		; the nonce
+	lea	r10,[rsi+9]
+	mov	r11d,ecx
+	lea	rbx,[r10+rcx]
+	lea	rax,[rbx+2]
+	cmp	rax,r12
+	ja	.done
+	movzx	ecx,word [rbx]			; the ticket
+	xchg	cl,ch
+	test	ecx,ecx
+	jz	.done
+	cmp	ecx,QTK_TCAP
+	ja	.done
+	lea	rax,[rbx+2+rcx+2]
+	cmp	rax,r12
+	ja	.done
+	mov	eax,[r15+QCC_SRV]		; its entry
+	mov	edx,eax
+	and	edx,QTK_N - 1
+	imul	rdx,rdx,QTK_SIZE
+	lea	r9,[g_qtk+rdx]
+	inc	eax
+	mov	[r9+QTK_SRV],eax
+	push	rsi
+	push	rcx
+	push	r9
+	tls_label [r9+QTK_PSK], 32, [r15+QCC_TC+TC_RMS], lbl_resumption, [r10], r11d
+	pop	r9
+	pop	rcx
+	pop	rsi
+	mov	[r9+QTK_LIFE],r13d
+	mov	eax,[rsi+4]
+	bswap	eax
+	mov	[r9+QTK_AGEADD],eax
+	mov	[r9+QTK_TLEN],ecx
+	push	rsi
+	lea	rsi,[rbx+2]
+	lea	rdi,[r9+QTK_TKT]
+	rep	movsb
+	mov	rbx,rsi				; its extensions
+	pop	rsi
+	mov	dword [r9+QTK_MAXED],0
+	movzx	ecx,word [rbx]
+	xchg	cl,ch
+	add	rbx,2
+	lea	rax,[rbx+rcx]
+	cmp	rax,r12
+	ja	.ext_done
+	mov	r12,rax
+.ext:
+	lea	rax,[rbx+4]
+	cmp	rax,r12
+	ja	.ext_done
+	movzx	eax,word [rbx]
+	xchg	al,ah
+	movzx	ecx,word [rbx+2]
+	xchg	cl,ch
+	add	rbx,4
+	cmp	eax,42				; early_data: max_early_data_size
+	jne	.ext_next
+	cmp	ecx,4
+	jne	.ext_next
+	mov	eax,[rbx]
+	bswap	eax
+	mov	[r9+QTK_MAXED],eax
+.ext_next:
+	add	rbx,rcx
+	jmp	.ext
+.ext_done:
+	push	r9
+	call	qs_clock
+	pop	r9
+	xor	edx,edx
+	mov	ecx,1000
+	div	rcx
+	mov	[r9+QTK_AT],rax
+	mov	ecx,[r15+QC_QT+QT_TPCLEN]	; the server's parameters (0-RTT)
+	cmp	ecx,QT_TPC_MAX
+	jbe	@f
+	xor	ecx,ecx
+@@:
+	mov	[r9+QTK_TPLEN],ecx
+	lea	rsi,[r15+QC_QT+QT_TPC]
+	lea	rdi,[r9+QTK_TP]
+	rep	movsb
+.done:
+	pop	r13
+	pop	r12
+	pop	rbx
+.out:
+	ret
 
 ; A Version Negotiation to one of our connections (RFC 9000 6.2): rsi =
 ; the packet, rdx = the datagram's end. Before the server answered, and

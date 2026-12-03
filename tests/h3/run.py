@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -49,6 +50,7 @@ SLOW = BASE + 21
 VIAH3 = BASE + 22
 H3DOWN = BASE + 23
 VNSRV = BASE + 24
+METRICS = BASE + 25
 failures = 0
 
 
@@ -917,11 +919,26 @@ def via_h3():
         time.sleep(0.05)
         st, t = down("/vn/x")
         check("protocol h3: a server with no version in common: 502 at its Version Negotiation", st == 502 and t < 1, (st, t))
+        def resumed():
+            m = urllib.request.urlopen(f"http://127.0.0.1:{METRICS}/metrics", timeout=3).read().decode()
+            for line in m.splitlines():
+                if line.startswith("okena_tls_handshakes_total") and f'"127.0.0.1:{LST}"' in line \
+                        and 'result="resumed"' in line:
+                    return int(float(line.split()[-1]))
+            return 0
         a = lossy("GET", "/idle/a")
         time.sleep(2.5)
+        r0 = resumed()
         b = lossy("GET", "/idle/b")
         check("protocol h3: a connection idle past the pool's idle= closes; the next request opens another",
               a[0] == 200 and b == (200, b"hello /idle/b h3.test\n"), (a, b))
+        r1 = r0
+        for _ in range(30):
+            r1 = resumed()
+            if r1 > r0:
+                break
+            time.sleep(0.1)
+        check("  and resumes with the ticket the first got (no certificate sent again)", r1 == r0 + 1, (r0, r1))
         time.sleep(0.8)
         log = (tmp_dir[0] / "okena.log").read_text()
         check("protocol h3: health checks are QUIC probes: the server that answers stays up, the other goes down",
@@ -944,7 +961,7 @@ def main():
                    check=True, capture_output=True)
     threading.Thread(target=backend, daemon=True).start()
     conf = tmp / "okena.conf"
-    conf.write_text(f"""okena {{ overload off; workers 1; io_engine {ENGINE}; drain delay=0s timeout=8s }}
+    conf.write_text(f"""okena {{ overload off; workers 1; io_engine {ENGINE}; drain delay=0s timeout=8s; metrics 127.0.0.1:{METRICS} }}
 http 127.0.0.1:{LST} {{
     http2 on
     http3 on
