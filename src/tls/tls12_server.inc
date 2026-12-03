@@ -85,7 +85,8 @@ T2_TXSEQ	:= T2_SH + 32			; q: records sealed here (user space), from 1
 T2_RXSEQ	:= T2_TXSEQ + 8			; q: and opened
 T2_SHA384	:= T2_RXSEQ + 8			; the transcript with SHA-384 too (its suites' PRF)
 T2_SH384	:= T2_SHA384 + SHA512_CTX_SIZE	; and the session hash with it (48)
-T2_FULL		:= T2_SH384 + 48
+T2_PTF		:= T2_SH384 + 48		; d: the client sent ec_point_formats (echoed)
+T2_FULL		:= T2_PTF + 8
 
 T12_AES128	:= 0				; TLS_ECDHE_*_WITH_AES_128_GCM_SHA256
 T12_CHACHA	:= 1				; TLS_ECDHE_*_WITH_CHACHA20_POLY1305_SHA256
@@ -206,6 +207,12 @@ tls12_hello:
 	je	@f
 	mov	dword [rdi],0x00001700
 	add	rdi,4
+@@:
+	cmp	dword [rbp+T2_PTF],0		; ec_point_formats: uncompressed (RFC 8422)
+	je	@f
+	mov	dword [rdi],0x02000b00
+	mov	word [rdi+4],0x0001
+	add	rdi,6
 @@:
 	cmp	dword [rbp+T2_RESUMED],0	; session_ticket, empty: one will come
 	jne	@f
@@ -409,10 +416,11 @@ tls12_hello:
 	xor	eax,eax
 	jmp	.out
 .refuse:
-	; nothing in common: a handshake_failure alert (fatal), then close
+	; nothing in common, or a malformed offer: the alert edx (fatal), then close
 	mov	dword [r12],0x00030315		; 15 03 03 00 02: an alert record of 2,
 	mov	byte [r12+4],2
-	mov	word [r12+5],0x2802		; fatal (2), handshake_failure (40)
+	mov	byte [r12+5],2			; fatal (2), its description
+	mov	[r12+6],dl
 	mov	eax,-7				; (negative: the alert's length, sent before
 .out:						; the caller closes)
 	add	rsp,392
@@ -548,6 +556,28 @@ tls12_offers:
 	mov	dword [rbp+T2_EMS],1
 	jmp	.next
 @@:
+	cmp	eax,11				; ec_point_formats (RFC 8422 5.1.2): a
+	jne	@f				; list, uncompressed in it
+	test	ecx,ecx
+	jz	.bad_decode
+	movzx	eax,byte [rsi]
+	test	eax,eax
+	jz	.bad_decode
+	inc	eax
+	cmp	eax,ecx
+	jne	.bad_decode
+	lea	rax,[rsi+1]
+.ptf:
+	cmp	rax,rdx
+	jae	.bad_param			; uncompressed is a MUST
+	cmp	byte [rax],0
+	je	.ptf_ok
+	inc	rax
+	jmp	.ptf
+.ptf_ok:
+	mov	dword [rbp+T2_PTF],1
+	jmp	.next
+@@:
 	cmp	eax,35				; session_ticket (RFC 5077): empty, or one
 	jne	@f
 	mov	[rbp+T2_TKP],rsi
@@ -632,7 +662,71 @@ tls12_offers:
 	clc
 	ret
 .bad:
+	mov	edx,40				; handshake_failure (CF, edx = the alert)
 	stc
+	ret
+.bad_decode:
+	mov	edx,50				; decode_error
+	stc
+	ret
+.bad_param:
+	mov	edx,47				; illegal_parameter
+	stc
+	ret
+
+; rdi = t2, rsi = the client's records after our flight, ecx = their length:
+; eax = the alert its ClientKeyExchange calls for once that record is whole,
+; 0 for none (or not yet): illegal_parameter for a point that is not
+; uncompressed P-256 (RFC 8422 5.1.2: compressed, hybrid, raw) or an X25519
+; key that is not 32 bytes. Looked at before the rest of the flight comes, so
+; a client that waits for the answer to it gets one. Clobbers rdx, r8, r9.
+tls12_cke_check:
+	xor	eax,eax
+	cmp	ecx,5 + 4 + 2
+	jb	.out
+	cmp	byte [rsi],22			; a handshake record, its first message
+	jne	.out				; the ClientKeyExchange (not a Certificate)
+	cmp	byte [rsi+5],16
+	jne	.out
+	movzx	edx,word [rsi+3]
+	rol	dx,8
+	lea	r8d,[rdx+5]
+	cmp	r8d,ecx
+	ja	.out				; (not all here yet)
+	cmp	edx,4 + 2
+	jb	.out
+	movzx	r9d,byte [rsi+5+4]		; the key's length
+	movzx	r8d,byte [rsi+5+3]		; the message's (u24): its key and no
+	cmp	byte [rsi+5+1],0		; more, all in the record, or decode_error
+	jne	.decode
+	movzx	eax,byte [rsi+5+2]
+	shl	eax,8
+	or	r8d,eax
+	xor	eax,eax
+	lea	eax,[r8+4]
+	cmp	eax,edx
+	ja	.decode
+	lea	eax,[r9+1]
+	cmp	eax,r8d
+	jne	.decode
+	xor	eax,eax
+	cmp	dword [rdi+T2_GROUP],0
+	jne	.x25519
+	cmp	r9d,65
+	jne	.bad
+	cmp	byte [rsi+5+5],4		; uncompressed
+	jne	.bad
+	ret
+.x25519:
+	cmp	r9d,32
+	jne	.bad
+.out:
+	ret
+.bad:
+	mov	eax,47
+	ret
+.decode:
+	mov	eax,50
 	ret
 
 ; sha256_init for the transcript, preserving the registers tls12_hello holds
@@ -711,7 +805,8 @@ t2_digest:
 ; rdi = t2, rsi = the client's records after the flight (ClientKeyExchange,
 ; ChangeCipherSpec, the encrypted Finished), ecx = length, r8 = out.
 ; eax = the server flight length (ChangeCipherSpec and the encrypted
-; Finished), or 0 on error. On success the T2 block holds the write keys
+; Finished), 0 on error, or minus the alert to send (illegal_parameter: a
+; key not on its curve). On success the T2 block holds the write keys
 ; and record contexts for the application data (client seq 1, server seq 1).
 tls12_finished:
 	push	rbx
@@ -836,7 +931,7 @@ tls12_finished:
 	call	p256_ecdh
 	pop	r11
 	test	eax,eax
-	jz	.fail
+	jz	.bad_point			; not on the curve
 	jmp	.cke_done
 .cke_x:
 	cmp	byte [r13+4],32
@@ -851,7 +946,7 @@ tls12_finished:
 	or	rax,[rbp+T2_SHARED+8]
 	or	rax,[rbp+T2_SHARED+16]
 	or	rax,[rbp+T2_SHARED+24]
-	jz	.fail
+	jz	.bad_point
 .cke_done:
 	mov	r13,r11
 	cmp	dword [g_cc_listn],0
@@ -966,6 +1061,9 @@ tls12_finished:
 	add	rsp,8
 .fail:
 	xor	eax,eax
+	jmp	.out
+.bad_point:
+	mov	eax,-47				; illegal_parameter (RFC 8422 5.11)
 .out:
 	add	rsp,200
 	pop	rbp

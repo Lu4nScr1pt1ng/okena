@@ -180,8 +180,23 @@ falls back to a 1.2 ECDHE handshake (ECDHE_ECDSA / ECDHE_RSA, AES-128-GCM)
 for a backend that has no 1.3, verifying the ServerKeyExchange signature
 and the certificate chain, over kTLS. A tlsfuzzer harness (tests/tls/tlsfuzz.py) drives tlsfuzzer's
 TLS stack against a live okena -- TLS 1.3 and 1.2 handshakes with an HTTP
-response, and negative probes -- skipped unless tlsfuzzer is installed; a
-broad conformance run over its script suite is the remaining QA work.
+response, and negative probes -- skipped unless tlsfuzzer is installed (in
+build/qenv, from git). The broad run over its 168 scripts (an EC and an RSA
+certificate, AEAD suites forced where a script takes -C) found, all fixed and
+probed in that suite now: TLS 1.2 records with a bad tag drew a garbage alert
+(bad_record_mac now, record_overflow and unexpected_message where due);
+ec_point_formats neither checked (empty: decode_error; no uncompressed:
+illegal_parameter) nor echoed; a ClientKeyExchange with a compressed,
+hybrid, raw, padded, truncated or off-curve key closed silently or waited
+for the rest of the flight (illegal_parameter or decode_error at once);
+application data, an unknown record type or a CCS of another size before
+the Finished waited instead of unexpected_message; a ClientHello version
+past 1.2 was refused instead of answered with 1.2 (RFC 5246 E.1). What
+stays, by design: no CBC, RSA key exchange, DHE, CCM, SHA-1, renegotiation,
+brainpool or ffdhe; the ticket in the server's flight (scripts that count
+NewSessionTickets after the client Finished); handshake_failure (the
+scripts want illegal_parameter) for a key share in an obsolete group; PSK without (EC)DHE; RSA-PSS
+past SHA-256; a ClientHello past 16 KiB.
 The handshake budget is in (`okena { handshake_budget 100us wait=1s }`,
 src/http/hsbudget.inc): server hellos spend at most that much TSC time per
 loop iteration, the rest wait in a bounded FIFO the loop drains first on
@@ -236,8 +251,8 @@ against HAProxy 3.2 on the same two cores (tests/bench/tls.sh): 17.1k new
 HTTPS connections/s against 4.55k (3.7 times), and keep-alive 169k/s
 against 87k/s with a p99 of 49 us at 50k/s against HAProxy's 64 ms. Both
 exits are met. Open, not blocking: a latency knee near 5k new
-connections/s at ~35% CPU, the p99.9 tail of this desktop machine, and a
-broad tlsfuzzer run.
+connections/s at ~35% CPU and the p99.9 tail of this desktop machine (the
+broad tlsfuzzer run is done: see TLS 1.2 above).
 Found on the way: ECDSA verification ran two constant-time ladders on
 public data (259 us; 67 us now, OpenSSL 48), and a server flight split
 across reads failed upstream TLS (fixed).

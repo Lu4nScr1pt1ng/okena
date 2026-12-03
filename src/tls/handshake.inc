@@ -505,9 +505,11 @@ tls_hello:
 	cmp	rax,r13
 	ja	.decode
 	cmp	byte [rsi],3			; legacy_version: past SSL 3.0 (RFC 8446 D.5:
-	jne	.proto				; 0x0300 or less, protocol_version); what
-	cmp	byte [rsi+1],0			; is taken is supported_versions' (4.2.1)
-	je	.proto
+	jb	.proto				; 0x0300 or less, protocol_version); what
+	ja	@f				; is taken is supported_versions' (4.2.1);
+	cmp	byte [rsi+1],0			; one past ours (4.x) is answered with ours
+	je	.proto				; (RFC 5246 E.1)
+@@:
 	add	rsi,34
 	movzx	ecx,byte [rsi]			; legacy_session_id, echoed
 	inc	rsi
@@ -2234,8 +2236,11 @@ tls_hello:
 .version:
 	cmp	dword [rbp+HL_ECH],1
 	je	.illegal			; (an inner hello is TLS 1.3)
+	cmp	byte [r12+4],3			; (a major version past 3: TLS 1.2 is ours)
+	ja	@f
 	cmp	byte [r12+5],3			; no TLS 1.3, and below TLS 1.2: no version
 	jb	.proto				; in common (protocol_version)
+@@:
 	mov	eax,[rbp+HL_GOT]		; supported_versions without 1.2 either
 	and	eax,G_SVEXT or G_SV12		; (RFC 8446 4.2.1)
 	cmp	eax,G_SVEXT

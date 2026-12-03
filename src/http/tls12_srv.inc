@@ -214,6 +214,21 @@ http_tls12_fin:
 	movzx	r8d,byte [r14+rcx]
 	movzx	eax,word [r14+rcx+3]
 	rol	ax,8
+	; what may come: handshake records (an alert of the client's too), one
+	; ChangeCipherSpec of 1 byte, then the Finished's handshake record;
+	; application data, an unknown type or a CCS of another size get
+	; unexpected_message at once instead of a wait for the rest
+	cmp	r8d,22
+	je	.rec_ok
+	cmp	r8d,21
+	je	.rec_ok
+	test	edx,edx
+	jnz	.rec_bad
+	cmp	r8d,20
+	jne	.rec_bad
+	cmp	eax,1
+	jne	.rec_bad
+.rec_ok:
 	lea	ecx,[rcx+rax+5]
 	cmp	ecx,[r15+H_INLEN]
 	ja	.need
@@ -238,6 +253,7 @@ http_tls12_fin:
 	jmp	http_tls12_fin2_sent		; the keys go in at once
 .whole:
 	; the flight is whole: finish
+	call	.cke_check
 	lea	rdi,[r14+HB_T2]
 	lea	rsi,[r14+HB_IN]
 	mov	ecx,[r15+H_INLEN]
@@ -245,6 +261,10 @@ http_tls12_fin:
 	call	tls12_finished
 	test	eax,eax
 	jz	http_tls_close
+	jns	@f
+	neg	eax				; its alert (plaintext: no keys of ours yet)
+	jmp	.alert_plain
+@@:
 	push	rax
 	xor	eax,eax				; TLS 1.2, done
 	call	tls_count
@@ -259,7 +279,35 @@ http_tls12_fin:
 	cmp	dword [r15+H_INLEN],H_IN_CAP
 	jae	http_tls_close
 	cmp	dword [r14+HB_T2+T2_RESUMED],0
-	je	http_tls12_read
+	jne	http_tls12_rpeek
+	call	.cke_check			; a bad key need not wait for the rest
+	jmp	http_tls12_read
+; its ClientKeyExchange, once whole: a bad point gets its alert (plaintext:
+; no keys yet), then the connection closes. Returns when it is fine.
+.cke_check:
+	lea	rdi,[r14+HB_T2]
+	lea	rsi,[r14+HB_IN]
+	mov	ecx,[r15+H_INLEN]
+	call	tls12_cke_check
+	test	eax,eax
+	jnz	@f
+	ret
+@@:
+	add	rsp,8				; (not back to the caller)
+	jmp	.alert_plain
+.rec_bad:
+	mov	eax,10				; unexpected_message
+.alert_plain:
+	mov	rdi,[r15+H_BUF]
+	mov	dword [rdi+HB_OUT],0x00030315	; 15 03 03 00 02: fatal, the alert
+	mov	byte [rdi+HB_OUT+4],2
+	mov	byte [rdi+HB_OUT+5],2
+	mov	[rdi+HB_OUT+6],al
+	add	rdi,HB_OUT
+	mov	dword [r15+H_STATE],HS_TLS_ALERT
+	mov	esi,7
+	mov	ecx,SIDE_CLIENT
+	jmp	h_send
 http_tls12_rpeek:
 	mov	dword [r15+H_STATE],HS_TLS12_RFIN
 	jmp	http_tls_peek_on
@@ -331,9 +379,10 @@ utls12_seal:
 	ret
 
 ; tls_open for a 1.2 session: rdi = ts, rsi = received bytes, edx = their length.
-; eax = TH_MORE, TH_FAIL, or TH_DONE with rsi = the plaintext, ecx = its
-; length, r8d = the content type (application_data or alert), edx = the bytes
-; it took.
+; eax = TH_MORE, TH_FAIL with edx = the alert to send (bad_record_mac,
+; record_overflow, unexpected_message), or TH_DONE with rsi = the plaintext,
+; ecx = its length, r8d = the content type (application_data or alert), edx =
+; the bytes it took.
 utls12_open:
 	push	rbx
 	push	r12
@@ -346,12 +395,12 @@ utls12_open:
 	cmp	eax,23
 	je	@f
 	cmp	eax,21
-	jne	.fail				; (a handshake: renegotiation, never taken)
+	jne	.f_unexpected			; (a handshake: renegotiation, never taken)
 @@:
 	movzx	ecx,word [rsi+3]
 	rol	cx,8
 	cmp	ecx,TLS_RECORD_MAX + 2048
-	ja	.fail
+	ja	.f_overflow
 	lea	r13d,[rcx+5]
 	cmp	edx,r13d
 	jb	.more
@@ -363,7 +412,9 @@ utls12_open:
 	movzx	r9d,byte [r12]
 	call	tls12_aopen
 	test	eax,eax
-	js	.fail
+	js	.f_mac
+	cmp	eax,TLS_RECORD_MAX		; (its plaintext past 2^14)
+	ja	.f_overflow
 	inc	qword [rbx+T2_RXSEQ]
 	mov	ecx,eax
 	mov	rsi,rdx
@@ -374,6 +425,14 @@ utls12_open:
 .more:
 	mov	eax,TH_MORE
 	jmp	.out
+.f_unexpected:
+	mov	edx,10				; TH_FAIL, edx = the alert: unexpected_message,
+	jmp	.fail
+.f_overflow:
+	mov	edx,22				; record_overflow,
+	jmp	.fail
+.f_mac:
+	mov	edx,20				; bad_record_mac (RFC 5246 7.2.2)
 .fail:
 	mov	eax,TH_FAIL
 .out:

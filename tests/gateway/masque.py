@@ -61,9 +61,9 @@ def addresses():
     return ok, ok6
 
 
-def echo(fam, addr):
-    s = socket.socket(fam, socket.SOCK_DGRAM)
-    s.bind((addr, ECHO))
+def echo(s):
+    """(bound before okena starts: a datagram before the bind would draw an
+    ICMP unreachable, and the flow's answers would never come)"""
     while True:
         d, a = s.recvfrom(65536)
         s.sendto(b"echo:" + d, a)
@@ -233,9 +233,11 @@ def main():
     if not ok4:
         print("skip masque: cannot add an address to lo (run it under run_all's namespace)")
         return 0
-    threading.Thread(target=echo, args=(socket.AF_INET, V4), daemon=True).start()
-    if ok6:
-        threading.Thread(target=echo, args=(socket.AF_INET6, V6), daemon=True).start()
+    for fam, addr, ok in ((socket.AF_INET, V4, True), (socket.AF_INET6, V6, ok6)):
+        if ok:
+            e = socket.socket(fam, socket.SOCK_DGRAM)
+            e.bind((addr, ECHO))
+            threading.Thread(target=echo, args=(e,), daemon=True).start()
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-masque-"))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                     "-keyout", tmp / "k.pem", "-out", tmp / "c.pem", "-days", "2", "-subj", "/CN=masque.test",

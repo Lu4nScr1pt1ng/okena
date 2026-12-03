@@ -818,9 +818,13 @@ http 127.0.0.1:{TLS} {{
         def issued_ab():
             c = served("a.example.test")
             return c.issuer == ca_c.subject
+        def verified_ab():
+            # (the reload's old workers may take a connection or two more:
+            # verified once every new one has the new certificate)
+            return verified("a.example.test", cafile).startswith(b"HTTP/1.1 200") \
+                and verified("b.example.test", cafile).startswith(b"HTTP/1.1 200")
         check("the CA's certificate, after the order: served, verified for both names (a reload of its own)",
-              until(issued_ab, 15) and verified("a.example.test", cafile).startswith(b"HTTP/1.1 200")
-              and verified("b.example.test", cafile).startswith(b"HTTP/1.1 200"),
+              until(issued_ab, 15) and until(verified_ab, 5),
               (log.read_text()[-600:], [e for e in ST.log if e[0] != "post"][-8:]))
         v = [e[1] for e in ST.log if e[0] == "validated"]
         check("  each name proven over HTTP-01 on okena's port, the key authorization right",
