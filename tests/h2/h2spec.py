@@ -82,6 +82,10 @@ def backend():
                         return
                     buf += d
                 buf = buf[n:]
+                # (a backend's latency, as any has: h2spec's cases send the
+                # frames under test on a stream it takes as open; one ended
+                # first by an instant answer ignores them, a race under load)
+                time.sleep(0.02)
                 c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         except OSError:
             pass

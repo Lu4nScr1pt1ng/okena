@@ -64,11 +64,16 @@ def addresses():
     return ok, ok6
 
 
+ECHOED = {}     # (address, port) of each echo: datagrams it took (diagnostics)
+
+
 def echo(s):
     """(bound before okena starts: a datagram before the bind would draw an
     ICMP unreachable, and the flow's answers would never come)"""
+    me = s.getsockname()[:2]
     while True:
         d, a = s.recvfrom(65536)
+        ECHOED[me] = ECHOED.get(me, 0) + 1
         s.sendto(b"echo:" + d, a)
 
 
@@ -315,9 +320,10 @@ udp 127.0.0.1:{UDPR} {{ to pool viax; responses 1 }}
               head.startswith(b"HTTP/1.1 101") and b"Capsule-Protocol: ?1" in head and got == WANT,
               (head[:120], [len(g) for g in got]))
         if ok6:
+            before = ECHOED.get((V6, ECHO), 0)
             head, got = h1_tunnel("fd00%3A%3A99")
             check("  an IPv6 target, its colons as %3A", head.startswith(b"HTTP/1.1 101") and got == WANT,
-                  (head[:60], [len(g) for g in got]))
+                  (head[:60], [len(g) for g in got], "the echo took", ECHOED.get((V6, ECHO), 0) - before))
         status, got = h2_tunnel()
         check("HTTP/2 extended CONNECT (:protocol connect-udp): 200, the datagrams there and back",
               status == b"200" and got == WANT, (status, [len(g) for g in got]))

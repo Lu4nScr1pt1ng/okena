@@ -663,6 +663,11 @@ on_h_recv:
 	je	.closing
 	test	ecx,ecx
 	jz	.deliver
+	; a read of a backend let go meanwhile (h_upclose: a hedge won, say),
+	; completed before its cancel: not this exchange's, nor the next's (it
+	; read as the client's next request)
+	test	dword [rax+S_FLAGS],SF_UP_OPEN or SF_CACHED or SF_FILE or SF_IDEMS
+	jz	.out
 	cmp	r14,-5				; -EIO: a kTLS control record is next
 	jne	.deliver
 	h_rec
@@ -678,13 +683,22 @@ on_h_recv:
 .out:
 	ret
 
-on_h_send_c:
 on_h_send_u:
+	mov	[g_cur_sess],ebx		; (for quarantine.inc, should it crash)
+	call	sess_complete
+	jc	on_h_send_c.out
+	cmp	dword [rax+S_STATE],ST_CLOSING
+	je	on_h_send_c.closing
+	test	dword [rax+S_FLAGS],SF_UP_OPEN	; (a send to a backend let go: its
+	jz	on_h_send_c.out			; end is nobody's, as on_h_recv's)
+	jmp	on_h_send_c.sent
+on_h_send_c:
 	mov	[g_cur_sess],ebx		; (for quarantine.inc, should it crash)
 	call	sess_complete
 	jc	.out
 	cmp	dword [rax+S_STATE],ST_CLOSING
 	je	.closing
+.sent:
 	mov	r8d,ebx
 	shl	r8,H_SHIFT
 	add	r8,[g_http_base]
