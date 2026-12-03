@@ -5598,6 +5598,8 @@ qc_app_lost:
 .msd:
 	cmp	dword [r8+QST_KIND],QSK_REQ
 	je	.msd_again
+	cmp	dword [r8+QST_KIND],QSK_UREQ	; (our requests' responses: client.inc)
+	je	.msd_again
 	cmp	dword [r8+QST_KIND],QSK_DEC
 	je	.msd_again
 	cmp	dword [r8+QST_KIND],QSK_ENC

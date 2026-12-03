@@ -870,6 +870,25 @@ def via_h3():
         check("protocol h3: a server that never answers: 502 at the connect timeout", st == 502 and 0.8 < t < 3, (st, t))
         st, t = down("/bad/x")
         check("protocol h3: a certificate not for its name: 502 at once", st == 502 and t < 1, (st, t))
+        def lossy(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", H3DOWN, timeout=30)
+            c.request(method, path, body=body, headers={"Host": "h3.test"})
+            r = c.getresponse()
+            d = r.read()
+            c.close()
+            return r.status, d
+        t0 = time.monotonic()
+        ok = []
+        for i in range(4):
+            n = 300_000 + i
+            st, d = lossy("GET", f"/loss/big/{n}")
+            ok.append(st == 200 and d == bytes(random.Random(n).randbytes(n)))
+        up = os.urandom(300_000)
+        st, d = lossy("POST", "/loss/up", up)
+        ok.append(st == 200 and d == hashlib.md5(up).hexdigest().encode())
+        check("protocol h3: a tenth of the datagrams lost each way: 4 downloads and an upload of 300 KB intact",
+              all(ok), ok)
+        check("  and in good time", time.monotonic() - t0 < 20, f"{time.monotonic() - t0:.1f} s")
         st, hd, b = ask("GET", "/viah3/after")
         check("protocol h3: fine after those", st == 200, st)
     except Exception as e:
@@ -935,6 +954,7 @@ http 127.0.0.1:{VIAH3} {{
 }}
 http 127.0.0.1:{H3DOWN} {{
     route /bad/* {{ to pool h3badname }}
+    route /loss/* {{ to pool h3loss }}
     route /* {{ to pool h3down }}
 }}
 pool h3down {{
@@ -942,6 +962,11 @@ pool h3down {{
     connect timeout=1s
     tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
     server 127.0.0.1:{BASE + 9}
+}}
+pool h3loss {{
+    protocol h3
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{RELAY}
 }}
 pool h3badname {{
     protocol h3

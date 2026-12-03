@@ -183,6 +183,10 @@ qsend_all:
 	xor	edx,edx
 @@:
 	mov	rcx,[r15+QC_QREQ+rdx*8]
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's requests are its
+	jz	.req				; entries: QC_QSTM)
+	mov	rcx,[r15+QC_QSTM+rdx*8]
+.req:
 	mov	[rax+QE_QSEND+rdx*8],rcx
 	inc	edx
 	cmp	edx,QST_W
