@@ -23,7 +23,8 @@
 ; the entry goes once the request is all acknowledged and the response
 ; ended (or the session left: RESET_STREAM, STOP_SENDING).
 
-H3U_PER		:= 2				; connections a server
+H3U_PER		:= 8				; connections a server at most (the pool's
+						; connections=, 2 by default)
 H3U_WAIT_MAX	:= 128				; requests waiting for one to connect
 QSK_UREQ	:= 8				; a stream entry: one of our requests (client.inc)
 
@@ -79,6 +80,7 @@ bss
 	align 4
 	g_h3u		rd MAX_SERVERS * H3U_PER	; UC session + 1, a server's slots
 	g_h3ug		rd MAX_SERVERS * H3U_PER	; their generations
+	g_h3ulim	dd ?			; the pool's connections= (h3u_connect)
 end bss
 
 ; reg = a requesting session's U3 area (session in sreg, its low 32 bits),
@@ -133,12 +135,22 @@ h3u_connect:
 	rep	stosq
 	mov	rax,[r15+H_BUF]
 	mov	qword [rax+HB_U3Q+Q_CLEN],-1
+	mov	eax,[r12+S_POOL]
+	imul	rax,rax,PL_SIZE
+	mov	eax,[g_pools+rax+PL_QCONNS]
+	mov	[g_h3ulim],eax
 	mov	edi,r13d
-	call	h3u_find
+	xor	esi,esi
+	call	h3u_find			; one with room
 	cmp	edi,NIL
 	jne	.attach
 	mov	edi,r13d
-	call	h3u_new
+	call	h3u_new				; another, up to connections=
+	cmp	edi,NIL
+	jne	.attach
+	mov	edi,r13d
+	mov	esi,1
+	call	h3u_find			; the least loaded: waits for a stream there
 	cmp	edi,NIL
 	je	.no_uc
 .attach:
@@ -186,11 +198,18 @@ h3u_connect:
 	pop	r12
 	jmp	http_connect_failed
 
-; edi = server: edi = one of its UCs with room for another request, or NIL
+; edi = server, esi = 0: edi = one of its UCs with room for another
+; request, or NIL; esi = 1: the least loaded of those alive (its requests
+; take turns for its streams), or NIL
 h3u_find:
 	push	rbx
 	push	r12
 	push	r13
+	push	rbp
+	push	r14
+	mov	ebp,esi
+	mov	r14d,NIL			; (the least loaded so far, its load in
+	mov	dword [rsp-8],-1		; the red zone)
 	imul	r12d,edi,H3U_PER
 	mov	r13d,H3U_PER
 .slot:
@@ -217,6 +236,14 @@ h3u_find:
 	cmp	dword [rdx+QC_STATE],QCS_CLOSING
 	je	.next
 	mov	r8d,[rdx+QCC_W+W3_LOAD]
+	test	ebp,ebp
+	jz	.room
+	cmp	r8d,[rsp-8]			; any: the least loaded
+	jae	.next
+	mov	[rsp-8],r8d
+	mov	r14d,ebx
+	jmp	.next
+.room:
 	cmp	dword [rdx+QCC_W+W3_READY],0
 	je	.connecting
 	mov	rax,[rdx+QC_MAXS_PEER]		; its streams at most (those it allows past
@@ -237,8 +264,10 @@ h3u_find:
 	inc	r12d
 	dec	r13d
 	jnz	.slot
-	mov	edi,NIL
+	mov	edi,r14d			; (NIL unless any)
 .out:
+	pop	r14
+	pop	rbp
 	pop	r13
 	pop	r12
 	pop	rbx
@@ -252,15 +281,33 @@ h3u_new:
 	push	r13
 	mov	r13d,edi
 	imul	r12d,edi,H3U_PER
-	mov	ecx,H3U_PER
-@@:
-	cmp	dword [g_h3u+r12*4],0
-	je	@f
+	mov	ecx,[g_h3ulim]			; (the pool's connections=)
+	test	ecx,ecx
+	jz	.none
+.slot:
+	mov	eax,[g_h3u+r12*4]		; free, or its connection going (closing,
+	test	eax,eax				; gone): taken over
+	jz	.free
+	dec	eax
+	mov	edx,eax
+	shl	rax,S_SHIFT
+	add	rax,[g_sess_base]
+	mov	r8d,[g_h3ug+r12*4]
+	cmp	[rax+S_GEN],r8d
+	jne	.free
+	cmp	dword [rax+S_STATE],ST_OPEN
+	jne	.free
+	shl	rdx,HB_SHIFT
+	add	rdx,[g_hbuf_base]
+	cmp	dword [rdx+QC_STATE],QCS_CLOSING
+	je	.free
+	test	dword [rdx+QC_FLAGS],QF_CLOSE
+	jnz	.free
 	inc	r12d
 	dec	ecx
-	jnz	@b
+	jnz	.slot
 	jmp	.none
-@@:
+.free:
 	mov	edi,ebx
 	mov	esi,r13d
 	call	qcc_new
@@ -420,10 +467,14 @@ h3u_gone:
 	jz	.out
 	push	r12
 	push	r13
-	mov	eax,[r15+QCC_W+W3_SLOT]		; out of the registry
-	test	eax,eax
+	mov	eax,[r15+QCC_W+W3_SLOT]		; out of the registry (unless its slot
+	test	eax,eax				; went to another already)
 	jz	@f
+	lea	ecx,[rbx+1]
+	cmp	[g_h3u+rax*4-4],ecx
+	jne	.slot_gone
 	mov	dword [g_h3u+rax*4-4],0
+.slot_gone:
 	mov	dword [r15+QCC_W+W3_SLOT],0
 @@:
 	xor	r12d,r12d
@@ -969,6 +1020,8 @@ h3u_stream_out:
 	mov	[rdi+TX_MAXSD],rax
 	lea	rax,[r12+HB_U3TX-HB_U3]
 	mov	[rdi+TX_RING],rax
+	cmp	dword [r15+QC_HQ],0		; hq-interop: "GET /path" and FIN
+	jne	.hq_request
 	; HEADERS: the request's head encoded (QPACK) after a room for its frame
 	; header
 	mov	rsi,[r12+U3_PP]
@@ -989,6 +1042,50 @@ h3u_stream_out:
 	add	[r12+U3_PP],rax
 	sub	[r12+U3_PL],eax
 	or	dword [r12+U3_F],U3F_HEAD
+	call	.sendable
+	jmp	.chunk
+.hq_request:
+	mov	rsi,[r12+U3_PP]			; the request line's target: between
+	mov	ecx,[r12+U3_PL]			; its first two spaces
+	xor	edx,edx
+@@:
+	cmp	edx,ecx
+	jae	.failed_send
+	cmp	byte [rsi+rdx],' '
+	je	@f
+	inc	edx
+	jmp	@b
+@@:
+	inc	edx
+	mov	r9d,edx				; the target's start
+@@:
+	cmp	edx,ecx
+	jae	.failed_send
+	cmp	byte [rsi+rdx],' '
+	je	@f
+	inc	edx
+	jmp	@b
+@@:
+	sub	edx,r9d
+	jz	.failed_send
+	cmp	edx,U3HB_CAP - 16
+	ja	.failed_send
+	lea	rdi,[r12+HB_U3HB-HB_U3]
+	mov	dword [rdi],'GET '
+	add	rdi,4
+	push	rsi
+	lea	rsi,[rsi+r9]
+	mov	ecx,edx
+	rep	movsb
+	pop	rsi
+	mov	word [rdi],0x0A0D
+	add	rdi,2
+	lea	rsi,[r12+HB_U3HB-HB_U3]
+	mov	rcx,rdi
+	sub	rcx,rsi
+	call	h3tx_put
+	mov	dword [r12+U3_PL],0		; (all of it said: a body has no place in
+	or	dword [r12+U3_F],U3F_HEAD or U3F_FINISH	; HTTP/0.9)
 	call	.sendable
 	jmp	.chunk
 .failed_send:
@@ -1395,6 +1492,8 @@ h3u_resp_bytes:
 	cmp	byte [g_uph3+rbx],0
 	je	.ok
 	u3_at	r14, rbx
+	cmp	dword [r15+QC_HQ],0		; hq-interop: the bytes are the body
+	jne	.hq
 .byte:
 	test	rbp,rbp
 	jz	.ok
@@ -1474,6 +1573,14 @@ h3u_resp_bytes:
 	jne	.byte
 	mov	qword [r12+QST_FTYPE],-1
 	jmp	.byte
+.hq:
+	call	h3u_hq_head
+	mov	r13,r13
+	mov	ecx,ebp
+	call	h3u_body
+	jc	.excessive
+	add	[r14+HB_U3Q-HB_U3+Q_PEND],ebp
+	jmp	.ok
 .excessive:
 	mov	qword [r15+QC_ERR],H3E_EXCESSIVE
 	jmp	.app_error
@@ -1516,6 +1623,10 @@ h3u_resp_end:
 	cmp	byte [g_uph3+rbx],0
 	je	.ok
 	u3_at	r14, rbx
+	cmp	dword [r15+QC_HQ],0		; (hq-interop: a head even for nothing)
+	je	@f
+	call	h3u_hq_head
+@@:
 	cmp	qword [r12+QST_FTYPE],-1	; ended within a frame, or with no head
 	jne	.error
 	test	dword [r14+U3_F],U3F_RHEAD
@@ -1548,6 +1659,29 @@ h3u_resp_end:
 	pop	rbx
 	ret
 .last	db '0',13,10,13,10
+
+; r12 = a request's stream entry, r14 = its session's U3 area: an
+; hq-interop response's head, once (HTTP/0.9 has none: 200, its length
+; unknown, chunk-framed)
+h3u_hq_head:
+	test	dword [r14+U3_F],U3F_RHEAD
+	jnz	.out
+	or	dword [r14+U3_F],U3F_RHEAD or U3F_CHUNKED
+	mov	dword [r12+QST_PHASE],1
+	push	rsi
+	push	rcx
+	push	r14
+	add	r14,HB_U3Q - HB_U3
+	lea	rsi,[.head]
+	mov	ecx,.head_len
+	call	h3u_q_put
+	pop	r14
+	pop	rcx
+	pop	rsi
+.out:
+	ret
+.head	db 'HTTP/1.1 200 OK',13,10,'transfer-encoding: chunked',13,10,13,10
+.head_len = $ - .head
 
 ; r14 = a requesting session's U3 area, r13/ecx = body bytes: to its queue
 ; (a chunk of them when it goes chunk-framed); the receive parked there gets

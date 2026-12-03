@@ -152,12 +152,13 @@ enumdef e_tlsver, '1.2', '1.3'
 enumdef e_reload, 'on-change', 'signal'
 enumdef e_profile, 'balanced', 'latency', 'throughput', 'memory-lean'
 enumdef e_alpn, 'h2', 'http/1.1'
-enumdef e_proto, 'h1', 'h2', 'h3', 'fastcgi'
+enumdef e_proto, 'h1', 'h2', 'h3', 'hq', 'fastcgi'
 
 keysdef k_alog, 'trust', T_ANY
 keysdef k_errors, 'file', T_ANY
 keysdef k_maint, 'file', T_ANY, 'retry', T_DURATION, 'allow', T_ANY, 'except', T_ANY
 keysdef k_metrics, 'token', T_ANY
+keysdef k_proto, 'connections', T_UINT
 keysdef k_cdnloop, 'max', T_ANY
 keysdef k_bird, 'protocol', T_ANY, 'pool', T_ANY
 keysdef k_gateway, 'class', T_ANY, 'dir', T_ANY, 'api', T_ANY, 'token', T_ANY, 'ca', T_ANY, 'name', T_ANY, 'ingress', T_ANY, 'http', T_UINT, 'https', T_UINT, 'ingress_default', e_onoff, 'address', T_ANY, 'publish_service', T_ANY
@@ -266,6 +267,7 @@ dirdef DIR_BUSY_POLL, 'busy_poll',   M_OKENA,   0,           F_UNIQUE, 1, 1, T_D
 dirdef DIR_TICKET_KEYS, 'ticket_keys', M_OKENA, 0,       F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
 dirdef DIR_QUIC_SID, 'quic_server_id', M_OKENA, 0,      F_UNIQUE or F_KEYS_BLOCK, 1, 1, T_NAME, T_NONE, k_quic_sid
 dirdef DIR_QUIC_CC, 'quic_cc',     M_OKENA,   0,           F_UNIQUE, 1, 1, e_quic_cc, T_NONE, 0
+dirdef DIR_KEYLOG, 'keylog',      M_OKENA,   0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
 dirdef DIR_DRAIN, 'drain',       M_OKENA,   0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_drain
 dirdef DIR_LKEYS, 'rate_limit_keys', M_OKENA, 0,    F_UNIQUE, 1, 1, T_COUNT, T_NONE, 0
 dirdef DIR_IDEMSTORE, 'idempotency_store', M_OKENA, 0, F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_idemstore
@@ -390,7 +392,7 @@ dirdef DIR_HEALTH, 'health',      M_POOL,    0,           F_UNIQUE or F_KEYS_BLO
 dirdef DIR_UPTLS, 'tls',         M_POOL,    0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_uptls
 dirdef DIR_PHOST, 'host',       M_POOL,    0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
 dirdef DIR_PZONE, 'zone',       M_POOL,    0,           F_UNIQUE, 1, 1, e_pzone, T_NONE, k_pzone
-dirdef DIR_PROTOCOL, 'protocol', M_POOL,    0,           F_UNIQUE, 1, 1, e_proto, T_NONE, 0
+dirdef DIR_PROTOCOL, 'protocol', M_POOL,    0,           F_UNIQUE, 1, 1, e_proto, T_NONE, k_proto
 dirdef DIR_MODE, 'mode',         M_TCP or M_UDP, 0,      F_UNIQUE, 1, 1, e_listen_mode, T_NONE, k_mode
 dirdef DIR_XDP, 'xdp',           M_OKENA,   0,           F_UNIQUE, 1, 8, T_ANY, T_ANY, 0
 dirdef DIR_XDROP, 'drop',        M_OKENA,   0,           0, 1, 64, T_ANY, T_ANY, 0

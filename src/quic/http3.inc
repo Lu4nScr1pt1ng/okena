@@ -699,6 +699,10 @@ qc_app_frame:
 	je	.reset_stream
 	cmp	rax,5
 	je	.stop_sending
+	cmp	rax,7				; NEW_TOKEN: to a client only
+	jne	.violation
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	.new_token
 	jmp	.violation
 .stream:
 	mov	dword [r12+QP_ACKEL],1

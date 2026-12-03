@@ -1728,7 +1728,7 @@ backends (`connect max=`).
 ```nginx
 pool grpc {
     server 10.0.2.10:9000
-    protocol h2                         # h1 (default) | h2 | h3 | fastcgi
+    protocol h2                         # h1 (default) | h2 | h3 | hq | fastcgi
     tls {
         trust /etc/okena/internal-ca.pem
         sni api.internal
@@ -1760,8 +1760,11 @@ speak any protocol; a backend's trailers reach HTTP/2 clients as trailers and
 HTTP/1.1 clients after the last chunk.
 
 `protocol h3` speaks HTTP/3 over QUIC to the servers (UDP, same port
-numbers as written): at most 2 connections a server in each worker, each
-carrying as many requests at once as the server allows. It needs `tls`
+numbers as written): 2 connections a server in each worker (`protocol h3
+connections=N`, 1 to 8), each carrying as many requests at once as the
+server allows; past that, requests wait their turn on the least loaded one.
+`protocol hq` is the same with hq-interop (HTTP/0.9: GET only, the answer
+200 with its bytes), for QUIC test servers. It needs `tls`
 (QUIC is always encrypted; the certificate is checked as for any TLS
 pool, `verify off` included), and the pool's connect timeout bounds the
 handshake. A server's Retry is followed (its token taken); a Version
@@ -2037,6 +2040,7 @@ okena {
 | `local_ca DIR` | /var/lib/okena/ca | the development CA |
 | `ech NAME KEYFILE...` | | Encrypted Client Hello |
 | `quic_cc cubic\|bbr` | cubic | QUIC congestion control |
+| `keylog FILE` | | TLS secrets of okena's own QUIC client connections (`protocol h3`/`hq` pools), NSS key log lines (Wireshark reads them); opened at start, for debugging only |
 | `quic_server_id HEX` | | QUIC-LB server ID |
 | `fleet ADDR...` | | other instances' metrics addresses, for `okena purge` (they must share the metrics token) |
 | `cdn_loop NAME [max=N]` | | loop detection between caches (RFC 8586) |

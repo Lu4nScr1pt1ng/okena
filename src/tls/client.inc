@@ -25,6 +25,7 @@ bss
 	g_tlsc_tktlen	dd ?		; its length (0: none offered),
 	g_tlsc_tktage	dd ?		; its obfuscated age,
 	g_tlsc_early	dd ?		; 1: early_data offered with it
+	g_tlsc_hq	dd ?		; QUIC: ALPN hq-interop (HTTP/0.9) instead of h3
 end bss
 
 TC_X25519_SK	:= 0				; ephemeral private keys
@@ -161,7 +162,13 @@ tlsc_client_hello:
 	ch_lit 0x00,0x10,0x00,0x0B,0x00,0x09,0x08,'h','t','t','p','/','1','.','1'
 	jmp	.alpn_done
 .alpn_h3:
+	cmp	dword [g_tlsc_hq],0
+	jne	.alpn_hq
 	ch_lit 0x00,0x10,0x00,0x05,0x00,0x03,0x02,'h','3'
+	jmp	.alpn_qtp
+.alpn_hq:
+	ch_lit 0x00,0x10,0x00,0x0D,0x00,0x0B,0x0A,'h','q','-','i','n','t','e','r','o','p'
+.alpn_qtp:
 	mov	word [rdi],0x3900		; quic_transport_parameters (57)
 	mov	eax,[g_tlsc_qtplen]
 	xchg	al,ah

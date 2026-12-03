@@ -1,11 +1,73 @@
 #!/bin/bash
-# The interop runner's entry point (server role only): TESTCASE picks the
-# configuration; a case okena does not support exits 127.
+# The interop runner's entry point: TESTCASE picks the configuration; a case
+# okena does not support exits 127.
+#
+# As a client okena is a local proxy: an HTTP/1.1 listener on loopback whose
+# pool speaks hq-interop (or HTTP/3) to the server, curl fetching REQUESTS
+# through it into /downloads; the runner's pcap sees the QUIC side only.
 set -e
 /setup.sh
 
+if [ "$ROLE" = "client" ]; then
+	PROTO=hq
+	IDLE=""
+	EACH=0
+	case "$TESTCASE" in
+		handshake|transfer|multiplexing|retry|longrtt|blackhole|transferloss| \
+		transfercorruption|goodput|crosstraffic|ipv6|rebind-port|rebind-addr| \
+		amplificationlimit) ;;
+		http3) PROTO=h3 ;;
+		resumption|zerortt) IDLE="idle=1s" ;;	# the first file, then a new connection
+		multiconnect|handshakeloss|handshakecorruption) EACH=1 ;;	# a connection each
+		*) echo "test case $TESTCASE not supported"; exit 127 ;;
+	esac
+	/wait-for-it.sh sim:57832 -s -t 30
+	set -- $REQUESTS
+	HOSTPORT=$(echo "$1" | sed -E 's#^https://([^/]+)/.*#\1#')
+	HOST=${HOSTPORT%:*}
+	cat > /okena.conf <<EOC
+okena { workers 1; keylog ${SSLKEYLOGFILE:-/dev/null} }
+pool srv {
+	protocol $PROTO connections=1
+	connect timeout=60s $IDLE		# (a handshake through heavy loss takes long)
+	tls { verify off; sni $HOST }
+	server $HOSTPORT
+}
+http 127.0.0.1:8080 {
+	timeout { response 300s; body_idle 120s }
+	route /* { to pool srv }
+}
+EOC
+	start() { okena -c /okena.conf & OK=$!; /wait-for-it.sh -q -t 10 127.0.0.1:8080; }
+	fetch() {	# fetch URL...: in parallel, into /downloads
+		local a=()
+		for u in "$@"; do
+			p="/${u#https://*/}"
+			a+=(-o "/downloads/$(basename "$p")" "http://127.0.0.1:8080$p")
+		done
+		curl -sf --parallel --parallel-immediate --parallel-max 100 -H "Host: $HOST" "${a[@]}"
+	}
+	rc=0
+	if [ "$EACH" = 1 ]; then
+		for u in "$@"; do
+			start
+			fetch "$u" || rc=1
+			kill $OK; wait $OK || true
+		done
+		exit $rc
+	fi
+	start
+	if [ -n "$IDLE" ]; then
+		fetch "$1" || rc=1
+		shift
+		sleep 2				# its connection closes idle (the ticket kept)
+	fi
+	[ $# -gt 0 ] && { fetch "$@" || rc=1; }
+	kill $OK; wait $OK || true
+	exit $rc
+fi
+
 if [ "$ROLE" != "server" ]; then
-	echo "okena is a server only"
 	exit 127
 fi
 

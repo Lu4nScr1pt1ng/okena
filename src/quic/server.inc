@@ -5494,6 +5494,8 @@ qc_cc_acked:
 ; r15 = connection: the next datagram size to try on this path (RFC 9000
 ; 14.3): none past what the client takes. Keeps all but rax.
 qc_mtu_next:
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (we are its client: requests and ACKs,
+	jnz	.none				; small; the server probes its own way)
 	push	rcx
 	xor	ecx,ecx
 .step:

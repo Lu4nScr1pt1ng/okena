@@ -330,12 +330,16 @@ qcc_new:
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
 	add	rcx,rax
+	mov	eax,[rcx+PL_HQ]			; hq-interop: HTTP/0.9, no control streams
+	mov	[g_tlsc_hq],eax
+	mov	[r15+QC_QT+QT_HQ],eax
 	lea	rdi,[r15+QCC_TC]
 	lea	rsi,[r15+QCC_SCR]
 	mov	rdx,[rcx+PL_TLS_SNI]
 	mov	ecx,[rcx+PL_TLS_SNILEN]
 	call	tlsc_client_hello
 	mov	dword [g_tlsc_quic],0
+	mov	dword [g_tlsc_hq],0
 	mov	dword [g_tlsc_tktlen],0
 	mov	dword [g_tlsc_early],0
 	push	rax
@@ -508,6 +512,12 @@ qcc_crypto_in:
 	xor	ecx,ecx
 	call	quic_keys
 	or	dword [r15+QC_FLAGS],QF_HELLO
+	lea	rdi,[kl_che]
+	lea	rsi,[r15+QCC_TC+TC_CHT]
+	call	qcc_keylog
+	lea	rdi,[kl_she]
+	lea	rsi,[r15+QCC_TC+TC_SHT]
+	call	qcc_keylog
 	jmp	.ok
 .flight:
 	; Handshake: the server's flight whole (it ends on its Finished)?
@@ -565,6 +575,12 @@ qcc_crypto_in:
 	mov	edx,[r15+QC_VER]
 	xor	ecx,ecx
 	call	quic_keys
+	lea	rdi,[kl_c0]
+	lea	rsi,[r15+QCC_TC+TC_QCAP]
+	call	qcc_keylog
+	lea	rdi,[kl_s0]
+	lea	rsi,[r15+QCC_TC+TC_QSAP]
+	call	qcc_keylog
 	lea	rdi,[r15+QCC_NSTBM]		; (the scratch now: 1-RTT CRYPTO, tickets)
 	xor	eax,eax
 	mov	ecx,QCC_NSTCAP / 8 / 8
@@ -1013,6 +1029,9 @@ qcc_early_setup:
 	mov	edx,[r15+QC_VER]
 	xor	ecx,ecx
 	call	quic_keys
+	lea	rdi,[kl_cet]
+	lea	rsi,[r15+QCC_TC+TC_CET]
+	call	qcc_keylog
 	mov	ecx,[r12+QTK_TPLEN]
 	mov	[r15+QC_QT+QT_TPCLEN],ecx
 	lea	rsi,[r12+QTK_TP]
@@ -1181,6 +1200,102 @@ qcc_early_refused:
 	pop	r12
 	pop	rbx
 	ret
+
+; keylog FILE (okena { }): our client connections' TLS secrets, NSS key log
+; lines (what Wireshark reads), so their packets can be read. Opened by the
+; supervisor before the workers start; each line one write (O_APPEND).
+bss
+	g_keylog_fd1	dd ?			; its fd + 1, 0 none
+end bss
+
+; supervisor, before the workers: the file, if one is named
+keylog_open:
+	cmp	byte [g_plan_keylog],0
+	je	.out
+	cmp	dword [g_keylog_fd1],0
+	jne	.out				; (once: a reload keeps it)
+	mov	edi,AT_FDCWD
+	lea	rsi,[g_plan_keylog]
+	mov	edx,O_WRONLY or O_APPEND or O_CREAT
+	mov	r10d,0600o
+	mov	eax,SYS_openat
+	syscall
+	test	eax,eax
+	js	.failed
+	inc	eax
+	mov	[g_keylog_fd1],eax
+.out:
+	ret
+.failed:
+	call	log_begin
+	out_lit 'keylog: cannot open the file; no secrets are written'
+	call	log_end
+	ret
+
+; r15 = a client connection, rdi = a label (C string), rsi = its secret
+; (32 bytes): a line "LABEL <client random> <secret>", in hex
+qcc_keylog:
+	cmp	dword [g_keylog_fd1],0
+	je	.out
+	push	rbx
+	push	r12
+	sub	rsp,232
+	mov	r12,rsi
+	mov	rbx,rsp
+	mov	rsi,rdi
+@@:
+	lodsb
+	test	al,al
+	jz	@f
+	mov	[rbx],al
+	inc	rbx
+	jmp	@b
+@@:
+	mov	byte [rbx],' '
+	inc	rbx
+	lea	rsi,[r15+QCC_TC+TC_RANDOM]
+	call	.hex
+	mov	byte [rbx],' '
+	inc	rbx
+	mov	rsi,r12
+	call	.hex
+	mov	byte [rbx],10
+	inc	rbx
+	mov	edi,[g_keylog_fd1]
+	dec	edi
+	mov	rsi,rsp
+	mov	rdx,rbx
+	sub	rdx,rsp
+	mov	eax,SYS_write
+	syscall
+	add	rsp,232
+	pop	r12
+	pop	rbx
+.out:
+	ret
+; rsi = 32 bytes: 64 hex digits at rbx
+.hex:
+	mov	ecx,32
+@@:
+	movzx	eax,byte [rsi]
+	inc	rsi
+	mov	edx,eax
+	shr	eax,4
+	and	edx,15
+	movzx	eax,byte [.digits+rax]
+	movzx	edx,byte [.digits+rdx]
+	mov	[rbx],al
+	mov	[rbx+1],dl
+	add	rbx,2
+	dec	ecx
+	jnz	@b
+	ret
+.digits	db '0123456789abcdef'
+kl_che	db 'CLIENT_HANDSHAKE_TRAFFIC_SECRET',0
+kl_she	db 'SERVER_HANDSHAKE_TRAFFIC_SECRET',0
+kl_c0	db 'CLIENT_TRAFFIC_SECRET_0',0
+kl_s0	db 'SERVER_TRAFFIC_SECRET_0',0
+kl_cet	db 'CLIENT_EARLY_TRAFFIC_SECRET',0
 
 ; A Version Negotiation to one of our connections (RFC 9000 6.2): rsi =
 ; the packet, rdx = the datagram's end. Before the server answered, and

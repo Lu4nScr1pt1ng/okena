@@ -271,7 +271,9 @@ PL_H_SLEN	:= PL_CWARM + 44	; d
 PL_H_MATCH	:= PL_CWARM + 48	; q: `match=`: what the answer must hold (http: its body)
 PL_H_MLEN	:= PL_CWARM + 56	; d
 PL_H3		:= PL_CWARM + 60	; d: 1 when its backends speak HTTP/3 (`protocol h3`: quic/client.inc)
-PL_SIZE		:= PL_CWARM + 64		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
+PL_HQ		:= PL_CWARM + 64	; d: 1 for hq-interop (`protocol hq`: HTTP/0.9 over QUIC)
+PL_QCONNS	:= PL_CWARM + 68	; d: QUIC connections a server, each worker (`connections=`)
+PL_SIZE		:= PL_CWARM + 72		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
 assert PL_TLS_ANCHOR <= PL_H2
 
 ; Server
@@ -330,6 +332,7 @@ bss
 	g_plan_mpush	dd ?		; `metrics_push`: its destination + 1, 0 none (mpush.inc)
 	g_plan_mods	dd ?		; a route has `handler` (modules.inc)
 	g_plan_h3u	dd ?		; pools with `protocol h3` (quic/client.inc)
+	g_plan_keylog	rb 256		; keylog FILE (a C string; empty: none)
 	g_plan_mpevery	dd ?		; and its period, seconds
 	g_plan_tuns	dd ?
 	g_tuns:		rb TNL_SIZE * MAX_TUNS
@@ -449,6 +452,7 @@ plan_compile:
 	mov	dword [g_hh_npend],0
 	mov	dword [g_rh_npend],0
 	mov	dword [g_plan_h3u],0		; (pools that speak HTTP/3, counted below)
+	mov	byte [g_plan_keylog],0
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
 	mov	qword [g_plan_drain_timeout],DEFAULT_DRAIN_US
 	mov	dword [g_plan_idkeys],ID_DEF_KEYS
@@ -863,11 +867,25 @@ compile_settings:
 	lea	rcx,[dir_table + D_SIZE*DIR_QUIC_CC]
 	cmp	rax,rcx
 	je	.quic_cc
+	lea	rcx,[dir_table + D_SIZE*DIR_KEYLOG]
+	cmp	rax,rcx
+	je	.keylog
 	lea	rcx,[dir_table + D_SIZE*DIR_TICKET_KEYS]
 	cmp	rax,rcx
 	jne	.advance
 	mov	rdi,rbx
 	call	compile_ticket_keys
+	jmp	.advance
+.keylog:
+	; keylog FILE: TLS secrets of our QUIC client connections (NSS key log)
+	mov	rax,[rbx+N_ARGS]
+	mov	rsi,[rax+A_VAL]
+	mov	ecx,[rax+A_VLEN]
+	cmp	ecx,255
+	ja	.advance
+	lea	rdi,[g_plan_keylog]
+	rep	movsb
+	mov	byte [rdi],0
 	jmp	.advance
 .quic_cc:
 	; quic_cc cubic|bbr: for connections made from now on
@@ -3807,6 +3825,7 @@ plan_bad_connect:
 	jmp	exit_process
 
 cstring str_key_idle, 'idle',0
+cstring str_key_connections, 'connections',0
 cstring str_key_warm, 'warm',0
 cstring str_key_rate, 'rate',0
 
@@ -3931,9 +3950,30 @@ compile_pool:
 	jmp	.advance
 @@:
 	cmp	byte [rax+1],'3'
+	je	.proto_quic
+	cmp	byte [rax+1],'q'
 	jne	@f
+	mov	dword [r13+PL_HQ],1		; hq: HTTP/0.9 over QUIC (hq-interop)
+.proto_quic:
 	mov	dword [r13+PL_H3],1
 	inc	dword [g_plan_h3u]
+	mov	dword [r13+PL_QCONNS],2		; connections=: a server's QUIC connections
+	push	rbx				; in each worker (1-8)
+	mov	rdi,rbx
+	lea	rsi,[str_key_connections]
+	call	node_option
+	pop	rbx
+	test	rax,rax
+	jz	.advance
+	mov	rdi,[rax+A_VAL]
+	mov	esi,[rax+A_VLEN]
+	call	parse_decimal			; rax
+	jc	plan_bad_qconns
+	test	rax,rax
+	jz	plan_bad_qconns
+	cmp	rax,8
+	ja	plan_bad_qconns
+	mov	[r13+PL_QCONNS],eax
 	jmp	.advance
 @@:
 	cmp	byte [rax+1],'2'
@@ -4750,6 +4790,13 @@ compile_pool:
 	pop	r12
 	pop	rbx
 	ret
+
+plan_bad_qconns:
+	call	log_begin
+	out_lit 'protocol h3|hq connections=N: 1 to 8 (a server''s QUIC connections in each worker)'
+	call	log_end
+	mov	edi,EXIT_CONFIG
+	jmp	exit_process
 
 plan_bad_h3tls:
 	call	log_begin

@@ -175,6 +175,7 @@ supervisor_main:
 	call	spawn_keys
 	call	jwks_wait
 	call	addon_wait_ready
+	call	keylog_open			; (keylog FILE: the workers inherit it)
 	xor	ebx,ebx
 .spawn_all:
 	mov	edi,ebx
