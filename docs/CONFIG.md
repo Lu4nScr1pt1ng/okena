@@ -1014,6 +1014,30 @@ blocking, no retransmission, as UDP is. A datagram too large for the path's
 packets goes as a capsule instead of being lost. Other requests on the route
 go to its `to`, or get 405.
 
+The other way round, okena can send a `udp` listener's traffic through a
+MASQUE proxy: `masque POOL` on the listener's pool names a `protocol h3`
+pool, the proxy.
+
+```nginx
+pool dns   { server 9.9.9.9:53; masque relay }
+pool relay { server proxy.example:443; protocol h3; tls { sni proxy.example } }
+udp :53    { to pool dns; responses 1 }
+```
+
+Each flow gets an extended CONNECT (`:protocol connect-udp`) on a QUIC
+connection to the proxy, for the server the pool picked, at
+`/.well-known/masque/udp/{target_host}/{target_port}/` (`masque relay
+path=/my/{target_host}/{target_port}/` for another template; an IPv6
+address's colons as `%3A`). Its `:authority` is the relay pool's `host`, else
+its `sni`, else its server's name. The first datagrams wait for the proxy's
+2xx (four at most); then they travel as QUIC DATAGRAM frames, and the
+proxy's come back to the client from the listening socket, counting as the
+backend's answers (`responses N`). A flow's end resets its stream; a stream
+refused or reset, or its connection lost, makes the next datagram open
+another. Datagrams the proxy sends as capsules (only those too large for a
+packet) are not read, and the pool's health checks still probe its servers
+directly.
+
 ### Handler modules: code of your own, in okena
 
 For an answer no configuration can give (computed from the request, from data

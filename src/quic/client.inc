@@ -205,8 +205,8 @@ qcc_sockets:
 	xor	eax,eax
 	ret
 
-; edi = the session asking, esi = a server (g_servers index): a new client
-; connection to it, its ClientHello on its way. eax = its session, NIL when
+; edi = the listener it is counted on, esi = a server (g_servers index), edx
+; = its pool: a new client connection to it, its ClientHello on its way. eax = its session, NIL when
 ; none could be made (no slot, no socket of the family, a handshake that
 ; could not start).
 qcc_new:
@@ -216,7 +216,8 @@ qcc_new:
 	push	r14
 	push	r15
 	push	rbp
-	mov	r12d,edi			; the asking session
+	mov	r12d,edx			; its pool
+	mov	r14d,edi			; and listener
 	imul	r13,rsi,SV_SIZE
 	lea	rax,[g_servers]
 	add	r13,rax				; the server
@@ -233,11 +234,7 @@ qcc_new:
 	cmp	eax,NIL
 	je	.none
 	mov	ebx,eax
-	mov	eax,r12d			; counted on its listener, its pool's
-	shl	rax,S_SHIFT
-	add	rax,[g_sess_base]
-	mov	r14,rax				; (the asking session)
-	mov	ecx,[r14+S_LST]
+	mov	ecx,r14d			; counted on its listener
 	inc	dword [g_ls_active+rcx*4]
 	inc	dword [g_active]
 	sess_ptr
@@ -245,8 +242,7 @@ qcc_new:
 	mov	dword [rax+S_INFL],0
 	mov	dword [rax+S_FLAGS],SF_QC
 	mov	dword [rax+S_CLIENT],-1
-	mov	ecx,[r14+S_LST]
-	mov	[rax+S_LST],ecx
+	mov	[rax+S_LST],r14d
 	mov	dword [rax+S_TRIES],0
 	mov	dword [rax+S_SERVER],NIL
 	mov	dword [rax+S_CU_BID],NIL
@@ -254,9 +250,7 @@ qcc_new:
 	mov	dword [rax+S_PH_KIND],0
 	mov	ecx,[g_tick]
 	mov	[rax+S_LAST],ecx
-	mov	ecx,[r14+S_POOL]
-	mov	[rax+S_POOL],ecx
-	mov	r12d,ecx			; (its pool: qc_regs takes r14)
+	mov	[rax+S_POOL],r12d		; (its pool: qc_regs takes r14)
 	mov	ecx,[rax+S_GEN]
 	push	rcx
 	mov	edi,ebx
@@ -381,6 +375,13 @@ qcc_new:
 	rep	movsb
 	add	dword [g_tlsc_qtplen],qcc_vinfo_len
 	mov	dword [r15+QCC_V2],1
+@@:
+	cmp	dword [g_plan_mqc],0		; MASQUE flows: DATAGRAM frames taken
+	je	@f				; (max_datagram_frame_size 65535)
+	mov	eax,[g_tlsc_qtplen]
+	mov	dword [g_tlsc_qtp+rax],0x00800420
+	mov	word [g_tlsc_qtp+rax+4],0xFFFF
+	add	dword [g_tlsc_qtplen],6
 @@:
 	mov	dword [g_tlsc_quic],1
 	mov	eax,r12d
@@ -675,6 +676,7 @@ qcc_crypto_in:
 	or	dword [r15+QC_FLAGS],QF_CAPP
 	call	qcc_tps_apply
 .ready:
+	call	mqc_uc_ready			; MASQUE flows waiting for it: their streams
 	call	h3u_ready			; the requests waiting for it go
 	jmp	.ok
 .tickets:
@@ -1234,6 +1236,11 @@ qcc_tps_apply:
 	cmp	r12,3
 	jne	@f
 	mov	[r15+QC_PMAX],rax
+	jmp	.next
+@@:
+	cmp	r12,0x20			; max_datagram_frame_size (RFC 9221)
+	jne	@f
+	mov	[r15+QC_DGMAX],rax
 	jmp	.next
 @@:
 	cmp	r12,0x0E

@@ -607,6 +607,7 @@ tick_work:
 	je	stop_accepting
 	; drain timeout: close what is left
 	call	sessions_close_all
+	call	udp_close_all			; (flows waiting for answers too)
 	mov	dword [g_acc_live],0		; (and go, whatever the kernel still holds)
 .done:
 	ret

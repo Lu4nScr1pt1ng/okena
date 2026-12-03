@@ -1251,4 +1251,12 @@ HTTP/2 and HTTP/3 extended CONNECT (SETTINGS_ENABLE_CONNECT_PROTOCOL);
 DATAGRAM capsules on the stream (RFC 9297) and QUIC DATAGRAM frames (RFC
 9221, SETTINGS_H3_DATAGRAM, max_datagram_frame_size) over HTTP/3; targets
 checked as a TCP tunnel's; a connected UDP socket a tunnel on an epoll of
-its own both engines watch.
+its own both engines watch. The client side too (src/gw/masquec.inc): a
+`udp` listener's pool with `masque POOL` sends each flow through a CONNECT-UDP
+stream on okena's QUIC client to that `protocol h3` pool (the template's
+path, datagrams held until the 2xx, then QUIC DATAGRAM frames both ways; a
+stream that fails, or its connection, reopened by the next datagram). Not
+read on that side: a proxy's DATAGRAM capsules (only for datagrams too large
+for a packet). Found on the way: a UDP flow waiting for an answer held a
+draining worker past its drain timeout (until its idle timeout); every flow
+goes at the drain timeout now.

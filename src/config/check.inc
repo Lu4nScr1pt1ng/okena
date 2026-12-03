@@ -2845,6 +2845,68 @@ suggest_pools:
 	ret
 
 ; rdi = pool node: a unique name, at least one server, no server twice.
+; r12 = a pool: its `masque POOL` names a pool that speaks HTTP/3 (the relay
+; its datagrams go through), which counts as used. Keeps r12-r15.
+check_pool_masque:
+	push	rbx
+	mov	rdi,r12
+	mov	ecx,DIR_MASQUE
+	call	find_child
+	test	rax,rax
+	jz	.out
+	mov	rbx,[rax+N_ARGS]		; the relay's name
+	mov	rsi,[rbx+A_VAL]
+	mov	edx,[rbx+A_VLEN]
+	call	pool_note
+	mov	rdi,[rbx+A_VAL]
+	mov	esi,[rbx+A_VLEN]
+	call	pool_find
+	test	rax,rax
+	jz	.no_pool
+	mov	rdi,rax
+	mov	ecx,DIR_PROTOCOL
+	call	find_child
+	test	rax,rax
+	jz	.not_h3
+	mov	rax,[rax+N_ARGS]
+	cmp	dword [rax+A_VLEN],2
+	jne	.not_h3
+	mov	rax,[rax+A_VAL]
+	cmp	word [rax],'h3'
+	je	.out
+.not_h3:
+	mov	rdi,rbx
+	call	arg_value_span
+	mov	edx,[rbx+A_LINE]
+	call	cfg_error
+	out_lit '`masque` goes through pool '
+	mov	rsi,[rbx+A_VAL]
+	mov	edx,[rbx+A_VLEN]
+	call	cfg_quote
+	out_lit ', which needs `protocol h3` (CONNECT-UDP is an HTTP/3 request)'
+	call	cfg_diag_end
+	call	cfg_error_limit
+	jmp	.out
+.no_pool:
+	mov	rdi,rbx
+	call	arg_value_span
+	mov	edx,[rbx+A_LINE]
+	call	cfg_error
+	out_lit 'there is no pool named '
+	mov	rsi,[rbx+A_VAL]
+	mov	edx,[rbx+A_VLEN]
+	call	cfg_quote
+	call	cfg_diag_end
+	mov	rdi,[rbx+A_VAL]
+	mov	esi,[rbx+A_VLEN]
+	call	suggest_begin
+	call	suggest_pools
+	call	suggest_note
+	call	cfg_error_limit
+.out:
+	pop	rbx
+	ret
+
 check_pool:
 	push	rbx
 	push	r12
@@ -2878,6 +2940,7 @@ check_pool:
 	call	cfg_note_end
 	call	cfg_error_limit
 .unique:
+	call	check_pool_masque
 	xor	r13d,r13d			; servers
 	mov	rbx,[r12+N_CHILD]
 .server:

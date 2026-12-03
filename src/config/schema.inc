@@ -161,6 +161,7 @@ keysdef k_errors, 'file', T_ANY
 keysdef k_maint, 'file', T_ANY, 'retry', T_DURATION, 'allow', T_ANY, 'except', T_ANY
 keysdef k_metrics, 'token', T_ANY
 keysdef k_proto, 'connections', T_UINT, 'key_update', T_UINT, 'version', e_qver
+keysdef k_masque, 'path', T_ANY
 enumdef e_qver, 'v1', 'v2'
 keysdef k_cdnloop, 'max', T_ANY
 keysdef k_bird, 'protocol', T_ANY, 'pool', T_ANY
@@ -401,6 +402,7 @@ dirdef DIR_XDP, 'xdp',           M_OKENA,   0,           F_UNIQUE, 1, 8, T_ANY, 
 dirdef DIR_XDROP, 'drop',        M_OKENA,   0,           0, 1, 64, T_ANY, T_ANY, 0
 dirdef DIR_SYN_RATE, 'syn_rate', M_OKENA,   0,           F_UNIQUE, 1, 1, T_RATE, T_NONE, k_synrate
 dirdef DIR_DATE, 'date',          M_OKENA,   0,           F_UNIQUE, 1, 1, e_onoff, T_NONE, 0
+dirdef DIR_MASQUE, 'masque',     M_POOL,    0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, k_masque
 rodata
 	dir_table_end:
 end rodata

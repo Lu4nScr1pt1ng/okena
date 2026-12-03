@@ -399,6 +399,34 @@ tcp 127.0.0.1:{DNS} {{ to pool game }}
     bad("per_source", "pool p { server 127.0.0.1:1 }\nudp :5000 { to pool p; limits { per_source 3 } }\n", "per_source")
     bad("no target", "udp :5000 { responses 1 }\n", "to")
     bad("responses on tcp", "pool p { server 127.0.0.1:1 }\ntcp :5000 { to pool p; responses 1 }\n", "responses")
+
+    # the drain timeout ends a flow still waiting for its answer (it held the
+    # worker until its idle timeout, 30 s)
+    silent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    silent.bind(("127.0.0.1", 18610))                    # takes, never answers
+    f = tmp / "drain.conf"
+    f.write_text(f"""okena {{ workers 1; io_engine {ENGINE}; drain delay=0s timeout=1s }}
+udp 127.0.0.1:18611 {{ to 127.0.0.1:18610; responses 1 }}
+""")
+    d = subprocess.Popen([str(BIN), "-c", str(f)], stderr=subprocess.DEVNULL)
+    silent.settimeout(0.05)
+    waiting = False
+    for _ in range(100):                                 # a flow made: its question there
+        ask(18611, b"anyone", t=0.01)
+        try:
+            waiting = silent.recv(64) == b"anyone"
+            break
+        except OSError:
+            pass
+    t0 = time.time()
+    d.terminate()
+    try:
+        d.wait(6)
+    except subprocess.TimeoutExpired:
+        d.kill()
+    check("drain timeout: a flow waiting for its answer does not hold the worker",
+          waiting and time.time() - t0 < 4, (waiting, round(time.time() - t0, 2)))
+    silent.close()
     shutil.rmtree(tmp, ignore_errors=True)
     print(f"udp {ENGINE}: " + ("all passed" if not fails else f"{fails} failed"), flush=True)
     sys.exit(1 if fails else 0)

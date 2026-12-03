@@ -276,7 +276,12 @@ PL_QCONNS	:= PL_CWARM + 68	; d: QUIC connections a server, each worker (`connect
 PL_TLS_CHACHA	:= PL_CWARM + 72	; d: `tls { ciphers chacha20 }`: only TLS_CHACHA20_POLY1305 offered
 PL_KUPKTS	:= PL_CWARM + 76	; d: `key_update=N`: packets a key phase (0: QUIC_KU_LIMIT)
 PL_QV2		:= PL_CWARM + 80	; d: `version=v2`: v1 first, v2 offered (compatible negotiation)
-PL_SIZE		:= PL_CWARM + 84		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
+PL_MQC		:= PL_CWARM + 84	; d: `masque POOL`: its index + 1, 0 none (gw/masquec.inc)
+PL_MQCPL	:= PL_CWARM + 88	; d: `path=`: the URI template's length, 0 the default
+PL_MQCP		:= PL_CWARM + 92	; q: and its text
+PL_MQCN		:= PL_CWARM + 100	; q: the relay's name (resolved once every pool is in)
+PL_MQCNL	:= PL_CWARM + 108	; d: its length
+PL_SIZE		:= PL_CWARM + 112		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
 assert PL_TLS_ANCHOR <= PL_H2
 
 ; Server
@@ -335,6 +340,7 @@ bss
 	g_plan_mpush	dd ?		; `metrics_push`: its destination + 1, 0 none (mpush.inc)
 	g_plan_mods	dd ?		; a route has `handler` (modules.inc)
 	g_plan_h3u	dd ?		; pools with `protocol h3` (quic/client.inc)
+	g_plan_mqc	dd ?		; pools reached through MASQUE (`masque POOL`)
 	g_plan_keylog	rb 256		; keylog FILE (a C string; empty: none)
 	g_plan_mpevery	dd ?		; and its period, seconds
 	g_plan_tuns	dd ?
@@ -455,6 +461,7 @@ plan_compile:
 	mov	dword [g_hh_npend],0
 	mov	dword [g_rh_npend],0
 	mov	dword [g_plan_h3u],0		; (pools that speak HTTP/3, counted below)
+	mov	dword [g_plan_mqc],0
 	mov	dword [g_plan_mq],0		; (routes with `tunnel udp`)
 	mov	byte [g_plan_keylog],0
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
@@ -523,6 +530,23 @@ plan_compile:
 	mov	rbx,[rbx+N_NEXT]
 	jmp	.pools
 .pools_done:
+	xor	ebx,ebx				; `masque POOL`: every pool in, its index
+.masque:
+	cmp	ebx,[g_plan_pools]
+	jae	.masqued
+	imul	rax,rbx,PL_SIZE
+	inc	ebx
+	mov	esi,[g_pools+rax+PL_MQCNL]
+	test	esi,esi
+	jz	.masque
+	push	rax
+	mov	rdi,[g_pools+rax+PL_MQCN]
+	call	plan_pool_index
+	pop	rcx
+	inc	eax
+	mov	[g_pools+rcx+PL_MQC],eax
+	jmp	.masque
+.masqued:
 	mov	rax,[g_cfg_root]
 	mov	rbx,[rax+N_CHILD]
 .listeners:
@@ -3943,6 +3967,29 @@ compile_pool:
 	mov	[r13+PL_HOSTL],ecx
 	jmp	.advance
 @@:
+	lea	rcx,[dir_table + D_SIZE*DIR_MASQUE]
+	cmp	rax,rcx
+	jne	.not_masque
+	mov	rax,[rbx+N_ARGS]		; masque POOL [path=TEMPLATE]: its
+	mov	rcx,[rax+A_VAL]			; datagrams through that HTTP/3 pool
+	mov	[r13+PL_MQCN],rcx		; (CONNECT-UDP); the pool may come later:
+	mov	ecx,[rax+A_VLEN]		; its index once all are in (compile_plan)
+	mov	[r13+PL_MQCNL],ecx
+	inc	dword [g_plan_mqc]
+	push	rbx
+	mov	rdi,rbx
+	cstring str_key_path, 'path',0
+	lea	rsi,[str_key_path]
+	call	node_option
+	pop	rbx
+	test	rax,rax
+	jz	.advance
+	mov	rcx,[rax+A_VAL]
+	mov	[r13+PL_MQCP],rcx
+	mov	ecx,[rax+A_VLEN]
+	mov	[r13+PL_MQCPL],ecx
+	jmp	.advance
+.not_masque:
 	lea	rcx,[dir_table + D_SIZE*DIR_PROTOCOL]
 	cmp	rax,rcx
 	jne	.advance

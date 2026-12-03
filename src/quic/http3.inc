@@ -675,6 +675,8 @@ qst_send_next:
 	xor	eax,eax
 	cmp	edi,NIL
 	je	@f
+	cmp	edi,MQ_MARK			; (a MASQUE flow's: no priority)
+	jae	@f
 	movzx	eax,byte [g_sprio+rdi]
 	test	al,PRIO_SET
 	jz	@f
@@ -830,10 +832,15 @@ qc_app_frame:
 	je	.new_token
 	jmp	.violation			; NEW_TOKEN, HANDSHAKE_DONE (to a server), DATAGRAM, unknown
 .datagram:
-	test	dword [r15+QC_FLAGS],QF_CLIENT
-	jnz	.violation
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; a client's: offered with MASQUE flows
+	jz	@f				; (masquec.inc)
+	cmp	dword [g_plan_mqc],0
+	je	.violation
+	jmp	.dg_ok
+@@:
 	cmp	dword [g_plan_mq],0
 	je	.violation			; (not offered: RFC 9221 3)
+.dg_ok:
 	mov	dword [r12+QP_ACKEL],1
 	mov	r8,rdx				; 0x30: to the packet's end
 	cmp	eax,0x31
@@ -1133,6 +1140,11 @@ qc_app_frame:
 	call	qst_find
 	test	r8,r8
 	jz	@f
+	cmp	dword [r8+QST_KIND],QSK_MQC
+	jne	.reset_ureq
+	call	mqc_peer_gone			; a MASQUE flow's: it failed
+	jmp	@f
+.reset_ureq:
 	cmp	dword [r8+QST_KIND],QSK_UREQ
 	jne	@f
 	call	h3u_peer_reset			; one of our requests: it failed
@@ -1443,6 +1455,8 @@ qc_stream_one:
 	test	r8,r8
 	jz	.ok
 	cmp	dword [r8+QST_KIND],QSK_UREQ
+	je	.have
+	cmp	dword [r8+QST_KIND],QSK_MQC	; (a MASQUE flow's CONNECT)
 	jne	.ok
 	jmp	.have
 .client_uni:
@@ -1585,6 +1599,14 @@ qc_stream_one:
 	je	.ok				; read and ignored
 	cmp	r13,[r12+QST_MSD]
 	ja	.flow
+	cmp	dword [r12+QST_KIND],QSK_MQC	; a MASQUE flow's CONNECT: the proxy's
+	jne	@f				; answer (masquec.inc)
+	mov	rdi,r12
+	mov	rcx,r14
+	mov	edx,[rsp+QI_FIN]
+	call	mqc_stream_bytes
+	jmp	.ok
+@@:
 	cmp	dword [r12+QST_KIND],QSK_UREQ	; one of our requests: its response
 	jne	.not_ureq			; (h3u.inc)
 	mov	rdi,r12
@@ -5264,7 +5286,12 @@ h3s_closing:
 ; of `tunnel udp`: extended CONNECT). Keeps all but flags.
 qc_ctl_xset:
 	test	dword [r15+QC_FLAGS],QF_CLIENT
-	jnz	.no
+	jz	@f
+	cmp	dword [g_plan_mqc],0		; a client with MASQUE flows: H3_DATAGRAM
+	je	.no
+	cmp	dword [g_plan_mqc],0		; (NZ)
+	ret
+@@:
 	cmp	dword [g_plan_mq],0
 	je	.no
 	cmp	dword [g_plan_mq],0		; (NZ)
@@ -5461,12 +5488,15 @@ qst_sendable:
 	mov	r10d,[r8+QST_SESS]
 	cmp	r10d,NIL
 	je	.out
+	cmp	r10d,MQ_MARK			; a MASQUE flow's: its slot's generation
+	jae	.mq
 	mov	r11d,r10d
 	shl	r11,S_SHIFT
 	add	r11,[g_sess_base]
 	mov	ecx,[r11+S_GEN]
 	cmp	ecx,[r8+QST_SGEN]
 	jne	.out
+.ring:
 	call	qth_of				; its header, with the connection
 	mov	r9,rax
 	mov	rax,[r9+TX_END]
@@ -5504,6 +5534,16 @@ qst_sendable:
 	mov	edx,1
 .out:
 	ret
+.mq:
+	sub	r10d,MQ_MARK
+	cmp	r10d,MQC_N
+	jae	.out
+	shl	r10,13
+	add	r10,[g_mqc_base]
+	mov	ecx,[r10+MQ_GEN]
+	cmp	ecx,[r8+QST_SGEN]
+	jne	.out
+	jmp	.ring
 
 ; rdi = where, rsi = the limit (ebx, r15 = connection): control frames,
 ; our control stream, one request stream's data. rdi past them; eax = 1
@@ -6150,6 +6190,8 @@ sp_stream_ring:
 	mov	eax,[rdi+SP_SSESS]
 	cmp	eax,NIL
 	je	.gone
+	cmp	eax,MQ_MARK			; a MASQUE flow's stream: its slot's
+	jae	.mq
 	mov	ecx,eax
 	shl	rcx,S_SHIFT
 	add	rcx,[g_sess_base]
@@ -6175,6 +6217,30 @@ sp_stream_ring:
 	jne	.gone
 	cmp	[r9+TX_OWNG],edx
 	jne	.gone
+	clc
+	ret
+.mq:
+	sub	eax,MQ_MARK
+	cmp	eax,MQC_N
+	jae	.gone
+	push	r12
+	mqc_at	eax
+	mov	r8,[r12+MQ_ENT]
+	mov	edx,[r12+MQ_GEN]
+	cmp	edx,[rdi+SP_SGEN]
+	pop	r12
+	jne	.gone
+	test	r8,r8
+	jz	.gone
+	mov	eax,[rdi+SP_SSESS]
+	cmp	[r8+QST_SESS],eax
+	jne	.gone
+	cmp	[r8+QST_SGEN],edx
+	jne	.gone
+	push	rax
+	call	qth_of
+	mov	r9,rax
+	pop	rax
 	clc
 	ret
 .gone:
@@ -6298,6 +6364,8 @@ qc_fr_acked:
 	mov	ebx,[r12+SP_SSESS]
 	test	dword [r15+QC_FLAGS],QF_CLIENT	; one of our requests (h3u.inc)
 	jz	@f
+	cmp	ebx,MQ_MARK			; (a MASQUE flow's CONNECT: nothing more)
+	jae	.done
 	call	h3u_acked
 	jmp	.done
 @@:

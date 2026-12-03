@@ -145,6 +145,8 @@ h3u_connect:
 	cmp	edi,NIL
 	jne	.attach
 	mov	edi,r13d
+	mov	esi,[r12+S_LST]
+	mov	edx,[r12+S_POOL]
 	call	h3u_new				; another, up to connections=
 	cmp	edi,NIL
 	jne	.attach
@@ -273,13 +275,18 @@ h3u_find:
 	pop	rbx
 	ret
 
-; edi = server, ebx = the session asking: edi = a new UC to it (connecting),
-; or NIL (no slot, no session, no socket)
+; edi = server, esi = the listener it is counted on, edx = its pool: edi =
+; a new UC to it (connecting), or NIL (no slot, no session, no socket).
+; Requests (h3u_connect) and MASQUE flows (masquec.inc) take them.
 h3u_new:
 	push	rbx
 	push	r12
 	push	r13
+	push	r14
+	push	rbp
 	mov	r13d,edi
+	mov	r14d,esi
+	mov	ebp,edx
 	imul	r12d,edi,H3U_PER
 	mov	ecx,[g_h3ulim]			; (the pool's connections=)
 	test	ecx,ecx
@@ -308,8 +315,9 @@ h3u_new:
 	jnz	.slot
 	jmp	.none
 .free:
-	mov	edi,ebx
+	mov	edi,r14d
 	mov	esi,r13d
+	mov	edx,ebp
 	call	qcc_new
 	cmp	eax,NIL
 	je	.none
@@ -327,8 +335,7 @@ h3u_new:
 	lea	eax,[r12+1]
 	mov	[r15+QCC_W+W3_SLOT],eax
 	call	qs_clock			; (g_qnow moves with QUIC traffic only)
-	sess_ptr				; its deadline: the pool's connect timeout
-	mov	eax,[rax+S_POOL]
+	mov	eax,ebp				; its deadline: the pool's connect timeout
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools+rax]
 	imul	rax,[rcx+PL_TIMEOUT],1000000
@@ -345,6 +352,8 @@ h3u_new:
 .none:
 	mov	edi,NIL
 .out:
+	pop	rbp
+	pop	r14
 	pop	r13
 	pop	r12
 	pop	rbx
@@ -465,6 +474,7 @@ h3u_ready:
 h3u_gone:
 	test	dword [r15+QC_FLAGS],QF_CLIENT
 	jz	.out
+	call	mqc_uc_gone			; (its MASQUE flows' streams too)
 	push	r12
 	push	r13
 	mov	eax,[r15+QCC_W+W3_SLOT]		; out of the registry (unless its slot

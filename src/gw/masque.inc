@@ -409,6 +409,8 @@ mq_request:
 ; its payload, the quarter stream ID first (RFC 9297): to the tunnel of that
 ; request stream, its context 0 the datagram; anything else dropped
 mq_h3_dgram:
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	mqc_h3_dgram			; (a proxy's answer to a flow of ours)
 	push	rbx
 	push	r15
 	call	qv_read				; quarter stream ID

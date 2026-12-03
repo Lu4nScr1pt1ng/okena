@@ -2,7 +2,9 @@
 """MASQUE (CONNECT-UDP, RFC 9298) on one engine (argument): `tunnel udp` on a
 route takes HTTP/1.1's Upgrade: connect-udp, HTTP/2's and HTTP/3's extended
 CONNECT; datagrams to a UDP echo and back as capsules (RFC 9297), and over
-HTTP/3 as QUIC DATAGRAMs when the client takes them; what is refused.
+HTTP/3 as QUIC DATAGRAMs when the client takes them; what is refused. And the
+client side: a udp listener whose pool says `masque relay` sends its flows
+through okena's own HTTP/3 listener as the proxy (QUIC DATAGRAMs both ways).
 
 Runs in a namespace of its own (run_all's): the echo listens on 10.99.0.1
 and fd00::99, private addresses (`private=on`), as loopback is never a
@@ -42,6 +44,7 @@ except ImportError:
 
 BASE = 27000 + os.getpid() % 90 * 10 + (5 if ENGINE == "epoll" else 0)
 H1, H3P, ECHO, OTHER = BASE, BASE + 1, BASE + 2, BASE + 3
+UDPL, UDPL6, UDPR = BASE + 40, BASE + 41, BASE + 42     # (run_all: a namespace each)
 V4, V6 = "10.99.0.1", "fd00::99"
 failures = 0
 
@@ -145,6 +148,19 @@ def h1_tunnel(host):
     return head, got
 
 
+def udp_ask(port, msg, fresh=False, wait=3):
+    """a datagram to a local udp listener: its answer, or None"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(wait)
+    try:
+        s.sendto(msg, ("127.0.0.1", port))
+        return s.recvfrom(2048)[0]
+    except socket.timeout:
+        return None
+    finally:
+        s.close()
+
+
 def h2_tunnel():
     s = socket.create_connection(("127.0.0.1", H1))
     s.settimeout(3)
@@ -233,10 +249,11 @@ def main():
     if not ok4:
         print("skip masque: cannot add an address to lo (run it under run_all's namespace)")
         return 0
-    for fam, addr, ok in ((socket.AF_INET, V4, True), (socket.AF_INET6, V6, ok6)):
-        if ok:
+    for fam, addr, port, ok in ((socket.AF_INET, V4, ECHO, True), (socket.AF_INET6, V6, ECHO, ok6),
+                                (socket.AF_INET, V4, OTHER, True)):
+        if ok:      # (an echo on OTHER too: only the proxy, which refuses that port, keeps it silent)
             e = socket.socket(fam, socket.SOCK_DGRAM)
-            e.bind((addr, ECHO))
+            e.bind((addr, port))
             threading.Thread(target=echo, args=(e,), daemon=True).start()
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-masque-"))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
@@ -254,6 +271,13 @@ http 127.0.0.1:{H3P} {{
     tls {{ cert {tmp / 'c.pem'}; key {tmp / 'k.pem'} }}
     route /.well-known/masque/udp/* {{ tunnel udp ports={ECHO} private=on }}
 }}
+pool via4 {{ server {V4}:{ECHO}; masque relay }}
+pool via6 {{ server [{V6}]:{ECHO}; masque relay }}
+pool viax {{ server {V4}:{OTHER}; masque relay }}
+pool relay {{ server 127.0.0.1:{H3P}; protocol h3; tls {{ trust {tmp / 'c.pem'}; sni masque.test }} }}
+udp 127.0.0.1:{UDPL} {{ to pool via4; timeout {{ idle 5s }} }}
+udp 127.0.0.1:{UDPL6} {{ to pool via6; responses 1 }}
+udp 127.0.0.1:{UDPR} {{ to pool viax; responses 1 }}
 """)
     log = open(tmp / "okena.log", "w+")
     p = subprocess.Popen([str(BIN), "-c", str(conf)], stderr=log)
@@ -293,6 +317,28 @@ http 127.0.0.1:{H3P} {{
         check("a path that is not the template: 400", head.startswith(b"HTTP/1.1 400"), head[:40])
         _, head, _ = h1(f"{V4}:{ECHO}", upgrade=False, method="CONNECT")
         check("a TCP CONNECT there: 405", head.startswith(b"HTTP/1.1 405"), head[:40])
+        # the client side: a udp listener's flows through the proxy above
+        got = [udp_ask(UDPL, b"q%d" % i, fresh=True) for i in range(3)]
+        check("masque client: three flows, each through a CONNECT-UDP stream of okena's QUIC client",
+              got == [b"echo:q%d" % i for i in range(3)], got)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(3)
+        got = []
+        for i in range(5):
+            s.sendto(b"long%d" % i, ("127.0.0.1", UDPL))
+            try:
+                got.append(s.recvfrom(2048)[0])
+            except socket.timeout:
+                break
+        s.close()
+        check("  one flow, five datagrams there and back (its stream kept)",
+              got == [b"echo:long%d" % i for i in range(5)], got)
+        if ok6:
+            got = udp_ask(UDPL6, b"six", fresh=True)
+            check("  an IPv6 target (its colons as %3A in the template)", got == b"echo:six", got)
+        got = udp_ask(UDPR, b"nope", fresh=True, wait=1)
+        check("  a port the proxy refuses (an echo is there): no answer, so it went through the proxy",
+              got is None, got)
         log.seek(0)
         bad = [ln for ln in log.read().splitlines() if "killed" in ln or "seccomp" in ln]
         check("no worker lost", not bad, bad)

@@ -88,6 +88,7 @@ FL_CTL		:= 120			; 40
 FL_T0		:= 160			; q: TSC it began (access_log)
 FL_BIN		:= 168			; q: bytes from the client
 FL_BOUT		:= 176			; q: and to it
+FL_MQ		:= 184			; d: its MASQUE slot + 1, 0 none (gw/masquec.inc)
 FL_SIZE		:= 192
 assert FL_CTL + 40 <= FL_SIZE
 
@@ -601,6 +602,13 @@ udp_in:
 	add	[g_st_l_in+r13*8],rdx
 	add	[rdi+FL_BIN],rdx
 	inc	qword [g_st_l_dgin+r13*8]
+	cmp	dword [rdi+FL_MQ],0		; through a MASQUE proxy (masquec.inc)
+	je	@f
+	mov	rax,rbx
+	shl	rax,4
+	mov	rsi,[g_ud_rio+rax]
+	jmp	mqc_send
+@@:
 	cmp	dword [g_engine],ENGINE_EPOLL
 	jne	udp_send_ring
 	mov	eax,[rdi+FL_FD]
@@ -949,6 +957,16 @@ udp_new:
 	mov	dword [r15+FL_GEN],1
 .entry:
 	mov	dword [r15+FL_OWN],0
+	mov	dword [r15+FL_MQ],0
+	mov	eax,[r14+LS_POOL]		; a pool reached through MASQUE: no
+	imul	rax,rax,PL_SIZE			; socket, a slot of masquec.inc's
+	cmp	dword [g_pools+rax+PL_MQC],0
+	je	@f
+	call	mqc_open
+	jc	.give_back
+	mov	eax,-1
+	jmp	.have
+@@:
 	cmp	dword [r14+LS_RESP],0
 	jne	.own
 	mov	edi,ebp
@@ -1376,6 +1394,12 @@ udp_close:
 	je	@f
 	dec	dword [g_active]
 @@:
+	cmp	dword [rbx+FL_MQ],0		; its MASQUE stream: reset
+	je	@f
+	push	r8
+	call	mqc_close
+	pop	r8
+@@:
 	cmp	dword [rbx+FL_OWN],0
 	je	@f
 	push	r8
@@ -1470,6 +1494,40 @@ udp_evict:
 .out:
 	pop	r12
 	pop	rbx
+	ret
+
+; The drain timeout (worker.inc): every flow goes, those waiting for answers
+; too (they would hold the worker past it: what they wait for is late).
+udp_close_all:
+	cmp	dword [g_ud_on],0
+	je	.none
+	push	rbx
+	push	r13
+	xor	r13d,r13d
+.listener:
+	cmp	r13d,[g_plan_listeners]
+	jae	.done
+	imul	rax,r13,LS_SIZE
+	cmp	dword [g_listeners+rax+LS_KIND],LK_UDP
+	jne	.next
+.head:
+	mov	eax,[g_ud_qh+r13*4]
+	test	eax,eax
+	jz	.next
+	dec	eax
+	imul	rdi,rax,FL_SIZE
+	add	rdi,[g_ud_tab]
+	push	r13
+	call	udp_close
+	pop	r13
+	jmp	.head
+.next:
+	inc	r13d
+	jmp	.listener
+.done:
+	pop	r13
+	pop	rbx
+.none:
 	ret
 
 ; a worker, once a second: flows that went quiet, from the head of each queue
