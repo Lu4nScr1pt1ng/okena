@@ -47,8 +47,8 @@ U3HB_CAP	:= 8192
 HB_U3HB		:= HB_U3TX - U3HB_CAP		; a header block: the request's encoded, a
 						; response's gathered
 U3Q_CAP		:= HB_U3HB - HB_U3Q - Q_DATA
-U3_WIN		:= 32768			; the stream's window (initial_max_stream_data_bidi_local)
-assert U3Q_CAP >= 2 * U3_WIN
+U3_WIN		:= 65536			; the stream's window (initial_max_stream_data_bidi_local):
+assert U3Q_CAP >= U3_WIN + U3_WIN / 8		; the queue holds it, chunk framing and all
 assert HB_U3 >= HB_UPTLS
 U3F_HEAD	:= 1				; HEADERS went into the ring
 U3F_END		:= 2				; and FIN

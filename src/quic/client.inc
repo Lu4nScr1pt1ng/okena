@@ -105,12 +105,13 @@ end bss
 
 ; our transport parameters (the initial_source_connection_id follows, 8
 ; bytes): max_idle_timeout 30 s, initial_max_data 16 MiB, a stream we open
-; 32 KiB (its window opens as the response is read: h3u.inc), the server's unidirectional ones (control, QPACK) 64 KiB each,
+; 64 KiB (its window opens as the response is read: h3u.inc), the server's unidirectional ones (control, QPACK) 64 KiB each,
 ; three of those
 rodata
 qcc_tp	db 0x01, 4, 0x80, 0x00, 0x75, 0x30
 	db 0x04, 4, 0x81, 0x00, 0x00, 0x00
-	db 0x05, 4, 0x80, 0x00, 0x80, 0x00			; (U3_WIN: what a request's queue takes)
+	db 0x05, 4, 0x80, 0x01, 0x00, 0x00			; (U3_WIN: what a request's queue takes)
+	db 0x03, 2, 0x45, 0xC0				; max_udp_payload_size 1472 (QC_RA's slots)
 	db 0x07, 4, 0x80, 0x01, 0x00, 0x00
 	db 0x09, 1, 3
 	db 0x0F, 8
@@ -575,6 +576,14 @@ qcc_crypto_in:
 	mov	edx,[r15+QC_VER]
 	xor	ecx,ecx
 	call	quic_keys
+	lea	rsi,[r15+QCC_TC+TC_QSAP]	; for key updates (qc_ku_*: the peer's
+	lea	rdi,[r15+QC_QT+QT_CAP]		; secret at QT_CAP, ours at QT_SAP, as a
+	mov	ecx,32				; server keeps them)
+	rep	movsb
+	lea	rsi,[r15+QCC_TC+TC_QCAP]
+	lea	rdi,[r15+QC_QT+QT_SAP]
+	mov	ecx,32
+	rep	movsb
 	lea	rdi,[kl_c0]
 	lea	rsi,[r15+QCC_TC+TC_QCAP]
 	call	qcc_keylog

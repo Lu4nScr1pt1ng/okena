@@ -156,7 +156,12 @@ macro ra_bit op*, reg*
 	op	[r15+QC_RAM],rax
 	pop	rax
 end macro
-RA_DCAP		:= 1400				; its bytes, at QC_RAD + slot * RA_DCAP
+RA_DCAP		:= 1472				; its bytes, at QC_RAD + slot * RA_DCAP: a
+						; frame of the largest datagram we take (our
+						; max_udp_payload_size: a smaller slot dropped
+						; every frame larger than it that came early,
+						; the packet unacknowledged, so after a loss
+						; nothing more was taken until it came again)
 QC_RAD		:= QC_RA + RA_N * RA_ESIZE
 assert QC_RAD + RA_N * RA_DCAP <= 1 shl HB_SHIFT
 QC_KU		:= QC_RAD + RA_N * RA_DCAP	; the client's next 1-RTT keys (server.inc)

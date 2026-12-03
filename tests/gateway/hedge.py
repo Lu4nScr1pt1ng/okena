@@ -137,8 +137,11 @@ def main():
             r, b = get(f"/h/{i}")
             ts.append(time.time() - t0)
             bodies.append((r.status, b))
-        check(f"a slow server's requests hedged: worst {max(ts) * 1000:.0f} ms, not {SLOW_DELAY * 1000:.0f}",
-              max(ts) < SLOW_DELAY and all(s == 200 for s, _ in bodies), str(ts))   # (not hedged: the slow one's time at least)
+        # (that each was hedged, the bodies say below: the slow server's would be
+        # "slow"; the time only bounds a stall, a loaded host's scheduler being
+        # in it: one of 30 at 309 ms under the full suite)
+        check(f"a slow server's requests hedged: worst {max(ts) * 1000:.0f} ms, not {2 * SLOW_DELAY * 1000:.0f}",
+              max(ts) < 2 * SLOW_DELAY and all(s == 200 for s, _ in bodies), str(ts))
         check("  answered by the other, once", all(b == b"fast" for _, b in bodies)
               and all(hits.get(("fast", f"/h/{i}")) == 1 for i in range(30)), str(bodies[:3]))
         n = sum(1 for i in range(30) if ("slow", f"/h/{i}") in hits)
