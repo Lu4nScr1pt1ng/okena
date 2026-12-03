@@ -113,16 +113,28 @@ tlsc_client_hello:
 	lea	rsi,[rbx+TC_RANDOM]		; random
 	mov	ecx,32
 	rep	movsb
-	mov	byte [rdi],32			; legacy_session_id
+	cmp	dword [g_tlsc_quic],0		; legacy_session_id: none over QUIC (RFC
+	je	@f				; 9001 8.4: no middlebox compatibility)
+	mov	byte [rdi],0
+	inc	rdi
+	jmp	.sid_done
+@@:
+	mov	byte [rdi],32
 	inc	rdi
 	lea	rsi,[rbx+TC_SID]
 	mov	ecx,32
 	rep	movsb
+.sid_done:
 	; cipher_suites: TLS_AES_128_GCM_SHA256 (1.3), then ECDHE_ECDSA and
 	; ECDHE_RSA with AES-128-GCM (1.2, for a backend that has no 1.3)
 	cmp	dword [g_tlsc_chacha],0
 	jne	.suite_chacha
+	cmp	dword [g_tlsc_quic],0		; (over QUIC: TLS 1.3's only)
+	jne	.suite_13
 	ch_lit 0x00,0x06,0x13,0x01,0xC0,0x2B,0xC0,0x2F
+	jmp	.suites_done
+.suite_13:
+	ch_lit 0x00,0x02,0x13,0x01
 	jmp	.suites_done
 .suite_chacha:
 	ch_lit 0x00,0x02,0x13,0x03		; (asked for: ChaCha20-Poly1305 alone)
@@ -133,8 +145,15 @@ tlsc_client_hello:
 	; extensions: a u16 length, filled at the end
 	mov	r8,rdi				; extensions length slot
 	add	rdi,2
-	; supported_versions (43): TLS 1.3, then TLS 1.2
+	; supported_versions (43): TLS 1.3, then TLS 1.2 (over QUIC 1.3 alone:
+	; RFC 9001 4.2)
+	cmp	dword [g_tlsc_quic],0
+	jne	.ver_13
 	ch_lit 0x00,0x2B,0x00,0x05,0x04,0x03,0x04,0x03,0x03
+	jmp	.ver_done
+.ver_13:
+	ch_lit 0x00,0x2B,0x00,0x03,0x02,0x03,0x04
+.ver_done:
 	; supported_groups (10): X25519MLKEM768, x25519, secp256r1
 	ch_lit 0x00,0x0A,0x00,0x08,0x00,0x06,0x11,0xEC,0x00,0x1D,0x00,0x17
 	; signature_algorithms (13): ecdsa_secp256r1_sha256, ed25519,
@@ -217,7 +236,14 @@ tlsc_client_hello:
 	mov	qword [rbx+TC_THX],0
 	mov	ecx,[g_tlsc_tktlen]
 	test	ecx,ecx
-	jz	.psk_done
+	jnz	.psk_offer
+	cmp	dword [g_tlsc_quic],0		; over QUIC, the modes even with no ticket
+	je	.psk_done			; yet: servers give tickets only for the
+	mov	dword [rdi],0x02002D00		; modes a client said it takes (RFC 8446
+	mov	word [rdi+4],0x0101		; 4.2.9)
+	add	rdi,6
+	jmp	.psk_done
+.psk_offer:
 	cmp	dword [g_tlsc_early],0
 	je	@f
 	mov	dword [rdi],0x00002A00		; early_data, empty
