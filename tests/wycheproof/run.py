@@ -9,8 +9,8 @@ refused; "acceptable" cases (behaviour the standard leaves open) are
 counted, not failed, except where okena's choice is checked by name.
 
 Families: AES-128-GCM (96-bit IV, 128-bit tag), ChaCha20-Poly1305, X25519,
-ECDSA P-256/SHA-256 (IEEE P1363 signatures: the arithmetic; DER parsing
-lives in the TLS and X.509 code), ECDH P-256 (uncompressed points), Ed25519,
+ECDSA P-256/SHA-256 (IEEE P1363 signatures: the arithmetic; DER ones
+through the TLS and X.509 parser, ecdsa_sig_rs), ECDH P-256 (uncompressed points), Ed25519,
 RSA PKCS #1 v1.5 and PSS (2048 to 4096 bits, SHA-256, SHA-384, SHA-512), HMAC-SHA-256, HKDF-SHA-256, and
 ML-KEM-768 (encapsulation with the modulus check; key generation from the
 seed, then decapsulation with implicit rejection)."""
@@ -136,6 +136,19 @@ def main():
     family("ecdsa-p256-sha256", "p1363", ((t["tcId"], t["result"],
                                            (lambda p=bytes.fromhex(g["publicKey"]["uncompressed"]), t=t: ecdsa(p, t)))
                                           for g in d["testGroups"] for t in g["tests"]))
+
+    d = load(vec, "ecdsa_secp256r1_sha256_test")
+
+    def ecdsa_der(pub, t):
+        # DER signatures through the parser TLS's CertificateVerify and X.509
+        # use (ecdsa_sig_rs): BER and malleable encodings must not verify
+        data = pub + hashlib.sha256(bytes.fromhex(t["msg"])).digest() + bytes.fromhex(t["sig"])
+        want = "01" if t["result"] == "valid" else "00"
+        got = run(b"]", data)
+        return got == want, got
+    family("ecdsa-p256-sha256 DER", "der", ((t["tcId"], t["result"],
+                                         (lambda p=bytes.fromhex(g["publicKey"]["uncompressed"]), t=t: ecdsa_der(p, t)))
+                                        for g in d["testGroups"] for t in g["tests"]))
 
     d = load(vec, "ecdh_secp256r1_ecpoint_test")
 

@@ -1184,6 +1184,7 @@ qcc_tp_maxs:
 ; the connection's window, our streams' (each ring's limit), the rest
 qcc_tps_apply:
 	push	r12
+	mov	qword [r15+QC_ACIDL],2		; (the default when it says nothing)
 	lea	rsi,[r15+QC_QT+QT_TPC]
 	mov	edx,[r15+QC_QT+QT_TPCLEN]
 	add	rdx,rsi
@@ -1243,6 +1244,9 @@ qcc_tps_apply:
 	jmp	.param
 .done:
 	pop	r12
+	mov	dword [r15+QC_PACID],0		; spare IDs of ours: a server moves to
+	mov	dword [r15+QC_NCIDS],0		; a new path of ours with one (9.5)
+	call	qc_cids_issue
 	call	qsend_all
 	jmp	qc_dirty
 

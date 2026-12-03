@@ -224,6 +224,8 @@ start:
 	je	.ecdh
 	cmp	al,'V'
 	je	.ecdsa_verify
+	cmp	al,']'
+	je	.ecdsa_der_verify
 	cmp	al,'@'
 	je	.ecdsa384_verify
 	cmp	al,'w'
@@ -1480,6 +1482,25 @@ start:
 	mov	rcx,r10
 	call	p384_verify
 	mov	[g_out],al
+	lea	rdi,[g_out]
+	mov	esi,1
+	jmp	.print
+.ecdsa_der_verify:			; pubkey(65) digest(32) a DER signature (the
+	push	rsi				; rest): ecdsa_sig_rs, as TLS and X.509 take
+	lea	rdx,[rsi+rdx]			; it, then p256_verify; 00 when not DER
+	add	rsi,97
+	lea	rdi,[g_out+64]
+	lea	r9,[g_out+96]
+	call	ecdsa_sig_rs
+	pop	rdi
+	mov	byte [g_out],0
+	jc	@f
+	lea	rsi,[rdi+65]
+	lea	rdx,[g_out+64]
+	lea	rcx,[g_out+96]
+	call	p256_verify
+	mov	[g_out],al
+@@:
 	lea	rdi,[g_out]
 	mov	esi,1
 	jmp	.print

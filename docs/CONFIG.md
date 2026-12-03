@@ -1980,6 +1980,20 @@ control; clients that reset more than 200 streams a second get GOAWAY. Every
 route feature works the same; backends get HTTP/1.1 unless their pool says
 `protocol h2`.
 
+#### Response priorities (RFC 9218)
+
+Over HTTP/2 and HTTP/3 a client may say how urgent each answer is: the
+`priority` request field (`u=0` to `u=7`, 3 by default, the lower the sooner;
+`i` for an incremental one) or later a PRIORITY_UPDATE frame (HTTP/2's on
+stream 0, HTTP/3's on the control stream, even before the request itself).
+Nothing to configure. Over HTTP/3 the sender picks, among the streams with
+something to send, the most urgent; among those the incremental ones take
+turns and the others go one after another, in the order they came. Over
+HTTP/2, streams waiting for window or room are taken by urgency.
+A connection where no request says anything is sent as before, in turn.
+okena's SETTINGS say NO_RFC7540_PRIORITIES; the old PRIORITY frames are
+checked and ignored. The field also reaches the backend unchanged.
+
 ### HTTP/3 and QUIC
 
 ```nginx

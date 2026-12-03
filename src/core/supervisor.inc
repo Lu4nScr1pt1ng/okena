@@ -1362,61 +1362,21 @@ reap_workers:
 	cmp	dword [g_old_count],0
 	jne	.next
 	mov	edi,[g_control_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL			; nothing to drain there
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap			; nothing to drain there
 	mov	edi,[g_keys_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	mov	edi,[g_health_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	mov	edi,[g_fl_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	mov	edi,[g_bc_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	mov	edi,[g_tr_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	mov	edi,[g_xdp_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	mov	edi,[g_admin_pid]
-	test	edi,edi
-	jz	@f
-	mov	esi,SIGKILL
-	mov	eax,SYS_kill
-	syscall
-@@:
+	call	kill_reap
 	call	vrrp_finish			; the address given up, for another to take
 	call	keeper_finish			; the store left whole: it may outlive a reboot
 	call	logger_finish			; what the workers logged last
@@ -1428,6 +1388,51 @@ reap_workers:
 .done:
 	pop	r12
 	pop	rbx
+	ret
+
+; edi = a helper process (0 none): killed, and waited for, so its
+; descriptors (the metrics socket, say) are closed before the supervisor
+; exits: a new okena started right after binds the same addresses. SIGKILL
+; cannot be held off; the wait is bounded all the same (a second). Keeps
+; rbx, rbp, r12-r15.
+kill_reap:
+	test	edi,edi
+	jz	.out
+	push	rbx
+	push	r12
+	mov	r12d,edi
+	mov	esi,SIGKILL
+	mov	eax,SYS_kill
+	syscall
+	mov	ebx,200				; (at most a second: 200 x 5 ms)
+	sub	rsp,152				; a siginfo_t, then a timespec
+.wait:
+	mov	qword [rsp+SI_PID],0
+	mov	edi,1				; P_PID
+	mov	esi,r12d
+	mov	rdx,rsp
+	mov	r10d,WEXITED or WNOHANG
+	xor	r8d,r8d
+	mov	eax,SYS_waitid
+	syscall
+	test	eax,eax
+	jnz	.done				; (not ours, or reaped already)
+	cmp	dword [rsp+SI_PID],0
+	jne	.done
+	dec	ebx
+	jz	.done
+	mov	qword [rsp+136],0
+	mov	qword [rsp+144],5000000
+	lea	rdi,[rsp+136]
+	xor	esi,esi
+	mov	eax,SYS_nanosleep
+	syscall
+	jmp	.wait
+.done:
+	add	rsp,152
+	pop	r12
+	pop	rbx
+.out:
 	ret
 
 ; First TERM/INT: ask workers to drain. A second one forces them down.

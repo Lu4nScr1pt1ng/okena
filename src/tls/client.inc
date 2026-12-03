@@ -886,23 +886,9 @@ tlsc_verify:
 	jne	.bad
 	add	rsi,4				; past scheme + length
 	mov	rdx,r14
-	call	der_read			; SEQUENCE { r, s }
-	jc	.bad
-	cmp	al,0x30
-	jne	.bad
-	mov	rdx,r8
-	call	der_read			; INTEGER r
-	jc	.bad
-	lea	rdi,[rbx+TC_CV]			; r||s scratch (TC_CV is free now)
-	push	r8
-	call	der_int_32
-	pop	r8
-	jc	.bad
-	mov	rsi,r8
-	call	der_read			; INTEGER s
-	jc	.bad
-	lea	rdi,[rbx+TC_CV+32]
-	call	der_int_32
+	lea	rdi,[rbx+TC_CV]		; SEQUENCE { r, s }, strict DER
+	lea	r9,[rbx+TC_CV+32]
+	call	ecdsa_sig_rs
 	jc	.bad
 	lea	rdi,[rbx+TC_LEAFKEY+PK_DATA]	; the leaf EC point
 	lea	rsi,[rbx+TC_DIG]
@@ -1258,7 +1244,8 @@ tlsc_flight_complete:
 ; rcx = out: verifies the ServerKeyExchange signature under the leaf key,
 ; derives the 1.2 keys, and writes the client flight (ClientKeyExchange,
 ; ChangeCipherSpec, the encrypted Finished) to out. eax = the client flight
-; length, or 0. Sets TC_LEAF/TC_LEAFLEN and TC_CLIST/TC_CLISTLEN for the
+; length; 0 while the flight is not all here (no ServerHelloDone yet, a record
+; cut short); -1 when it is refused. Sets TC_LEAF/TC_LEAFLEN and TC_CLIST/TC_CLISTLEN for the
 ; caller's chain verification (as the 1.3 path does).
 tlsc12_flight:
 	push	rbx
@@ -1283,7 +1270,7 @@ tlsc12_flight:
 	lea	r14,[r12+5]			; message cursor
 	lea	rax,[r14+rcx]			; payload end
 	cmp	rax,r13
-	ja	.bad
+	ja	.short				; (the rest of it still to come)
 	mov	r12,rax				; next record
 	mov	[rsp+16],rax			; payload end
 .msg:
@@ -1373,6 +1360,8 @@ tlsc12_flight:
 	or	r15d,4
 	jmp	.msg_next
 .parsed:
+	test	r15d,8
+	jz	.short				; no ServerHelloDone yet: more to come
 	cmp	r15d,15
 	jne	.bad
 	; signed content = client_random | server_random | ECDHParams -> TC_CV
@@ -1403,25 +1392,11 @@ tlsc12_flight:
 	cmp	dword [rbx+TC_LEAFKEY+PK_TYPE],1
 	jne	.bad
 	mov	rsi,[rsp+72]
-	mov	rdx,[rsp+72]
-	add	rdx,[rsp+80]			; signature end
-	call	der_read			; SEQUENCE
-	jc	.bad
-	cmp	al,0x30
-	jne	.bad
-	mov	rdx,r8
-	call	der_read			; INTEGER r
-	jc	.bad
-	lea	rdi,[rbx+TC_CV]			; r || s (TC_CV is free; digest is in TC_DIG)
-	push	r8
-	call	der_int_32
-	pop	r8
-	jc	.bad
-	mov	rsi,r8
-	call	der_read			; INTEGER s
-	jc	.bad
-	lea	rdi,[rbx+TC_CV+32]
-	call	der_int_32
+	mov	edx,[rsp+80]			; (a dword: its length)
+	add	rdx,rsi				; signature end
+	lea	rdi,[rbx+TC_CV]		; SEQUENCE { r, s }, strict DER
+	lea	r9,[rbx+TC_CV+32]
+	call	ecdsa_sig_rs
 	jc	.bad
 	lea	rdi,[rbx+TC_LEAFKEY+PK_DATA]
 	lea	rsi,[rbx+TC_DIG]
@@ -1568,8 +1543,11 @@ tlsc12_flight:
 	mov	rax,r14
 	sub	rax,[rsp+0]			; client flight length
 	jmp	.out
-.bad:
+.short:
 	xor	eax,eax
+	jmp	.out
+.bad:
+	mov	eax,-1
 .out:
 	add	rsp,128
 	pop	r15

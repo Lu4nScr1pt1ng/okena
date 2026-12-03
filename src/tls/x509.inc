@@ -68,6 +68,87 @@ der_read:
 	stc
 	ret
 
+; rsi..rdx = an ECDSA P-256 signature in DER, all of it: SEQUENCE { INTEGER
+; r, INTEGER s } and nothing past it, r into rdi[32], s into r9[32] (big
+; endian, right-aligned). CF unless it is DER exactly: definite short-form
+; lengths (P-256's never need more), INTEGER tags, each integer
+; non-negative, minimal (a leading 0 only before a high bit) and at most 32
+; bytes past it. Wycheproof's BER and malleability cases are refused here,
+; before the arithmetic (tests/wycheproof). Keeps rbx, rbp, r12-r15.
+ecdsa_sig_rs:
+	mov	rax,rdx
+	sub	rax,rsi
+	cmp	rax,8				; 30 L 02 1 r 02 1 s at the least,
+	jb	.bad
+	cmp	rax,2 + 2 * (2 + 33)		; 72 at the most
+	ja	.bad
+	cmp	byte [rsi],0x30
+	jne	.bad
+	movzx	ecx,byte [rsi+1]
+	test	cl,0x80
+	jnz	.bad
+	lea	r8,[rsi+rcx+2]
+	cmp	r8,rdx
+	jne	.bad				; (all of it, no more)
+	add	rsi,2
+	call	.int
+	jc	.bad
+	mov	rdi,r9
+	call	.int
+	jc	.bad
+	cmp	rsi,rdx
+	jne	.bad
+	clc
+	ret
+.bad:
+	stc
+	ret
+; rsi = an INTEGER (rdx its bound): its value into rdi[32], rsi past it
+.int:
+	lea	rax,[rsi+3]
+	cmp	rax,rdx
+	ja	.int_bad
+	cmp	byte [rsi],2
+	jne	.int_bad
+	movzx	ecx,byte [rsi+1]
+	test	ecx,ecx
+	jz	.int_bad			; (no content)
+	cmp	ecx,33
+	ja	.int_bad
+	lea	r8,[rsi+2]
+	lea	rax,[r8+rcx]
+	cmp	rax,rdx
+	ja	.int_bad
+	test	byte [r8],0x80
+	jnz	.int_bad			; negative
+	cmp	ecx,1
+	je	.int_val
+	cmp	byte [r8],0
+	jne	.int_val
+	test	byte [r8+1],0x80
+	jz	.int_bad			; a leading 0 not needed: not minimal
+	inc	r8
+	dec	ecx
+.int_val:
+	cmp	ecx,32
+	ja	.int_bad
+	mov	qword [rdi],0
+	mov	qword [rdi+8],0
+	mov	qword [rdi+16],0
+	mov	qword [rdi+24],0
+	lea	rsi,[r8+rcx]			; (past it)
+	push	rsi
+	mov	rsi,r8
+	lea	rdi,[rdi+32]
+	sub	rdi,rcx
+	rep	movsb
+	pop	rsi
+	clc
+	ret
+.int_bad:
+	stc
+	ret
+
 ; rsi/ecx = an OID's content, rdi/edx = the expected bytes: ZF when equal.
 der_oid_is:
 	cmp	ecx,edx
@@ -80,42 +161,6 @@ der_oid_is:
 	pop	rdi
 	pop	rsi
 .out:
-	ret
-
-; rsi = a DER INTEGER's content, ecx = its length, rdi = out[32]: the
-; integer right-aligned big-endian in 32 bytes (a leading sign zero
-; dropped, shorter values left-padded). CF when it does not fit in 32.
-der_int_32:
-	push	rdi
-	xor	eax,eax				; zero the 32 bytes
-	mov	r9,rdi
-	mov	r10d,ecx
-	repeat 4, i:0
-		mov	qword [r9+i*8],0
-	end repeat
-	mov	ecx,r10d
-	cmp	ecx,0
-	je	.ok				; zero-length integer: leaves 0
-	cmp	byte [rsi],0			; a leading 0x00 sign byte
-	jne	@f
-	inc	rsi
-	dec	ecx
-@@:
-	cmp	ecx,32
-	ja	.bad
-	pop	rdi
-	lea	rdi,[rdi+32]
-	sub	rdi,rcx				; right-aligned
-	rep	movsb
-	clc
-	ret
-.ok:
-	pop	rdi
-	clc
-	ret
-.bad:
-	pop	rdi
-	stc
 	ret
 
 bss
@@ -236,27 +281,9 @@ cert_verify:
 	jne	.bad
 	inc	rsi				; past the unused-bits octet
 	mov	rdx,r8				; the BIT STRING's end
-	call	der_read			; SEQUENCE { r, s }
-	jc	.bad
-	cmp	al,0x30
-	jne	.bad
-	mov	rdx,r8
-	call	der_read			; INTEGER r
-	jc	.bad
-	cmp	al,2
-	jne	.bad
-	lea	rdi,[g_x509_r]
-	push	r8
-	call	der_int_32
-	pop	r8
-	jc	.bad
-	mov	rsi,r8
-	call	der_read			; INTEGER s
-	jc	.bad
-	cmp	al,2
-	jne	.bad
-	lea	rdi,[g_x509_s]
-	call	der_int_32
+	lea	rdi,[g_x509_r]			; SEQUENCE { r, s }, strict DER
+	lea	r9,[g_x509_s]
+	call	ecdsa_sig_rs
 	jc	.bad
 	; verify
 	lea	rdi,[r14+PK_DATA]

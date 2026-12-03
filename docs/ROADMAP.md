@@ -222,8 +222,10 @@ at a pinned commit into build/wycheproof, skipped without them): 2821
 cases over AES-128-GCM, ChaCha20-Poly1305, X25519, ECDSA and ECDH P-256,
 Ed25519, RSA PKCS #1 v1.5 and PSS, HMAC and HKDF, and ML-KEM-768
 encapsulation, key generation and decapsulation; it found RSA signatures
-not below n verifying (refused now). Left for later: Wycheproof's DER
-encodings of ECDSA signatures through the TLS and X.509 parsers.
+not below n verifying (refused now). DER ECDSA signatures go through one
+strict parser (ecdsa_sig_rs: short-form lengths, minimal non-negative
+INTEGERs, nothing after) in CertificateVerify, X.509 and client
+certificates, and Wycheproof's 484 DER cases run through it.
 The steady-state exit, measured open loop with `okena bench`
 (docs/BENCHMARK.md): kTLS was 20% under plaintext on keep-alive requests,
 with a p99 four to eight times plaintext's, all of it kernel time in the
@@ -234,8 +236,8 @@ against HAProxy 3.2 on the same two cores (tests/bench/tls.sh): 17.1k new
 HTTPS connections/s against 4.55k (3.7 times), and keep-alive 169k/s
 against 87k/s with a p99 of 49 us at 50k/s against HAProxy's 64 ms. Both
 exits are met. Open, not blocking: a latency knee near 5k new
-connections/s at ~35% CPU, the p99.9 tail of this desktop machine, a broad
-tlsfuzzer run, and Wycheproof's DER ECDSA encodings through the parsers.
+connections/s at ~35% CPU, the p99.9 tail of this desktop machine, and a
+broad tlsfuzzer run.
 Found on the way: ECDSA verification ran two constant-time ladders on
 public data (259 us; 67 us now, OpenSSL 48), and a server flight split
 across reads failed upstream TLS (fixed).
@@ -311,8 +313,9 @@ then the backend's bytes go to the stream by the exchange's loop and the
 client's DATA to the backend beside it, with sends of its own, until the
 backend closes; tests/h2/websocket.py on both engines). Open: okena's
 p99.9 at some rates (wakeups); an ordinary request body streamed both
-ways when only one end is HTTP/2 (that exchange stays in turn); RFC 9218
-priorities. gRPC health checks are in (`health grpc [SERVICE]`:
+ways when only one end is HTTP/2 (that exchange stays in turn). RFC 9218
+priorities are in, HTTP/2 and HTTP/3 (the `priority` field, PRIORITY_UPDATE;
+tests/http/priority.py). gRPC health checks are in (`health grpc [SERVICE]`:
 grpc.health.v1.Health/Check over HTTP/2 by prior knowledge from the
 health process, which walks the answer's frames, not its headers: SERVING
 passes; another status, Trailers-Only, RST_STREAM or GOAWAY fail, each

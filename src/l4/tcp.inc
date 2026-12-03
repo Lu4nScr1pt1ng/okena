@@ -1555,6 +1555,7 @@ session_alloc:
 	mov	byte [g_utun+rax],0
 	mov	byte [g_uph3+rax],0
 	mov	byte [g_mqs+rax],0
+	mov	byte [g_sprio+rax],0
 	mov	qword [g_sops+rax*8],0
 	mov	dword [g_bfd_c+rax*4],0
 	mov	dword [g_bfd_u+rax*4],0
@@ -1569,6 +1570,7 @@ session_alloc:
 	mov	byte [g_utun+rax],0
 	mov	byte [g_uph3+rax],0
 	mov	byte [g_mqs+rax],0
+	mov	byte [g_sprio+rax],0
 	mov	qword [g_sops+rax*8],0
 	mov	dword [g_bfd_c+rax*4],0
 	mov	dword [g_bfd_u+rax*4],0

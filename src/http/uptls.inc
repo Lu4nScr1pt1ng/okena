@@ -254,6 +254,7 @@ http_uptls_flight_in:
 	call	tlsc12_flight
 	test	eax,eax
 	jz	.more
+	js	.badcert			; refused (a bad signature, say): 502 at once
 	mov	[r15+H_UHLEN],eax
 	; the chain to the pool's trust anchor (the 1.2 list reframed to 1.3)
 	sess_ptr

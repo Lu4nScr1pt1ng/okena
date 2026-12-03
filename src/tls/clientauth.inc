@@ -394,23 +394,9 @@ cc_signature:
 	call	.digest
 	add	rsi,4
 	mov	rdx,r14
-	call	der_read			; SEQUENCE { r, s }
-	jc	.bad
-	cmp	al,0x30
-	jne	.bad
-	mov	rdx,r8
-	call	der_read			; INTEGER r
-	jc	.bad
-	lea	rdi,[g_cc_rs]
-	push	r8
-	call	der_int_32
-	pop	r8
-	jc	.bad
-	mov	rsi,r8
-	call	der_read			; INTEGER s
-	jc	.bad
-	lea	rdi,[g_cc_rs+32]
-	call	der_int_32
+	lea	rdi,[g_cc_rs]		; SEQUENCE { r, s }, strict DER
+	lea	r9,[g_cc_rs+32]
+	call	ecdsa_sig_rs
 	jc	.bad
 	lea	rdi,[g_cc_key+PK_DATA]
 	lea	rsi,[g_cc_dig]
@@ -605,23 +591,9 @@ cc12_signature:
 	jne	.bad
 	add	rsi,4
 	mov	rdx,r14
-	call	der_read			; SEQUENCE { r, s }
-	jc	.bad
-	cmp	al,0x30
-	jne	.bad
-	mov	rdx,r8
-	call	der_read			; INTEGER r
-	jc	.bad
-	lea	rdi,[g_cc_rs]
-	push	r8
-	call	der_int_32
-	pop	r8
-	jc	.bad
-	mov	rsi,r8
-	call	der_read			; INTEGER s
-	jc	.bad
-	lea	rdi,[g_cc_rs+32]
-	call	der_int_32
+	lea	rdi,[g_cc_rs]		; SEQUENCE { r, s }, strict DER
+	lea	r9,[g_cc_rs+32]
+	call	ecdsa_sig_rs
 	jc	.bad
 	lea	rdi,[g_cc_key+PK_DATA]
 	lea	rsi,[g_cc_dig]

@@ -202,7 +202,11 @@ QC_DGMAX	:= QC_KUX + 40			; q: the peer's max_datagram_frame_size, 0 none
 QC_H3DGP	:= QC_KUX + 48			; d: the peer's SETTINGS_H3_DATAGRAM
 QC_DGN		:= QC_KUX + 52			; d: datagrams queued
 QC_DGH		:= QC_KUX + 56			; d: the first of them (a ring of DGQ_N)
-QC_KUX_END	:= QC_KUX + 64
+QC_PRION	:= QC_KUX + 60			; d: a stream said its priority (prio.inc)
+QC_PRIP		:= QC_KUX + 64			; 8 q: PRIORITY_UPDATEs for streams not open
+						; yet, (ID + 1) shl 8 or its byte, 0 none;
+						; by (ID shr 2) and 7
+QC_KUX_END	:= QC_KUX + 128
 DGQ_N		:= 4				; (past them, a capsule on the stream)
 DGQ_SZ		:= 1472				; (a frame's payload: the quarter stream ID,
 QC_DGLEN	:= QC_KUX_END			; the context, the datagram)
@@ -285,6 +289,57 @@ macro h3_ptrs sess*
 end macro
 
 ; ------------------------------------------------------- the connection
+
+; Spare connection IDs for the peer (to change paths, or IDs): as many as
+; its active_connection_id_limit takes past ours (QC_ACIDL), at most 2; each
+; names this worker too. Listed (qh_add), and NEW_CONNECTION_ID frames to go
+; (QF2_NCID). A server's at its handshake's end (QC_NCIDS 1 when the first
+; went in preferred_address), a client's once it has the server's parameters
+; (qcc_tps_apply). Clobbers rax, rcx, rdx, rsi, rdi, r11.
+qc_cids_issue:
+	mov	rax,[r15+QC_ACIDL]
+	sub	rax,1
+	jbe	.none
+	cmp	rax,2
+	jbe	@f
+	mov	eax,2
+@@:
+	cmp	dword [r15+QC_PACID],0		; the first given already (preferred_address)
+	je	@f
+	cmp	eax,2
+	jb	.none
+@@:
+	mov	[r15+QC_NCIDS],eax
+	lea	rdi,[r15+QC_CIDS+8]
+	mov	esi,8
+	xor	edx,edx
+	mov	eax,SYS_getrandom
+	syscall
+	lea	rdi,[r15+QC_CIDS+8]
+	call	qc_cid_brand
+	cmp	dword [r15+QC_PACID],0
+	jne	.second
+	lea	rdi,[r15+QC_CIDS]
+	mov	esi,8
+	xor	edx,edx
+	mov	eax,SYS_getrandom
+	syscall
+	lea	rdi,[r15+QC_CIDS]
+	call	qc_cid_brand
+	lea	rdi,[r15+QC_CIDS]
+	mov	esi,8
+	call	qh_add
+.second:
+	cmp	dword [r15+QC_NCIDS],2
+	jb	@f
+	lea	rdi,[r15+QC_CIDS+8]
+	mov	esi,8
+	call	qh_add
+@@:
+	or	dword [r15+QC_FL2],QF2_NCID
+	ret
+.none:
+	ret
 
 ; r15 = connection, ebx = its session: the handshake is complete. The
 ; client's transport parameters (its limits on what we send), our control
@@ -400,49 +455,7 @@ qc_established:
 	jmp	.param
 .done:
 	call	qc_mtu_next			; this path's MTU: probes from now
-	; spare connection IDs for the client (to change paths, or IDs): as
-	; many as it takes past ours, at most 2; each names this worker too
-	mov	rax,[r15+QC_ACIDL]
-	sub	rax,1
-	jbe	.no_cids
-	cmp	rax,2
-	jbe	@f
-	mov	eax,2
-@@:
-	cmp	dword [r15+QC_PACID],0		; the first given already (preferred_address)
-	je	@f
-	cmp	eax,2
-	jb	.no_cids
-@@:
-	mov	[r15+QC_NCIDS],eax
-	lea	rdi,[r15+QC_CIDS+8]
-	mov	esi,8
-	xor	edx,edx
-	mov	eax,SYS_getrandom
-	syscall
-	lea	rdi,[r15+QC_CIDS+8]
-	call	qc_cid_brand
-	cmp	dword [r15+QC_PACID],0
-	jne	.second
-	lea	rdi,[r15+QC_CIDS]
-	mov	esi,8
-	xor	edx,edx
-	mov	eax,SYS_getrandom
-	syscall
-	lea	rdi,[r15+QC_CIDS]
-	call	qc_cid_brand
-	lea	rdi,[r15+QC_CIDS]
-	mov	esi,8
-	call	qh_add
-.second:
-	cmp	dword [r15+QC_NCIDS],2
-	jb	@f
-	lea	rdi,[r15+QC_CIDS+8]
-	mov	esi,8
-	call	qh_add
-@@:
-	or	dword [r15+QC_FL2],QF2_NCID
-.no_cids:
+	call	qc_cids_issue
 	pop	r12
 	jmp	qc_dirty
 
@@ -622,6 +635,100 @@ qst_bit_after:
 .at:
 	shl	edx,6
 	lea	ecx,[rdx+rax]
+	ret
+
+; ecx = the last stream sent from: ecx = the next to send from. With no
+; priority said on the connection, the one after it in turn (qst_send_after);
+; else (RFC 9218) the most urgent of those that may send, the incremental
+; ones in turn after ecx, the others in the order they came (the lowest
+; stream ID). Clobbers rax, rdx, r10, r11.
+qst_send_next:
+	cmp	dword [r15+QC_PRION],0
+	je	qst_send_after
+	push	rbx
+	push	r8
+	push	r9
+	push	rdi
+	push	r12
+	push	r13
+	push	r14
+	mov	r12d,ecx			; (in turn: after it)
+	call	qe_ptr
+	lea	r9,[rax+QE_QSEND]
+	mov	r13d,8				; the best urgency so far
+	mov	ebx,-1				; its pick
+	xor	r14d,r14d			; and whether it is in turn's (incremental)
+	xor	r10d,r10d			; the word
+.word:
+	mov	r11,[r9+r10*8]
+.bit:
+	tzcnt	rax,r11
+	jc	.next_word
+	btr	r11,rax
+	mov	ecx,r10d
+	shl	ecx,6
+	add	ecx,eax				; the entry's index
+	imul	eax,ecx,QST_SIZE
+	lea	r8,[r15+QC_QST+rax]
+	mov	edi,[r8+QST_SESS]
+	mov	edx,3
+	xor	eax,eax
+	cmp	edi,NIL
+	je	@f
+	movzx	eax,byte [g_sprio+rdi]
+	test	al,PRIO_SET
+	jz	@f
+	mov	edx,eax
+	and	edx,7
+	and	eax,PRIO_INC
+@@:
+	cmp	edx,r13d
+	ja	.bit				; less urgent
+	jb	.take
+	; as urgent: a non-incremental one by its ID, before an incremental one;
+	; incremental ones in turn after r12d
+	test	eax,eax
+	jnz	.inc
+	test	r14d,r14d
+	jnz	.take				; (the best was incremental)
+	mov	edi,ebx
+	imul	edi,edi,QST_SIZE
+	mov	rdi,[r15+QC_QST+rdi+QST_ID]
+	cmp	[r8+QST_ID],rdi
+	jb	.take
+	jmp	.bit
+.inc:
+	test	r14d,r14d
+	jz	.bit				; (a non-incremental one stays first)
+	; in turn: the first after r12d wins, else the lowest index
+	cmp	ebx,r12d
+	ja	.bit				; (the best is after already, and earlier)
+	cmp	ecx,r12d
+	ja	.take
+	cmp	ecx,ebx
+	jb	.take
+	jmp	.bit
+.take:
+	mov	r13d,edx
+	mov	ebx,ecx
+	mov	r14d,eax
+	jmp	.bit
+.next_word:
+	inc	r10d
+	cmp	r10d,QST_W
+	jb	.word
+	mov	ecx,ebx
+	cmp	ebx,-1
+	jne	@f
+	mov	ecx,r12d			; (none: as qst_send_after, found empty)
+@@:
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rdi
+	pop	r9
+	pop	r8
+	pop	rbx
 	ret
 
 ; ecx = an entry's index: ecx = the next one after it whose QE_QSEND bit is
@@ -2561,6 +2668,12 @@ h3_ctl_bytes:
 .later_frame:
 	cmp	r8,4				; a second SETTINGS
 	je	.unexpected
+	cmp	r8,0xF0700			; PRIORITY_UPDATE of a request (RFC 9218)
+	jne	@f
+	cmp	rax,H3_CTLB_CAP
+	ja	.excessive
+	jmp	.sized
+@@:
 	cmp	r8,0x0D				; MAX_PUSH_ID
 	je	.small
 	cmp	r8,9
@@ -2587,6 +2700,8 @@ h3_ctl_bytes:
 	sub	[r12+QST_FLEFT],rcx
 	mov	rax,[r12+QST_FTYPE]
 	cmp	rax,0x0D
+	je	.gather
+	cmp	rax,0xF0700
 	je	.gather
 	cmp	rax,9
 	ja	.skip
@@ -2623,6 +2738,44 @@ h3_ctl_bytes:
 	je	.goaway
 	cmp	rax,3
 	je	.cancel
+	cmp	rax,0xF0700
+	je	.prio_update
+	jmp	.next
+.prio_update:
+	; a request stream's ID, then its priority field: its stream, if open,
+	; takes it
+	call	qv_read
+	jc	.frame_error
+	push	rax
+	mov	rcx,rdx
+	sub	rcx,rsi
+	call	prio_parse
+	mov	r9d,eax
+	pop	rax
+	call	qst_find
+	test	r8,r8
+	jz	.prio_later
+	cmp	dword [r8+QST_KIND],QSK_REQ
+	jne	.next
+	mov	edi,[r8+QST_SESS]
+	cmp	edi,NIL
+	je	.next
+	mov	[g_sprio+rdi],r9b
+	mov	dword [r15+QC_PRION],1
+	jmp	.next
+.prio_later:
+	; not open (yet, or no more): kept for it (RFC 9218 7.1), a client
+	; request stream's only
+	test	al,3
+	jnz	.next
+	mov	edx,eax
+	shr	edx,2
+	and	edx,7
+	inc	rax
+	shl	rax,8
+	mov	al,r9b
+	mov	[r15+QC_PRIP+rdx*8],rax
+	mov	dword [r15+QC_PRION],1
 	jmp	.next
 .settings:
 	; identifier and value pairs: HTTP/2's (2 to 5) and one twice are
@@ -3240,6 +3393,7 @@ H3Q_FIN		:= 28				; d: QST_FINHERE (its framing)
 H3Q_RIC		:= 32				; d: it used the dynamic table
 H3Q_LEN		:= 36				; d: the head's length
 H3Q_CHUNKED	:= 40				; d
+H3Q_PRIO	:= 44				; d: its priority field's byte (prio.inc)
 H3Q_CLEN	:= 48				; q
 H3Q_BLOCK	:= 64
 H3Q_BCAP	:= 512
@@ -3330,6 +3484,8 @@ h3_rq_keep:
 	mov	[rax+H3Q_CHUNKED],edx
 	mov	rdx,[r13+Q_CLEN]
 	mov	[rax+H3Q_CLEN],rdx
+	mov	edx,[rsp+8+H3N_PRIO]		; (h3_request_new's frame, past the call)
+	mov	[rax+H3Q_PRIO],edx
 	mov	edx,[g_h3q_ric]
 	mov	[rax+H3Q_RIC],edx
 	push	rdi
@@ -3362,6 +3518,7 @@ H3N_SESS	:= 88				; d
 H3N_TM		:= 92				; d: 1 when its head is H3Q's
 H3N_PROTO	:= 104				; :protocol (q, length at +8)
 H3N_CU		:= 120				; d: an extended CONNECT for connect-udp
+H3N_PRIO	:= 124				; d: its priority field's byte (prio.inc), 0 none
 H3N_SIZE	:= 136
 h3_request_new:
 	push	rbx
@@ -3375,6 +3532,7 @@ h3_request_new:
 	mov	dword [rsp+H3N_TM],0
 	mov	qword [rsp+H3N_PROTO],0
 	mov	dword [rsp+H3N_CU],0
+	mov	dword [rsp+H3N_PRIO],0
 	call	h3_rq_same			; the same section as the last: its head
 	jnc	.same_head
 	lea	rsi,[g_h3tmp]
@@ -3446,6 +3604,23 @@ h3_request_new:
 	jnc	.malformed
 	mov	rdi,[r8+HP_NAME]
 	mov	esi,[r8+HP_NLEN]
+	cmp	esi,8				; priority (RFC 9218: prio.inc)
+	jne	.not_prio
+	mov	rax,'priority'
+	cmp	[rdi],rax
+	jne	.not_prio
+	push	r8
+	push	rcx
+	push	rdx
+	mov	rsi,[r8+HP_VALUE]
+	mov	ecx,[r8+HP_VLEN]
+	call	prio_parse
+	pop	rdx
+	pop	rcx
+	pop	r8
+	mov	[rsp+H3N_PRIO],eax
+	jmp	.check
+.not_prio:
 	cmp	esi,2
 	jne	@f
 	cmp	word [rdi],'te'
@@ -3622,6 +3797,29 @@ h3_request_new:
 	cmp	eax,NIL
 	je	.refused
 	mov	[rsp+H3N_SESS],eax
+	mov	ecx,[rsp+H3N_PRIO]		; its priority (prio.inc)
+	test	ecx,ecx
+	jnz	.prio_have
+	mov	rcx,[rsp+H3N_ENTRY]		; none in its head: a PRIORITY_UPDATE
+	mov	rcx,[rcx+QST_ID]		; that came before it?
+	mov	edx,ecx
+	shr	edx,2
+	and	edx,7
+	inc	rcx
+	shl	rcx,8
+	mov	r9,[r15+QC_PRIP+rdx*8]
+	xor	r9b,r9b
+	cmp	r9,rcx
+	mov	ecx,0
+	jne	.prio_have
+	movzx	ecx,byte [r15+QC_PRIP+rdx*8]
+	mov	qword [r15+QC_PRIP+rdx*8],0
+.prio_have:
+	mov	[g_sprio+rax],cl
+	test	ecx,ecx
+	jz	@f
+	mov	dword [r15+QC_PRION],1
+@@:
 	sess_ptr			; the connection's
 	mov	r12,rax
 	mov	ecx,[r12+S_LST]
@@ -3680,6 +3878,8 @@ h3_request_new:
 	mov	[r14+H_FLAGS],eax
 	mov	[r14+H_UTLS],eax
 	mov	[r14+H_EPOP],eax
+	mov	[r14+H_PIPEN],eax		; (an HTTP/2 stream's H_H2BL before: its
+						; waiting-list link read as held answers)
 	mov	rax,[r15+QC_TS+TS_CERT]		; the certificate the handshake chose
 	cmp	dword [r15+QC_HQ],0		; (HTTP/0.9 names no host to check it against)
 	je	@f
@@ -3951,6 +4151,8 @@ h3_request_new:
 	; rax = H3Q: the head made of these bytes (its checks passed)
 	mov	rdx,[rax+H3Q_CLEN]
 	mov	[rsp+H3N_CLEN],rdx
+	mov	edx,[rax+H3Q_PRIO]
+	mov	[rsp+H3N_PRIO],edx
 	mov	dword [rsp+H3N_TM],1
 	cmp	dword [rax+H3Q_RIC],0
 	je	.alloc
@@ -5565,7 +5767,7 @@ qc_app_write:
 	jz	.done
 	mov	ecx,[r15+QC_RR]
 .pick:
-	call	qst_send_after			; ecx = the next one's index
+	call	qst_send_next			; ecx = the next one's index
 	imul	eax,ecx,QST_SIZE
 	lea	r8,[r15+QC_QST+rax]
 	push	rcx

@@ -53,6 +53,7 @@ H2F_PUSH	:= 5
 H2F_PING	:= 6
 H2F_GOAWAY	:= 7
 H2F_WINDOW	:= 8
+H2F_PRIOUPD	:= 0x10				; PRIORITY_UPDATE (RFC 9218)
 H2F_CONT	:= 9
 H2_END_STREAM	:= 1
 H2_ACK		:= 1
@@ -181,6 +182,7 @@ H2T_LEN		:= 4				; d
 H2T_HBEND	:= 8				; d: C2_HBEND it was made with (its framing)
 H2T_CHUNKED	:= 12				; d: Q_CHUNKED
 H2T_CLEN	:= 16				; q: Q_CLEN
+H2T_PRIO	:= 24				; d: its priority field's byte (prio.inc)
 H2T_TEXT	:= 64
 H2T_TCAP	:= 512
 H2T_SIZE	:= H2T_TEXT + H2T_TCAP
@@ -344,8 +346,9 @@ rodata
 	; connection (a client's settings skip the first). MAX_HEADER_LIST_SIZE
 	; is not said: advisory (H2_MAX_HLIST is enforced all the same), and a
 	; client that knows it measures every request against it
-	h2_settings	db 0,0,24, H2F_SETTINGS, 0, 0,0,0,0
+	h2_settings	db 0,0,30, H2F_SETTINGS, 0, 0,0,0,0
 			db 0,8, 0,0,0,1			; ENABLE_CONNECT_PROTOCOL (RFC 8441)
+			db 0,9, 0,0,0,1			; NO_RFC7540_PRIORITIES (RFC 9218: prio.inc)
 			db 0,3, 0,0,0,H2_MAX_OPEN
 			db 0,4, 0,0,H2_INIT_WIN shr 8,0
 			db 0,2, 0,0,0,0
@@ -1896,6 +1899,8 @@ h2_frame_in:
 	je	.cheap
 	cmp	edx,H2F_WINDOW
 	je	.cheap
+	cmp	edx,H2F_PRIOUPD
+	je	.cheap
 	cmp	edx,H2F_DATA
 	jne	.counted
 	test	esi,esi
@@ -1944,7 +1949,34 @@ h2_frame_in:
 	je	h2_in_window
 	cmp	edx,H2F_PUSH
 	je	.protocol			; a client never pushes
+	cmp	edx,H2F_PRIOUPD
+	je	.prio_update
 	ret					; unknown types are ignored
+.prio_update:
+	; PRIORITY_UPDATE (RFC 9218 7.1): on stream 0, a stream's ID then its
+	; priority field; an open stream of ours takes it (prio.inc)
+	test	eax,eax
+	jnz	.protocol
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	.ignore
+	cmp	esi,4
+	jb	.frame_size
+	mov	eax,[r12]
+	bswap	eax
+	and	eax,0x7FFFFFFF
+	jz	.protocol
+	push	rax
+	lea	ecx,[rsi-4]
+	lea	rsi,[r12+4]
+	call	prio_parse
+	mov	r9d,eax
+	pop	rax
+	call	h2_find				; edi = its session, NIL none
+	cmp	edi,NIL
+	je	.ignore
+	mov	[g_sprio+rdi],r9b
+.ignore:
+	ret
 .priority:
 	test	eax,eax
 	jz	.protocol
@@ -3122,6 +3154,7 @@ H2N_PROTO	:= 96				; q, then its length at +104
 H2N_WS		:= 112				; d: 1 for WebSocket over the stream
 H2N_KEY		:= 120				; 16 bytes: its Sec-WebSocket-Key
 H2N_TM		:= 136				; d: 1 when its head is H2T's
+H2N_PRIO	:= 140				; d: its priority field's byte (prio.inc), 0 none
 H2N_SIZE	:= 144
 h2_stream_new:
 	push	rbx
@@ -3143,6 +3176,7 @@ h2_stream_new:
 	mov	[rsp+H2N_WS],eax
 	mov	qword [rsp+H2N_CLEN],-1
 	mov	[rsp+H2N_TM],eax
+	mov	[rsp+H2N_PRIO],eax
 	; the fields of the last head made (H2T): checked then, the same head
 	cmp	dword [r14+HB_H2RQ+H2Q_VALID],0
 	je	.fields_new
@@ -3153,6 +3187,8 @@ h2_stream_new:
 	jne	.fields_new
 	mov	rax,[r14+HB_H2T+H2T_CLEN]
 	mov	[rsp+H2N_CLEN],rax
+	mov	eax,[r14+HB_H2T+H2T_PRIO]
+	mov	[rsp+H2N_PRIO],eax
 	mov	dword [rsp+H2N_TM],1
 	jmp	.alloc
 .fields_new:
@@ -3204,6 +3240,23 @@ h2_stream_new:
 	jnc	.malformed
 	mov	rdi,[r8+HP_NAME]
 	mov	esi,[r8+HP_NLEN]
+	cmp	esi,8				; priority (RFC 9218: prio.inc)
+	jne	.not_prio
+	mov	rax,'priority'
+	cmp	[rdi],rax
+	jne	.not_prio
+	push	r8
+	push	rcx
+	push	rdx
+	mov	rsi,[r8+HP_VALUE]
+	mov	ecx,[r8+HP_VLEN]
+	call	prio_parse
+	pop	rdx
+	pop	rcx
+	pop	r8
+	mov	[rsp+H2N_PRIO],eax
+	mov	esi,8
+.not_prio:
 	cmp	esi,2
 	jne	@f
 	cmp	word [rdi],'te'
@@ -3365,6 +3418,8 @@ h2_stream_new:
 	cmp	eax,NIL
 	je	.refused
 	mov	[rsp+H2N_SESS],eax
+	mov	ecx,[rsp+H2N_PRIO]		; its priority (prio.inc)
+	mov	[g_sprio+rax],cl
 	sess_ptr			; the connection's
 	mov	r12,rax
 	mov	ecx,[r12+S_LST]
@@ -3654,6 +3709,8 @@ h2_stream_new:
 	mov	[r14+HB_H2T+H2T_CHUNKED],eax
 	mov	rax,[rbp+Q_CLEN]
 	mov	[r14+HB_H2T+H2T_CLEN],rax
+	mov	eax,[rsp+H2N_PRIO]
+	mov	[r14+HB_H2T+H2T_PRIO],eax
 	mov	dword [r14+HB_H2T+H2T_VALID],1
 	or	dword [r15+H_H2F],S2F_TM
 .head_done:
@@ -4077,6 +4134,49 @@ h2s_kick:
 	jnz	.pumped
 	or	dword [rax+H_H2F],S2F_WAITING
 	mov	dword [rax+H_H2BL],0
+	; by urgency (RFC 9218: prio.inc): before the first less urgent, else
+	; last (as urgent ones keep their order)
+	push	r9
+	push	r10
+	push	r11
+	call	.enlist
+	pop	r11
+	pop	r10
+	pop	r9
+	jmp	.pumped
+.enlist:
+	mov	edi,r12d
+	call	prio_urgency
+	mov	r9d,eax				; its urgency
+	xor	r10d,r10d			; the one before (+ 1), 0 none
+	mov	r11d,[r13+C2_BLKH]		; the one looked at (+ 1)
+.place:
+	test	r11d,r11d
+	jz	.last
+	lea	edi,[r11-1]
+	call	prio_urgency
+	cmp	eax,r9d
+	ja	.before
+	call	h2_ptrs
+	mov	r10d,r11d
+	mov	r11d,[rax+H_H2BL]
+	jmp	.place
+.before:
+	mov	edi,r12d			; ours goes before it
+	call	h2_ptrs
+	mov	[rax+H_H2BL],r11d
+	lea	edx,[r12+1]
+	test	r10d,r10d
+	jnz	@f
+	mov	[r13+C2_BLKH],edx
+	ret
+@@:
+	lea	edi,[r10-1]
+	call	h2_ptrs				; (clobbers rdx)
+	lea	edx,[r12+1]
+	mov	[rax+H_H2BL],edx
+	ret
+.last:
 	lea	edx,[r12+1]
 	mov	ecx,[r13+C2_BLKT]
 	mov	[r13+C2_BLKT],edx
@@ -4086,9 +4186,10 @@ h2s_kick:
 	call	h2_ptrs
 	lea	edx,[r12+1]
 	mov	[rax+H_H2BL],edx
-	jmp	.pumped
+	ret
 .first:
 	mov	[r13+C2_BLKH],edx
+	ret
 .pumped:
 	mov	eax,[g_h2_procc]		; within its connection's frames and what
 	dec	eax				; they deliver (h2_process_all): the pump
