@@ -1720,6 +1720,17 @@ idle_expire:
 	mov	ecx,[g_tick]
 	sub	ecx,[rax+S_LAST]
 	jz	.fresh
+	test	dword [rax+S_FLAGS],SF_QC	; a QUIC connection we are the client
+	jz	@f				; of (protocol h3): its own idle rule
+	mov	edx,ebx				; (h3u_idle), never the listener's, nor
+	shl	rdx,HB_SHIFT			; evicted (requests ride on it)
+	add	rdx,[g_hbuf_base]
+	test	dword [rdx+QC_FLAGS],QF_CLIENT
+	jz	@f
+	mov	edi,ebx
+	call	idle_touch
+	jmp	.head
+@@:
 	cmp	byte [rax+S_PH_KIND],PH_RESPONSE	; (a class in the bits above)
 	jne	.fresh
 	mov	edi,ebx				; waiting on its backend: not idle,

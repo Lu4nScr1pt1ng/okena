@@ -53,7 +53,11 @@ QCC_RSCID	:= QCC_RTRY + 8			; 20: connection_id must say it)
 QCC_TOKLEN	:= QCC_RTRY + 28		; d: its token, our Initials carry it
 QCC_TOK		:= QCC_RTRY + 32
 QCC_TOKCAP	:= 512
-assert QCC_TOK + QCC_TOKCAP <= QCC_RXHS
+QCC_PIDLE	:= QCC_TOK + QCC_TOKCAP		; d: the server's max_idle_timeout, s (0 none)
+QCC_LASTRX	:= QCC_PIDLE + 4		; d: g_tick of its last packet (h3u_idle)
+QCC_NSTOFF	:= QCC_PIDLE + 8		; d: 1-RTT CRYPTO read so far (tickets)
+QCC_FEND	:= QCC_PIDLE + 12
+assert QCC_FEND <= QCC_RXHS
 assert QCC_TC + TC_FULL <= QCC_RXHS
 assert QCC_SCRCAP >= 8192
 
@@ -196,6 +200,9 @@ qcc_new:
 	rep	stosq
 	lea	rdi,[r15+QCC_RTRY]		; no Retry yet
 	mov	ecx,(QCC_TOK - QCC_RTRY) / 4
+	rep	stosd
+	lea	rdi,[r15+QCC_PIDLE]
+	mov	ecx,(QCC_FEND - QCC_PIDLE) / 4
 	rep	stosd
 	pop	rcx
 	mov	[r15+QC_GEN],ecx
@@ -647,6 +654,25 @@ qcc_peer_tp:
 	test	eax,eax
 	jz	.bad
 	or	r12d,4
+	jmp	.next
+@@:
+	cmp	r8,0x01				; max_idle_timeout (ms): ours closes
+	jne	@f				; before it (h3u_idle)
+	push	rdx
+	mov	rdx,r10
+	call	qv_read
+	pop	rdx
+	jc	.bad
+	push	rdx
+	xor	edx,edx
+	mov	ecx,1000
+	div	rcx
+	pop	rdx
+	cmp	rax,3600
+	jbe	.pidle
+	mov	eax,3600
+.pidle:
+	mov	[r15+QCC_PIDLE],eax
 	jmp	.next
 @@:
 	cmp	r8,0x08				; initial_max_streams_bidi: how many

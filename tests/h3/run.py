@@ -917,6 +917,11 @@ def via_h3():
         time.sleep(0.05)
         st, t = down("/vn/x")
         check("protocol h3: a server with no version in common: 502 at its Version Negotiation", st == 502 and t < 1, (st, t))
+        a = lossy("GET", "/idle/a")
+        time.sleep(2.5)
+        b = lossy("GET", "/idle/b")
+        check("protocol h3: a connection idle past the pool's idle= closes; the next request opens another",
+              a[0] == 200 and b == (200, b"hello /idle/b h3.test\n"), (a, b))
         time.sleep(0.8)
         log = (tmp_dir[0] / "okena.log").read_text()
         check("protocol h3: health checks are QUIC probes: the server that answers stays up, the other goes down",
@@ -993,6 +998,7 @@ http 127.0.0.1:{H3DOWN} {{
     route /retry/* {{ to pool h3retry }}
     route /vn/* {{ to pool h3vn }}
     route /hc/* {{ to pool h3health }}
+    route /idle/* {{ to pool h3idle }}
     route /* {{ to pool h3down }}
 }}
 pool h3down {{
@@ -1007,6 +1013,12 @@ pool h3health {{
     tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
     server 127.0.0.1:{LST}
     server 127.0.0.1:{BASE + 8}
+}}
+pool h3idle {{
+    protocol h3
+    connect idle=1s
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{LST}
 }}
 pool h3retry {{
     protocol h3

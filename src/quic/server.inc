@@ -2842,6 +2842,8 @@ qc_packet:
 	call	idle_touch
 	test	dword [r15+QC_FLAGS],QF_CLIENT	; we are its client: the server's ID from
 	jz	@f				; its first Initial on (client.inc)
+	mov	eax,[g_tick]
+	mov	[r15+QCC_LASTRX],eax
 	cmp	dword [rsp+QP_LEVEL],QL_INIT
 	jne	@f
 	call	qcc_take_dcid
@@ -4989,6 +4991,7 @@ qs_tick:
 	jz	@f				; the connect timeout ends it (h3u.inc)
 	call	h3u_late
 	jc	.unval_gone
+	call	h3u_idle			; idle: closed, or kept alive by a PING
 @@:
 	call	qc_heads_expire			; http3.inc
 	mov	rax,[r15+QC_PS+QL_APP*PS_SIZE+PS_ACKAT]	; an ACK held: its time has come

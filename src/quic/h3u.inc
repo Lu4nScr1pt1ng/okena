@@ -310,6 +310,64 @@ h3u_late:
 	clc
 	ret
 
+; qs_tick, a client connection (ebx, r15), established: idle for its
+; limit (the pool's `idle=`, the server's max_idle_timeout, our 30 s: the
+; least, less a second, so ours ends it first) with no request on it, it
+; closes (CONNECTION_CLOSE H3_NO_ERROR); with requests waiting on a quiet
+; server, a PING at half of it keeps it alive.
+h3u_idle:
+	cmp	dword [r15+QCC_W+W3_READY],0
+	je	.out
+	cmp	dword [r15+QC_STATE],QCS_CLOSING
+	je	.out
+	mov	ecx,30
+	sess_ptr
+	mov	eax,[rax+S_POOL]
+	imul	rax,rax,PL_SIZE
+	mov	eax,[g_pools+rax+PL_CIDLE]
+	test	eax,eax
+	jz	@f
+	cmp	eax,ecx
+	jae	@f
+	mov	ecx,eax
+@@:
+	mov	eax,[r15+QCC_PIDLE]
+	test	eax,eax
+	jz	@f
+	cmp	eax,ecx
+	jae	@f
+	mov	ecx,eax
+@@:
+	dec	ecx				; (a second short: a tick may be late)
+	jg	@f
+	mov	ecx,1
+@@:
+	mov	eax,[g_tick]
+	mov	edx,[r15+QCC_LASTRX]
+	test	edx,edx
+	jnz	@f
+	mov	[r15+QCC_LASTRX],eax		; (none yet: from now)
+	jmp	.out
+@@:
+	sub	eax,edx				; seconds quiet
+	cmp	dword [r15+QCC_W+W3_LOAD],0
+	jne	.busy
+	cmp	eax,ecx
+	jb	.out
+	mov	qword [r15+QC_ERR],H3E_NO_ERROR	; done with: closed, said so
+	or	dword [r15+QC_FLAGS],QF_APP_ERR
+	jmp	qc_fail
+.busy:
+	add	eax,eax
+	cmp	eax,ecx
+	jb	.out
+	cmp	dword [r15+QC_PROBE+QL_APP*4],0
+	jne	.out
+	mov	dword [r15+QC_PROBE+QL_APP*4],1	; PING
+	jmp	qc_dirty
+.out:
+	ret
+
 ; a UC's 1-RTT keys are in (client.inc, after qc_established): the requests
 ; waiting for it go. ebx, r15 = it.
 h3u_ready:
