@@ -62,11 +62,12 @@ source hash, with weights, backups, slow start and bounded loads. Active
 health checks (TCP, HTTP, gRPC), passive outlier ejection, retry budgets,
 adaptive concurrency limits, sticky sessions.
 
-**Reverse proxy.** HTTP/1.1, HTTP/2 and HTTP/3 to clients; HTTP/1.1, HTTP/2
-and FastCGI to backends. Routing by host, path, regular expression, method,
+**Reverse proxy.** HTTP/1.1, HTTP/2 and HTTP/3 to clients; HTTP/1.1, HTTP/2,
+HTTP/3 and FastCGI to backends. Routing by host, path, regular expression, method,
 header, query, cookie, client address or country. Header and path rewrites,
 redirects, static files with zero-copy sendfile, PHP-FPM, WebSocket, gRPC and
-gRPC-Web, compression (gzip, Brotli).
+gRPC-Web, compression (gzip, Brotli), response priorities (RFC 9218), UDP
+over HTTP both ways (MASQUE, CONNECT-UDP).
 
 **API gateway.** JWT (ES256, RS256/384/512, PS256/384/512, EdDSA, HS256, keys from JWKS
 URLs), API keys, Basic, mTLS and forward auth; rate limits and quotas per
@@ -205,7 +206,7 @@ configuration language.
 
 ## Status
 
-okena 0.3.0 is its third release. It is not yet used widely in production,
+okena 0.4.0 is its fourth release. It is not yet used widely in production,
 and until 1.0 the configuration language may still change between minor
 versions; [CHANGELOG.md](CHANGELOG.md) says what changes and what to write
 instead.

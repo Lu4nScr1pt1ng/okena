@@ -4,6 +4,105 @@ okena follows [semantic versioning](https://semver.org). Until 1.0 the
 configuration language may still change between minor versions; each change
 is listed here, with what to write instead.
 
+## 0.4.0 — 2026-12-03
+
+HTTP/3 to backends, MASQUE both ways, response priorities, request bodies
+that flow beside the response, and a TLS 1.2 stack hardened by a full
+tlsfuzzer run. No configuration from 0.3.0 has to change.
+
+### Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Lu4nScr1pt1ng/okena/v0.4.0/scripts/install.sh | sh
+docker run -p 8080:8080 ghcr.io/lu4nscr1pt1ng/okena:0.4.0
+```
+
+Or download `okena-0.4.0-linux-x86_64.tar.gz` below and check it against its
+`.sha256`.
+
+### New
+
+- **HTTP/3 to backends:** `protocol h3` on a pool makes okena an HTTP/3 client
+  of its servers, on connections it shares between requests
+  (`connections=N`, 2 by default). Loss recovery, Retry, Version
+  Negotiation, health checks over QUIC, an idle rule of its own, session
+  resumption, 0-RTT for safe requests (GET, HEAD, OPTIONS without a body),
+  QUIC v2 by compatible negotiation (`version=v2`), ECN, migration to a
+  server's preferred address, key updates (`key_update=N`), ChaCha20 alone
+  (`tls { ciphers chacha20 }`). `protocol hq` speaks HTTP/0.9 over QUIC
+  (hq-interop). `okena { keylog FILE }` writes the TLS secrets for
+  Wireshark.
+- **MASQUE (CONNECT-UDP, RFC 9298):** `tunnel udp` on a route proxies UDP
+  for clients over HTTP/1.1 (Upgrade), HTTP/2 and HTTP/3 (extended CONNECT),
+  with datagrams in capsules or, over HTTP/3, in QUIC DATAGRAM frames. And
+  the other way: `masque POOL` on a `udp` listener's pool sends its flows
+  through a MASQUE proxy, over okena's own QUIC client. Datagrams too large
+  for a packet travel as capsules, up to UDP's largest, both ways.
+- **Response priorities (RFC 9218):** over HTTP/2 and HTTP/3, the
+  `priority` request field and PRIORITY_UPDATE frames decide which answers
+  go first; nothing to configure.
+- **Request bodies beside the response:** from an HTTP/2 or HTTP/3 client to
+  an HTTP/1.1 backend (as already between HTTP/2 ends), a body, sized or
+  chunked, goes up while the answer comes back: a backend that answers early
+  (a 413, a streamed echo) is heard at once.
+- **QUIC Interop Runner:** okena runs there as a client too
+  (`tests/interop`).
+- **Compression memo:** `compress ... memo=on` sends a body seen before, byte
+  for byte, as it was compressed then.
+- **Handler modules** can answer WebSocket upgrades (RFC 6455).
+
+### Faster
+
+- **io_uring:** clients are read the way epoll reads them (a poll first,
+  into lent buffers), answers written at once, sends batched up to 128 KiB,
+  the next completion's session prefetched: lower latency at every load.
+- **epoll:** two system calls less a proxied request; new connections
+  accepted in batches under floods, with a backlog of 65535; 14 MiB less a
+  worker.
+- **HTTP:** pipelined requests from 6.60 M to 7.23 M a second; paths routed
+  by vector compares; no divide or `rep` string instruction on a request's
+  way.
+- **Compression:** gzip with Huffman codes made for each block and CRC-32 by
+  PCLMUL, lazy matching; brotli finds better copies and codes them cheaper.
+- **Crypto:** RSA-2048 signs in 419 µs (AWS-LC 456, OpenSSL 460), ML-KEM-768
+  encapsulates in 8.9 µs (AWS-LC 10.1), constant-time inversion for X25519
+  and P-256.
+- **Timers:** okena's processes run with a timer slack of 1 ns, so timed
+  wakeups are not late by up to 50 µs: p99.9 86 → 81 µs and p99.99 197 →
+  145 µs at 10,000 requests/s.
+
+### Fixed
+
+- **TLS 1.2** (found by running all of tlsfuzzer's scripts): a record with a
+  bad tag drew a meaningless alert (now bad_record_mac); `ec_point_formats`
+  was neither checked nor echoed; a ClientKeyExchange with a badly encoded
+  or off-curve key, or a record of the wrong type before the Finished,
+  closed silently or waited for the timeout instead of an alert; a
+  ClientHello version above 1.2 was refused instead of answered with 1.2.
+- **TLS to backends:** a TLS 1.2 server's ServerKeyExchange signature was
+  checked against a length read as 8 bytes instead of 4, and a refused
+  handshake waited for the timeout instead of a 502. ECDSA signatures in DER
+  are parsed strictly everywhere (Wycheproof's DER cases run in the tests).
+- **QUIC client:** its ClientHello now follows RFC 9001 (TLS 1.3 only, no
+  legacy session id, psk_key_exchange_modes), which quic-go, aioquic and
+  picoquic required; it offers spare connection IDs so a server can follow
+  it to a new address, and keeps probing before its handshake is confirmed,
+  so a server held by its amplification limit hears from it.
+- **QUIC:** a connection ID the peer retires is replaced (both roles), so a
+  peer that moves between IDs always has one left for a new path.
+- **HTTP/2:** a WINDOW_UPDATE of 0 draws RST_STREAM even on a stream that
+  just closed.
+- **io_uring:** a backend's read that completed after the exchange let it go
+  (a hedge won) could be taken as the client's next request and close its
+  connection.
+- **HTTP/3:** a request stream on a slot an HTTP/2 stream had used could
+  read that stream's leftover state and never reach its backend.
+- **UDP:** a flow waiting for an answer kept a draining worker alive past
+  the drain timeout.
+- **Supervisor:** helper processes are reaped before it exits, so an okena
+  started right after an upgrade can bind the metrics address.
+- **Limits:** a worker holds 16,384 requests, not 1,024.
+
 ## 0.3.0 — 2026-11-21
 
 Faster HTTP/2 and HTTP/3 for clients that repeat their requests, HTTP/3
