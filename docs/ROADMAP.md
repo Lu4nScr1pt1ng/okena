@@ -312,8 +312,9 @@ with okena's own Sec-WebSocket-Key, the backend's 101 the stream's 200;
 then the backend's bytes go to the stream by the exchange's loop and the
 client's DATA to the backend beside it, with sends of its own, until the
 backend closes; tests/h2/websocket.py on both engines). Open: okena's
-p99.9 at some rates (wakeups); an ordinary request body streamed both
-ways when only one end is HTTP/2 (that exchange stays in turn). RFC 9218
+p99.9 at some rates (wakeups). A request body goes on beside the response
+when only the client is HTTP/2 or HTTP/3 and the backend speaks HTTP/1.1
+too (a sized body; tests/http/duplex.py); a chunked one stays in turn. RFC 9218
 priorities are in, HTTP/2 and HTTP/3 (the `priority` field, PRIORITY_UPDATE;
 tests/http/priority.py). gRPC health checks are in (`health grpc [SERVICE]`:
 grpc.health.v1.Health/Check over HTTP/2 by prior knowledge from the

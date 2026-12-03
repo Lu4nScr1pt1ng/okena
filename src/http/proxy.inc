@@ -3242,7 +3242,10 @@ http_req_pump:
 	mov	eax,[rax+S_FLAGS]
 	and	eax,SF_H2S or SF_UPH2
 	cmp	eax,SF_H2S or SF_UPH2
-	jne	.pump
+	je	.duplex
+	call	http_body1_ok			; or a stream to an HTTP/1.1 backend
+	jnc	.pump
+.duplex:
 	or	dword [r15+H_FLAGS],HX_DUPLEX	; then the response is read at once
 	call	http_duplex_pump
 	jmp	http_start_response
@@ -3359,6 +3362,9 @@ http_req_pump:
 ; upstream window opening (h2u_kick). Its end is END_STREAM upstream.
 ; ebx = session; keeps every register but rax, rcx, rdx, rsi, rdi, r8-r11.
 http_duplex_pump:
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_UPH2
+	jz	http_body1_pump			; (an HTTP/1.1 backend: a socket)
 	push	rbx
 	push	rbp
 	push	r12
@@ -3557,9 +3563,16 @@ http_start_response:
 	mov	dword [r15+H_UPLEN],0
 	mov	dword [r15+H_UPOFF],0
 	mov	dword [r15+H_STATE],HS_RESP_HEAD
+	test	dword [r15+H_FLAGS],HX_DUPLEX	; a body beside it waiting for the
+	jz	.resp_clock			; client: its clock stays
+	sess_ptr
+	cmp	dword [rax+S_PH_KIND],PH_BODY
+	je	.resp_clocked
+.resp_clock:
 	mov	edi,ebx
 	mov	esi,PH_RESPONSE
 	call	ph_arm
+.resp_clocked:
 	h_rec
 	call	hints_inject
 	test	eax,eax
@@ -5939,6 +5952,13 @@ http_phase_expired:
 	je	.body_408
 	cmp	eax,HS_MBODY
 	je	.body_408
+	cmp	eax,HS_RESP_HEAD		; a body beside the response (http_body1_pump),
+	jne	@f				; not all here before the backend's head
+	test	dword [r15+H_FLAGS],HX_DUPLEX
+	jz	@f
+	cmp	dword [r15+H_BODY],BK_NONE
+	jne	.body_408
+@@:
 	; or taking ours: no byte of the answer taken for body_idle (a slow
 	; read). Waiting for the backend instead (a stream with long gaps) is not
 	; the client's doing: nothing then
@@ -6110,6 +6130,187 @@ http_h2tun_recv:
 	and	dword [r15+H_FLAGS],not HX_H2TUN
 	jmp	http_exchange_done		; END_STREAM, the upstream closed
 
+; A request from an HTTP/2 or HTTP/3 stream to an HTTP/1.1 backend (a socket,
+; plain or kTLS), its body sized (content-length): it goes up beside the
+; response, as with HTTP/2 at both ends (http_duplex_pump), so a backend
+; that answers before reading it all (an early 413, an echo) is heard at
+; once. ebx = session, r15 = record: CF when it may. A chunked body
+; (body_size counted as it is decoded), user-space TLS, FastCGI, gRPC-Web,
+; copies (mirror, hedge), addons and 100-continue stay in turn.
+http_body1_ok:
+	cmp	dword [r15+H_BODY],BK_LENGTH
+	jne	.no
+	sess_ptr
+	mov	eax,[rax+S_FLAGS]
+	test	eax,SF_H2S or SF_H3S
+	jz	.no
+	test	eax,SF_UPH2 or SF_CACHED or SF_FILE or SF_IDEMS or SF_MIR or SF_HEDGE
+	jnz	.no
+	cmp	byte [g_uph3+rbx],0
+	jne	.no
+	cmp	byte [g_ad_rep+rbx],0
+	jne	.no
+	cmp	dword [r15+H_UTLS],0
+	jne	.no
+	cmp	byte [r15+H_GWEB],0
+	jne	.no
+	test	dword [r15+H_FLAGS],HX_TEE or HX_MIRROR or HX_HEDGE or HX_HEDGEW or HX_HWON or HX_CONTINUE
+	jnz	.no
+	call	fcgi_active
+	test	eax,eax
+	jnz	.no
+	h_rec
+	stc
+	ret
+.no:
+	h_rec
+	clc
+	ret
+
+; The body's pump for http_body1_ok's exchanges: IN, then the stream's
+; queue, to the backend's socket with sends of its own (OP_H2T_SEND on
+; io_uring, its end in on_h2t_send; a write on epoll, EPOLLOUT again in
+; hep_event), H_REMAIN counting down as they finish. Called when the head
+; went, when the client's DATA comes (h2q_serve, h3q_serve) and when a
+; send ends. ebx = session; keeps every register but rax, rcx, rdx, rsi,
+; rdi, r8-r11.
+http_body1_pump:
+	push	rbx
+	push	rbp
+	push	r12
+	push	r13
+	push	r14
+	push	r15
+	sess_ptr
+	cmp	dword [rax+S_STATE],ST_OPEN
+	jne	.out
+	mov	r12d,[rax+S_FLAGS]
+	h_rec
+	test	dword [r15+H_FLAGS],HX_DUPLEX
+	jz	.out
+	test	dword [r15+H_FLAGS],HX_TSEND
+	jnz	.out				; its end calls again
+.next:
+	cmp	dword [r15+H_BODY],BK_NONE
+	je	.out				; all of it went
+	mov	ecx,[r15+H_INLEN]
+	sub	ecx,[r15+H_INOFF]
+	jnz	.send
+	mov	dword [r15+H_INLEN],0
+	mov	dword [r15+H_INOFF],0
+	mov	r14,[r15+H_BUF]
+	add	r14,HB_H2Q
+	mov	ecx,[r14+Q_LEN]
+	cmp	ecx,[r14+Q_OFF]
+	je	.waits				; more when the client sends it
+	mov	rdi,[r15+H_BUF]
+	lea	rdi,[rdi+HB_IN]
+	mov	esi,H_IN_CAP
+	test	r12d,SF_H3S
+	jnz	.h3
+	call	h2s_copy			; (the window goes back as it drains)
+	jmp	.copied
+.h3:
+	call	h3s_copy
+.copied:
+	h_rec
+	add	[r15+H_INLEN],eax
+	jmp	.next
+.send:
+	cmp	dword [r15+H_STATE],HS_RESP_HEAD ; it moves: the response's clock again
+	jne	.timed
+	sess_ptr
+	cmp	dword [rax+S_PH_KIND],PH_BODY
+	jne	.timed
+	push	rcx
+	mov	edi,ebx
+	mov	esi,PH_RESPONSE
+	call	ph_arm
+	pop	rcx
+	h_rec
+.timed:
+	mov	rax,[r15+H_REMAIN]		; (never past its length)
+	cmp	rax,rcx
+	jae	@f
+	mov	ecx,eax
+@@:
+	mov	edi,ebx
+	push	rcx
+	call	idle_touch
+	pop	rcx
+	h_rec
+	mov	eax,[r15+H_INOFF]
+	mov	rsi,[r15+H_BUF]
+	lea	rsi,[rsi+HB_IN+rax]
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	.write
+	or	dword [r15+H_FLAGS],HX_TSEND
+	push	rsi
+	push	rcx
+	mov	edi,OP_H2T_SEND
+	mov	esi,ebx
+	call	sess_sqe			; rax = SQE, rdx = session
+	pop	rcx
+	pop	rsi
+	mov	byte [rax+SQE_OPCODE],IORING_OP_SEND
+	mov	[rax+SQE_ADDR],rsi
+	mov	[rax+SQE_LEN],ecx
+	mov	dword [rax+SQE_OP_FLAGS],MSG_NOSIGNAL
+	mov	ecx,SIDE_UP
+	call	h_sqe_fd
+	jmp	.out
+.write:
+	push	rsi
+	push	rcx
+	sess_ptr
+	mov	edi,[rax+S_UPFD]
+	pop	rdx
+	pop	rsi
+	mov	eax,SYS_write
+	syscall
+	cmp	rax,-EINTR
+	je	.next
+	cmp	rax,-EAGAIN
+	je	.full
+	test	rax,rax
+	js	.stop				; (the response's side ends it)
+	h_rec
+	add	[r15+H_INOFF],eax
+	sub	[r15+H_REMAIN],rax
+	jnz	.next
+	mov	dword [r15+H_BODY],BK_NONE
+	jmp	.out
+.full:
+	h_rec
+	or	dword [r15+H_FLAGS],HX_TSEND	; until EPOLLOUT (hep_event)
+	jmp	.out
+.waits:
+	; the client's turn: before the backend's head, its body clock runs
+	; (body_idle: a body that stops gets 408, as in turn)
+	cmp	dword [r15+H_STATE],HS_RESP_HEAD
+	je	@f
+	cmp	dword [r15+H_STATE],HS_SEND_HEAD ; (the first pass: before the response)
+	jne	.out
+@@:
+	sess_ptr
+	cmp	dword [rax+S_PH_KIND],PH_BODY
+	je	.out
+	mov	edi,ebx
+	mov	esi,PH_BODY
+	call	ph_arm
+	jmp	.out
+.stop:
+	h_rec
+	or	dword [r15+H_FLAGS],HX_TSEND	; nothing more goes
+.out:
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbp
+	pop	rbx
+	ret
+
 ; The client's bytes to the backend: what IN holds, then the stream's
 ; queue, a send at a time (io_uring: OP_H2T_SEND; epoll: written at once,
 ; EPOLLOUT when the socket is full). The client's END_STREAM sends
@@ -6126,6 +6327,11 @@ http_h2tun_pump:
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.out
 	h_rec
+	test	dword [r15+H_FLAGS],HX_DUPLEX	; (its sends' ends come here: a body)
+	jz	@f
+	call	http_body1_pump
+	jmp	.out
+@@:
 	test	dword [r15+H_FLAGS],HX_H2TUN
 	jz	.out
 	test	dword [r15+H_FLAGS],HX_TSEND
@@ -6218,6 +6424,12 @@ on_h2t_send:
 	test	r14,r14
 	js	.out				; the backend's side ends it (HX_TSEND stays)
 	add	[r15+H_INOFF],r14d
+	test	dword [r15+H_FLAGS],HX_DUPLEX
+	jz	@f
+	sub	[r15+H_REMAIN],r14		; a body's: what is left of it
+	jnz	@f
+	mov	dword [r15+H_BODY],BK_NONE
+@@:
 	and	dword [r15+H_FLAGS],not HX_TSEND
 	jmp	http_h2tun_pump
 .closing:
@@ -6237,6 +6449,20 @@ http_exchange_done:
 	or	dword [r15+H_FLAGS],HX_SELF
 @@:
 	call	cache_finish
+	h_rec
+	test	dword [r15+H_FLAGS],HX_DUPLEX	; a body beside an HTTP/1.1 response not
+	jz	.dup_kept			; all sent (it answered first): that
+	sess_ptr			; connection is not reused
+	test	dword [rax+S_FLAGS],SF_UPH2
+	jnz	.dup_kept
+	h_rec
+	cmp	dword [r15+H_BODY],BK_NONE
+	jne	.dup_cut
+	test	dword [r15+H_FLAGS],HX_TSEND
+	jz	.dup_kept
+.dup_cut:
+	and	dword [r15+H_FLAGS],not HX_UPKEEP
+.dup_kept:
 	h_rec
 	and	dword [r15+H_FLAGS],not (HX_DUPLEX or HX_H2TUN)
 	test	dword [r15+H_FLAGS],HX_MIRROR	; (a copy is nobody's request: not logged)

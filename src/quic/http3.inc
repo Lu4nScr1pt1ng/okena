@@ -2323,6 +2323,8 @@ h3_body:
 ; ebx = stream session, r15 = its record, r14 = its queue: a receive
 ; parked there gets what it holds
 h3q_serve:
+	test	dword [r15+H_FLAGS],HX_DUPLEX
+	jnz	http_body1_pump			; the body goes upstream beside the response
 	cmp	dword [r14+Q_WAIT],0
 	je	.out
 	mov	ecx,[r14+Q_LEN]
@@ -4223,6 +4225,31 @@ h3s_take:
 	xor	ecx,ecx
 	h_rec
 	jmp	hep_queue
+
+; ebx = stream, r15 = its record, r14 = its queue, rdi = out, esi = room:
+; eax = bytes copied from the queue (h2s_copy's twin; the window moves when
+; it drains)
+h3s_copy:
+	mov	ecx,[r14+Q_LEN]
+	mov	eax,[r14+Q_OFF]
+	sub	ecx,eax
+	cmp	ecx,esi
+	jbe	@f
+	mov	ecx,esi
+@@:
+	push	rcx
+	lea	rsi,[r14+Q_DATA+rax]
+	add	[r14+Q_OFF],ecx
+	call	copy_rep
+	mov	eax,[r14+Q_OFF]
+	cmp	eax,[r14+Q_LEN]
+	jne	.out
+	mov	dword [r14+Q_OFF],0
+	mov	dword [r14+Q_LEN],0
+	call	h3s_credit
+.out:
+	pop	rax
+	ret
 
 ; ebx = stream (r15 its record): its queue drained: the client may send a
 ; window's worth past what came (MAX_STREAM_DATA)

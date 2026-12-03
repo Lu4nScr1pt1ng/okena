@@ -1978,7 +1978,11 @@ Each request is logged with its method, target and status.
 knowledge on plaintext (h2c). Up to 100 streams per connection with flow
 control; clients that reset more than 200 streams a second get GOAWAY. Every
 route feature works the same; backends get HTTP/1.1 unless their pool says
-`protocol h2`.
+`protocol h2`. A request body goes up beside the response: a backend that
+answers before reading all of it (an early 413, a streamed echo) is heard at
+once, over `protocol h2` always and to an HTTP/1.1 backend when the body has
+a length (HTTP/3 clients too); a chunked body to HTTP/1.1, user-space
+upstream TLS, FastCGI, gRPC-Web, mirrored and hedged requests go in turn.
 
 #### Response priorities (RFC 9218)
 
