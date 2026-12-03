@@ -31,6 +31,9 @@ QF_CLIENT	:= 1 shl 12			; QC_FLAGS: we are the client of this connection
 QF_CAPP		:= 1 shl 13			; a client's 1-RTT keys are in (the server Finished verified)
 QF_HSIN		:= 1 shl 14			; a client's: the server's flight was taken
 QF_DCIDSET	:= 1 shl 15			; a client's: the server's own ID replaced our first
+QF_C0		:= 1 shl 16			; a client's 0-RTT: its keys at QC_K0, the streams
+						; set up from the server's remembered parameters
+QF_C0OK		:= 1 shl 17			; and the server took it (early_data in its EE)
 
 QC_MAXS_PEER	:= 1192				; q: a client's: bidi streams the server allows
 QC_NEXTBIDI	:= 1200				; q: a client's next request stream (0, 4, 8...)
@@ -57,7 +60,9 @@ QCC_PIDLE	:= QCC_TOK + QCC_TOKCAP		; d: the server's max_idle_timeout, s (0 none
 QCC_LASTRX	:= QCC_PIDLE + 4		; d: g_tick of its last packet (h3u_idle)
 QCC_NSTOFF	:= QCC_PIDLE + 8		; d: 1-RTT CRYPTO read so far (tickets)
 QCC_SRV		:= QCC_PIDLE + 12		; d: the server (its tickets: g_qtk)
-QCC_FEND	:= QCC_PIDLE + 16
+QCC_ETRY	:= QCC_PIDLE + 16		; q: the ticket offered with early_data (its
+						; entry: the remembered parameters), 0 none
+QCC_FEND	:= QCC_PIDLE + 24
 ; after the handshake, the scratch holds the 1-RTT CRYPTO stream (tickets)
 QCC_NSTB	:= QCC_SCR
 QCC_NSTCAP	:= 4096
@@ -333,6 +338,12 @@ qcc_new:
 	mov	dword [g_tlsc_quic],0
 	mov	dword [g_tlsc_tktlen],0
 	mov	dword [g_tlsc_early],0
+	push	rax
+	cmp	qword [r15+QCC_ETRY],0
+	je	@f
+	call	qcc_early_setup			; 0-RTT: keys, the remembered parameters
+@@:
+	pop	rax
 	sub	eax,5				; (the record's header: CRYPTO carries the message)
 	jbe	.failed
 	cmp	eax,QCC_OUTCAP - 64
@@ -559,8 +570,21 @@ qcc_crypto_in:
 	mov	ecx,QCC_NSTCAP / 8 / 8
 	rep	stosq
 	mov	dword [r15+QCC_NSTOFF],0
+	test	dword [r15+QC_FLAGS],QF_C0
+	jnz	.after_early
 	or	dword [r15+QC_FLAGS],QF_CAPP
 	call	qc_established			; streams, flow control (the server's parameters)
+	jmp	.ready
+.after_early:
+	; set up at 0-RTT: taken, its streams go on under the new parameters;
+	; refused, all that went in 0-RTT goes again in 1-RTT (RFC 9001 4.6.2)
+	test	dword [r15+QC_FLAGS],QF_C0OK
+	jnz	@f
+	call	qcc_early_refused
+@@:
+	or	dword [r15+QC_FLAGS],QF_CAPP
+	call	qcc_tps_apply
+.ready:
 	call	h3u_ready			; the requests waiting for it go
 	jmp	.ok
 .tickets:
@@ -646,6 +670,28 @@ qcc_peer_tp:
 	cmp	rax,rdx
 	ja	.bad
 	mov	rdx,rax
+	push	rsi				; early_data (42): our 0-RTT taken
+.ed:
+	lea	rax,[rsi+4]
+	cmp	rax,rdx
+	ja	.ed_done
+	movzx	eax,word [rsi]
+	xchg	al,ah
+	movzx	ecx,word [rsi+2]
+	xchg	cl,ch
+	add	rsi,4
+	add	rsi,rcx
+	cmp	eax,42
+	jne	.ed
+	test	dword [r15+QC_FLAGS],QF_C0
+	jz	.ed_bad				; (none sent)
+	or	dword [r15+QC_FLAGS],QF_C0OK
+	jmp	.ed
+.ed_bad:
+	pop	rsi
+	jmp	.bad
+.ed_done:
+	pop	rsi
 .ext:
 	lea	rax,[rsi+4]
 	cmp	rax,rdx
@@ -831,6 +877,12 @@ qcc_ticket_offer:
 	mov	[g_tlsc_tktpsk],rax
 	mov	eax,[r8+QTK_TLEN]
 	mov	[g_tlsc_tktlen],eax
+	cmp	dword [r8+QTK_MAXED],0		; 0-RTT too, when the server allows it
+	je	.out				; and its parameters were kept
+	cmp	dword [r8+QTK_TPLEN],0
+	je	.out
+	mov	dword [g_tlsc_early],1
+	mov	[r15+QCC_ETRY],r8
 .out:
 	ret
 
@@ -945,6 +997,189 @@ qcc_ticket_store:
 	pop	r12
 	pop	rbx
 .out:
+	ret
+
+; qcc_new, the ClientHello offered early_data (QCC_ETRY: its ticket's
+; entry, TC_CET derived): the 0-RTT keys, the server's remembered
+; parameters as if they had come, the streams set up on them (safe
+; requests may go before the handshake ends: h3u.inc)
+qcc_early_setup:
+	push	r12
+	mov	r12,[r15+QCC_ETRY]
+	cmp	dword [r15+QCC_TC+TC_PSKON],0
+	je	.out
+	lea	rdi,[r15+QC_K0]
+	lea	rsi,[r15+QCC_TC+TC_CET]
+	mov	edx,[r15+QC_VER]
+	xor	ecx,ecx
+	call	quic_keys
+	mov	ecx,[r12+QTK_TPLEN]
+	mov	[r15+QC_QT+QT_TPCLEN],ecx
+	lea	rsi,[r12+QTK_TP]
+	lea	rdi,[r15+QC_QT+QT_TPC]
+	rep	movsb
+	call	qc_established			; (its streams from these)
+	call	qcc_tp_maxs
+	or	dword [r15+QC_FLAGS],QF_C0
+.out:
+	pop	r12
+	ret
+
+; QC_QT+QT_TPC: initial_max_streams_bidi into QC_MAXS_PEER
+qcc_tp_maxs:
+	lea	rsi,[r15+QC_QT+QT_TPC]
+	mov	edx,[r15+QC_QT+QT_TPCLEN]
+	add	rdx,rsi
+.param:
+	cmp	rsi,rdx
+	jae	.out
+	call	qv_read
+	jc	.out
+	mov	r8,rax
+	call	qv_read
+	jc	.out
+	lea	r9,[rsi+rax]
+	cmp	r9,rdx
+	ja	.out
+	cmp	r8,8
+	jne	.next
+	push	rdx
+	mov	rdx,r9
+	call	qv_read
+	pop	rdx
+	jc	.out
+	mov	rcx,1 shl 60
+	cmp	rax,rcx
+	ja	.out
+	mov	[r15+QC_MAXS_PEER],rax
+.next:
+	mov	rsi,r9
+	jmp	.param
+.out:
+	ret
+
+; the handshake done after 0-RTT: the server's parameters as they came
+; now (QT_TPC, qcc_peer_tp), applied without setting the streams up again:
+; the connection's window, our streams' (each ring's limit), the rest
+qcc_tps_apply:
+	push	r12
+	lea	rsi,[r15+QC_QT+QT_TPC]
+	mov	edx,[r15+QC_QT+QT_TPCLEN]
+	add	rdx,rsi
+.param:
+	cmp	rsi,rdx
+	jae	.done
+	call	qv_read
+	jc	.done
+	mov	r12,rax
+	call	qv_read
+	jc	.done
+	lea	r9,[rsi+rax]
+	cmp	r9,rdx
+	ja	.done
+	push	rdx
+	mov	rdx,r9
+	call	qv_read
+	pop	rdx
+	jc	.done
+	cmp	r12,4
+	jne	@f
+	mov	[r15+QC_MAXD_PEER],rax		; initial_max_data
+	jmp	.next
+@@:
+	cmp	r12,6				; initial_max_stream_data_bidi_remote:
+	jne	@f				; our streams
+	mov	[r15+QC_PSD_BIDI],rax
+	lea	r8,[r15+QC_QST]
+	mov	ecx,QST_N
+.stream:
+	cmp	dword [r8+QST_KIND],QSK_UREQ
+	jne	.stream_next
+	push	rax
+	push	rcx
+	push	rax
+	call	qth_of
+	pop	rcx
+	mov	[rax+TX_MAXSD],rcx		; (it was the remembered one)
+	pop	rcx
+	pop	rax
+.stream_next:
+	add	r8,QST_SIZE
+	dec	ecx
+	jnz	.stream
+	jmp	.next
+@@:
+	cmp	r12,3
+	jne	@f
+	mov	[r15+QC_PMAX],rax
+	jmp	.next
+@@:
+	cmp	r12,0x0E
+	jne	.next
+	mov	[r15+QC_ACIDL],rax
+.next:
+	mov	rsi,r9
+	jmp	.param
+.done:
+	pop	r12
+	call	qsend_all
+	jmp	qc_dirty
+
+; the server refused our 0-RTT: every packet of it lost (what it carried
+; goes again in 1-RTT, from the start: the connection's and each stream's
+; counts back to nothing sent), our control and QPACK streams again too
+qcc_early_refused:
+	push	rbx
+	push	r12
+	xor	ebx,ebx
+.slot:
+	mov	eax,QL_APP * SP_N * SP_SIZE
+	qsp_lea	r8,rax
+	mov	eax,ebx
+	shl	eax,6
+	add	r8,rax
+	mov	eax,[r8+SP_FL]
+	test	eax,SPF_SENT
+	jz	.slot_next
+	and	dword [r8+SP_FL],not SPF_SENT
+	test	eax,SPF_ACKEL
+	jz	.slot_next
+	test	eax,SPF_ACKED
+	jnz	.slot_next
+	mov	eax,[r8+SP_BYTES]
+	sub	[r15+QC_INFL],rax
+	jns	@f
+	mov	qword [r15+QC_INFL],0
+@@:
+	mov	rdi,r8
+	call	qc_app_lost
+.slot_next:
+	inc	ebx
+	cmp	ebx,SP_N
+	jb	.slot
+	mov	qword [r15+QC_DSENT],0
+	lea	r12,[r15+QC_QST]
+	mov	ebx,QST_N
+.stream:
+	cmp	dword [r12+QST_KIND],QSK_UREQ
+	jne	.stream_next
+	mov	r8,r12
+	call	qth_of
+	mov	rcx,[rax+TX_BASE]
+	mov	[rax+TX_SENT],rcx
+	mov	qword [rax+TX_HIGH],0
+	mov	dword [rax+TX_FINSENT],0
+	mov	dword [rax+TX_NACK],0
+.stream_next:
+	add	r12,QST_SIZE
+	dec	ebx
+	jnz	.stream
+	mov	dword [r15+QC_CTL_SENT],0
+	mov	qword [r15+QC_QD_SENT],0
+	call	qe_ptr
+	mov	qword [rax+QE_SENT],0
+	pop	r12
+	pop	rbx
 	ret
 
 ; A Version Negotiation to one of our connections (RFC 9000 6.2): rsi =

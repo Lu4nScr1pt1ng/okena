@@ -4957,7 +4957,12 @@ qc_drain:
 ; the connection)
 qc_app_pending:
 	test	dword [r15+QC_FLAGS],QF_DONE
+	jnz	@f
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; a client's streams go with its 1-RTT
+	jz	.none				; keys (its Finished sent: RFC 9001
+	test	dword [r15+QC_FLAGS],QF_CAPP or QF_C0	; 4.1.1), or its 0-RTT ones
 	jz	.none
+@@:
 	call	qc_ctl_len
 	cmp	[r15+QC_CTL_SENT],eax
 	jb	.yes

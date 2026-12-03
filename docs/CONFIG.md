@@ -1770,7 +1770,11 @@ connection with no request on it closes after the pool's `idle=` (or the
 server's idle timeout, or 30 s, whichever is least), before the server
 would; one carrying requests to a quiet server is kept alive with PINGs.
 The next connection to a server resumes with the ticket the last one got
-(TLS 1.3 PSK with a fresh key exchange: no certificate sent again). Health
+(TLS 1.3 PSK with a fresh key exchange: no certificate sent again); when
+the server allows early data, GET, HEAD and OPTIONS requests with no body
+go in 0-RTT, before the handshake is over (the server tells its backend
+with `Early-Data: 1`, RFC 8470); the rest waits for it, and what the
+server refuses goes again at once. Health
 checks of an `h3` pool are QUIC probes, whatever kind is written: an
 Initial with a ClientHello to the server's UDP port, passed when the server
 answers it (then closed at once), failed on silence, an ICMP refusal or a

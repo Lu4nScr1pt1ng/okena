@@ -939,6 +939,14 @@ def via_h3():
                 break
             time.sleep(0.1)
         check("  and resumes with the ticket the first got (no certificate sent again)", r1 == r0 + 1, (r0, r1))
+        e1 = lossy("GET", "/ez/1")
+        time.sleep(2.5)
+        e2 = lossy("GET", "/ez/2")
+        check("protocol h3: the next connection sends a safe request in 0-RTT (the backend told Early-Data: 1)",
+              e1 == (200, b"/ez/1 early=None") and e2 == (200, b"/ez/2 early=1"), (e1, e2))
+        time.sleep(2.5)
+        e3 = lossy("POST", "/ez/3", b"x" * 100)
+        check("  a request with a body waits for 1-RTT", e3[0] == 200, e3)
         time.sleep(0.8)
         log = (tmp_dir[0] / "okena.log").read_text()
         check("protocol h3: health checks are QUIC probes: the server that answers stays up, the other goes down",
@@ -1016,6 +1024,7 @@ http 127.0.0.1:{H3DOWN} {{
     route /vn/* {{ to pool h3vn }}
     route /hc/* {{ to pool h3health }}
     route /idle/* {{ to pool h3idle }}
+    route /ez/* {{ to pool h3early }}
     route /* {{ to pool h3down }}
 }}
 pool h3down {{
@@ -1030,6 +1039,12 @@ pool h3health {{
     tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
     server 127.0.0.1:{LST}
     server 127.0.0.1:{BASE + 8}
+}}
+pool h3early {{
+    protocol h3
+    connect idle=1s
+    tls {{ trust {tmp / 'c.pem'}; sni h3.test }}
+    server 127.0.0.1:{EARLY}
 }}
 pool h3idle {{
     protocol h3

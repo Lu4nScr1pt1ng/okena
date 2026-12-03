@@ -156,7 +156,15 @@ h3u_connect:
 	add	rdx,[g_hbuf_base]
 	inc	dword [rdx+QCC_W+W3_LOAD]
 	cmp	dword [rdx+QCC_W+W3_READY],0
-	je	.wait
+	jne	.go
+	test	dword [rdx+QC_FLAGS],QF_C0	; 0-RTT: a request safe to replay (no
+	jz	.wait				; body, idempotent; the method checked
+	h_rec					; again as it goes: h3u_stream_out)
+	mov	eax,[r15+H_FLAGS]
+	and	eax,HX_NOBODY or HX_IDEMPOTENT
+	cmp	eax,HX_NOBODY or HX_IDEMPOTENT
+	jne	.wait
+.go:
 	mov	dword [r12+S_STATE],ST_OPEN	; it runs: the request goes now
 	pop	r13
 	pop	r12
@@ -400,6 +408,7 @@ h3u_ready:
 	jmp	.waiter
 .waited:
 	mov	dword [r15+QCC_W+W3_N],0
+	call	h3u_unblock			; (those 0-RTT held back)
 	pop	r13
 	pop	r12
 	jmp	qc_dirty
@@ -899,6 +908,24 @@ h3u_stream_out:
 .head:
 	test	dword [r15+QC_FLAGS],QF_CLOSE
 	jnz	.failed_send
+	test	dword [r15+QC_FLAGS],QF_CAPP	; 0-RTT: GET, HEAD, OPTIONS only (RFC
+	jnz	.method_ok			; 8470); the rest waits for 1-RTT
+	mov	rsi,[r12+U3_PP]
+	mov	ecx,[r12+U3_PL]
+	cmp	ecx,8
+	jb	.wait
+	cmp	dword [rsi],'GET '
+	je	.method_ok
+	cmp	dword [rsi],'HEAD'
+	jne	@f
+	cmp	byte [rsi+4],' '
+	je	.method_ok
+@@:
+	cmp	dword [rsi],'OPTI'
+	jne	.wait
+	cmp	dword [rsi+4],'ONS '
+	jne	.wait
+.method_ok:
 	mov	rax,[r15+QC_NEXTBIDI]		; a stream the server allows?
 	shr	rax,2
 	cmp	rax,[r15+QC_MAXS_PEER]

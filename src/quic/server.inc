@@ -3912,12 +3912,20 @@ qc_build:
 	jmp	.keys_ok
 @@:
 	test	dword [r15+QC_FLAGS],QF_HELLO
+	jnz	.hello
+	cmp	r12d,QL_APP			; (a client's 0-RTT goes before the
+	jne	.nothing			; server's hello)
+	test	dword [r15+QC_FLAGS],QF_C0
 	jz	.nothing
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.nothing
+	jmp	.keys_ok
+.hello:
 	cmp	r12d,QL_APP			; a client's 1-RTT keys come after the
 	jne	.keys_ok			; handshake keys: with the server's flight
-	test	dword [r15+QC_FLAGS],QF_CLIENT	; verified (client.inc)
-	jz	.keys_ok
-	test	dword [r15+QC_FLAGS],QF_CAPP
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; verified (client.inc); before them,
+	jz	.keys_ok			; its 0-RTT keys when it has them
+	test	dword [r15+QC_FLAGS],QF_CAPP or QF_C0
 	jz	.nothing
 .keys_ok:
 	; anything to say?
@@ -4105,7 +4113,36 @@ qc_build:
 	mov	[rsp+QB_PN],rcx
 	inc	qword [r15+QC_PS+rax+PS_NEXT]
 	cmp	r12d,QL_APP
-	je	.short
+	jne	.long
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; a client's before its 1-RTT keys:
+	jz	.short				; 0-RTT, a long header (v1 type 1, v2 2)
+	test	dword [r15+QC_FLAGS],QF_CAPP
+	jnz	.short
+	mov	eax,0xD3
+	cmp	dword [r15+QC_VER],QUIC_V2
+	jne	@f
+	mov	eax,0xE3
+@@:
+	mov	[rdi],al
+	mov	eax,[r15+QC_VER]
+	bswap	eax
+	mov	[rdi+1],eax
+	add	rdi,5
+	mov	ecx,[r15+QC_DCIDLEN]
+	mov	[rdi],cl
+	inc	rdi
+	lea	rsi,[r15+QC_DCID]
+	rep	movsb
+	mov	byte [rdi],8
+	mov	rax,[r15+QC_SCID]
+	mov	[rdi+1],rax
+	add	rdi,9
+	mov	rax,rdi
+	sub	rax,[rsp+QB_BUF]
+	mov	[rsp+QB_LENAT],eax
+	add	rdi,2
+	jmp	.pn
+.long:
 	; long: the type bits of the version (v1: Initial 0, Handshake 2; v2: 1, 3)
 	mov	eax,r12d
 	add	eax,eax				; 0 or 2
@@ -4433,6 +4470,14 @@ qc_build:
 	lea	eax,[r12*2+1]
 	imul	eax,eax,QK_SIZE
 	lea	rdi,[r15+QC_KEYS+rax]
+	cmp	r12d,QL_APP			; (a client's 0-RTT: its early keys)
+	jne	@f
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	@f
+	test	dword [r15+QC_FLAGS],QF_CAPP
+	jnz	@f
+	lea	rdi,[r15+QC_K0]
+@@:
 	mov	rsi,[rsp+QB_BUF]
 	mov	edx,[rsp+QB_HDR]
 	mov	ecx,4

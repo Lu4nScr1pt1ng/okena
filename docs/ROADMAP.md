@@ -1215,5 +1215,9 @@ Initials, retry_source_connection_id verified); a Version Negotiation with
 nothing in common fails at once. Health of an h3 pool: a QUIC probe from
 the health process (an Initial with a ClientHello, passed on an answer to
 our connection ID, closed with CONNECTION_CLOSE). A draining worker takes
-no new QUIC connection. tests/h3/run.py on both engines, okena to okena.
-Left: 0-RTT for safe requests, the interop client role, MASQUE.
+no new QUIC connection. Client connections close on their own idle rule
+(the pool's idle=, the server's idle timeout) and resume with the last
+ticket (TLS 1.3 PSK, no certificate); with a ticket that allows early data,
+GET/HEAD/OPTIONS without a body go in 0-RTT (refused: sent again in
+1-RTT). tests/h3/run.py on both engines, okena to okena. Left: the interop
+client role, MASQUE.
