@@ -186,6 +186,20 @@ assert QC_QDB + QD_CAP <= 1 shl HB_SHIFT
 QC_K0		:= QC_QDB + QD_CAP		; the client's 0-RTT keys (server.inc)
 assert QC_K0 and 15 = 0
 assert QC_K0 + QK_SIZE <= 1 shl HB_SHIFT
+; a key update of our own (qc_ku_initiate): the receive keys of the phase
+; before, for the peer's packets still in flight in it
+QC_KUOLD	:= (QC_K0 + QK_SIZE + 15) and not 15
+QC_KUX		:= QC_KUOLD + QK_SIZE		; the rest, zeroed with the connection (qc_ku_reset):
+QC_KUOLDOK	:= QC_KUX			; d: QC_KUOLD holds them
+QC_KULIM	:= QC_KUX + 4			; d: packets sent in a phase before we update
+QC_KUPKTS	:= QC_KUX + 8			; q: sent in this phase
+QC_KUPN1	:= QC_KUX + 16			; q: the first of ours in this phase
+QC_LACKED	:= QC_KUX + 24			; q: the largest of our 1-RTT packets acknowledged
+QC_KUOLDAT	:= QC_KUX + 32			; q: µs the old keys go
+QC_KUX_END	:= QC_KUX + 40
+assert QC_KUX_END <= 1 shl HB_SHIFT
+QUIC_KU_LIMIT	:= 1 shl 22			; packets a phase, by default (AES-GCM's confidentiality
+						; limit is 2^23: RFC 9001 6.6)
 ; the client's control stream: which of its critical streams came (1 control,
 ; 2 encoder, 4 decoder), the highest push ID it allows (+1, 0 none), its last
 ; GOAWAY (+1, 0 none), and a SETTINGS or a small frame gathered

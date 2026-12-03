@@ -12,11 +12,15 @@ if [ "$ROLE" = "client" ]; then
 	PROTO=hq
 	IDLE=""
 	EACH=0
+	PROTOX=""
+	TLSX=""
 	case "$TESTCASE" in
 		handshake|transfer|multiplexing|retry|longrtt|blackhole|transferloss| \
 		transfercorruption|goodput|crosstraffic|ipv6|rebind-port|rebind-addr| \
 		amplificationlimit) ;;
 		http3) PROTO=h3 ;;
+		chacha20) TLSX="; ciphers chacha20" ;;
+		keyupdate) PROTOX="key_update=100" ;;	# a key update of ours early on
 		resumption|zerortt) IDLE="idle=1s" ;;	# the first file, then a new connection
 		multiconnect|handshakeloss|handshakecorruption) EACH=1 ;;	# a connection each
 		*) echo "test case $TESTCASE not supported"; exit 127 ;;
@@ -28,9 +32,9 @@ if [ "$ROLE" = "client" ]; then
 	cat > /okena.conf <<EOC
 okena { workers 1; keylog ${SSLKEYLOGFILE:-/dev/null} }
 pool srv {
-	protocol $PROTO connections=1
+	protocol $PROTO connections=1 $PROTOX
 	connect timeout=60s $IDLE		# (a handshake through heavy loss takes long)
-	tls { verify off; sni $HOST }
+	tls { verify off; sni $HOST$TLSX }
 	server $HOSTPORT
 }
 http 127.0.0.1:8080 {

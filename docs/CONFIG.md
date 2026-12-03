@@ -1764,7 +1764,10 @@ numbers as written): 2 connections a server in each worker (`protocol h3
 connections=N`, 1 to 8), each carrying as many requests at once as the
 server allows; past that, requests wait their turn on the least loaded one.
 `protocol hq` is the same with hq-interop (HTTP/0.9: GET only, the answer
-200 with its bytes), for QUIC test servers. It needs `tls`
+200 with its bytes), for QUIC test servers. `key_update=N` on the same line
+updates the connection's keys every N packets of ours (by default before
+AES-GCM's limit, 2^22); `tls { ciphers chacha20 }` offers only
+TLS_CHACHA20_POLY1305_SHA256 (QUIC pools only). It needs `tls`
 (QUIC is always encrypted; the certificate is checked as for any TLS
 pool, `verify off` included), and the pool's connect timeout bounds the
 handshake. A server's Retry is followed (its token taken); a Version

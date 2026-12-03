@@ -273,7 +273,9 @@ PL_H_MLEN	:= PL_CWARM + 56	; d
 PL_H3		:= PL_CWARM + 60	; d: 1 when its backends speak HTTP/3 (`protocol h3`: quic/client.inc)
 PL_HQ		:= PL_CWARM + 64	; d: 1 for hq-interop (`protocol hq`: HTTP/0.9 over QUIC)
 PL_QCONNS	:= PL_CWARM + 68	; d: QUIC connections a server, each worker (`connections=`)
-PL_SIZE		:= PL_CWARM + 72		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
+PL_TLS_CHACHA	:= PL_CWARM + 72	; d: `tls { ciphers chacha20 }`: only TLS_CHACHA20_POLY1305 offered
+PL_KUPKTS	:= PL_CWARM + 76	; d: `key_update=N`: packets a key phase (0: QUIC_KU_LIMIT)
+PL_SIZE		:= PL_CWARM + 80		; room for PL_TLS_ANCHOR + a PK blob (16 + 528), then PL_H2
 assert PL_TLS_ANCHOR <= PL_H2
 
 ; Server
@@ -3964,7 +3966,7 @@ compile_pool:
 	call	node_option
 	pop	rbx
 	test	rax,rax
-	jz	.advance
+	jz	.proto_ku
 	mov	rdi,[rax+A_VAL]
 	mov	esi,[rax+A_VLEN]
 	call	parse_decimal			; rax
@@ -3974,6 +3976,25 @@ compile_pool:
 	cmp	rax,8
 	ja	plan_bad_qconns
 	mov	[r13+PL_QCONNS],eax
+.proto_ku:
+	; key_update=N: our 1-RTT packets a key phase (1 to 2^22)
+	push	rbx
+	mov	rdi,rbx
+	cstring str_key_kupd, 'key_update',0
+	lea	rsi,[str_key_kupd]
+	call	node_option
+	pop	rbx
+	test	rax,rax
+	jz	.advance
+	mov	rdi,[rax+A_VAL]
+	mov	esi,[rax+A_VLEN]
+	call	parse_decimal
+	jc	plan_bad_kupd
+	test	rax,rax
+	jz	plan_bad_kupd
+	cmp	rax,QUIC_KU_LIMIT
+	ja	plan_bad_kupd
+	mov	[r13+PL_KUPKTS],eax
 	jmp	.advance
 @@:
 	cmp	byte [rax+1],'2'
@@ -4709,6 +4730,17 @@ compile_pool:
 	jne	@f
 	mov	dword [r13+PL_TLS_NOVERIFY],1
 @@:
+	mov	rdi,rbx				; ciphers chacha20
+	cstring str_key_ciphers, 'ciphers',0
+	lea	rsi,[str_key_ciphers]
+	call	node_option
+	test	rax,rax
+	jz	@f
+	mov	rax,[rax+A_VAL]
+	cmp	byte [rax],'c'
+	jne	@f
+	mov	dword [r13+PL_TLS_CHACHA],1
+@@:
 	mov	rdi,rbx				; trust = FILE (every certificate) or system
 	lea	rsi,[str_key_trust]
 	call	node_option
@@ -4747,6 +4779,11 @@ compile_pool:
 	je	@f
 	cmp	dword [r13+PL_TLS],0
 	je	plan_bad_h3tls
+@@:
+	cmp	dword [r13+PL_TLS_CHACHA],0	; ChaCha20 to a backend: over QUIC only
+	je	@f				; (TLS records over TCP use AES-GCM)
+	cmp	dword [r13+PL_H3],0
+	je	plan_bad_upchacha
 @@:
 	; `host`: also the name TLS asks for and verifies, and the health
 	; check's Host, unless they say otherwise
@@ -4790,6 +4827,20 @@ compile_pool:
 	pop	r12
 	pop	rbx
 	ret
+
+plan_bad_upchacha:
+	call	log_begin
+	out_lit 'tls { ciphers chacha20 } in a pool: only with protocol h3 or hq (QUIC)'
+	call	log_end
+	mov	edi,EXIT_CONFIG
+	jmp	exit_process
+
+plan_bad_kupd:
+	call	log_begin
+	out_lit 'protocol h3|hq key_update=N: packets a key phase, 1 to 4194304'
+	call	log_end
+	mov	edi,EXIT_CONFIG
+	jmp	exit_process
 
 plan_bad_qconns:
 	call	log_begin

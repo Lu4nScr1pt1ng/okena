@@ -149,6 +149,7 @@ enumdef e_mirror_what, 'pool'
 enumdef e_quic_cc, 'cubic', 'bbr'
 enumdef e_h3, 'on', 'off', 'retry', 'v2'
 enumdef e_tlsver, '1.2', '1.3'
+enumdef e_upciphers, 'default', 'chacha20'
 enumdef e_reload, 'on-change', 'signal'
 enumdef e_profile, 'balanced', 'latency', 'throughput', 'memory-lean'
 enumdef e_alpn, 'h2', 'http/1.1'
@@ -158,7 +159,7 @@ keysdef k_alog, 'trust', T_ANY
 keysdef k_errors, 'file', T_ANY
 keysdef k_maint, 'file', T_ANY, 'retry', T_DURATION, 'allow', T_ANY, 'except', T_ANY
 keysdef k_metrics, 'token', T_ANY
-keysdef k_proto, 'connections', T_UINT
+keysdef k_proto, 'connections', T_UINT, 'key_update', T_UINT
 keysdef k_cdnloop, 'max', T_ANY
 keysdef k_bird, 'protocol', T_ANY, 'pool', T_ANY
 keysdef k_gateway, 'class', T_ANY, 'dir', T_ANY, 'api', T_ANY, 'token', T_ANY, 'ca', T_ANY, 'name', T_ANY, 'ingress', T_ANY, 'http', T_UINT, 'https', T_UINT, 'ingress_default', e_onoff, 'address', T_ANY, 'publish_service', T_ANY
@@ -214,7 +215,7 @@ keysdef k_mode, 'encap', T_ANY, 'port', T_UINT
 keysdef k_synrate, 'burst', T_COUNT
 keysdef k_health, 'every', T_DURATION, 'timeout', T_DURATION, 'rise', T_COUNT, 'fall', T_COUNT, \
 	'expect', T_STATUSES, 'host', T_HOSTNAME, 'send', T_ANY, 'match', T_ANY
-keysdef k_uptls, 'trust', T_ANY, 'sni', T_HOSTNAME, 'cert', T_ANY, 'key', T_ANY, 'verify', e_onoff
+keysdef k_uptls, 'trust', T_ANY, 'sni', T_HOSTNAME, 'cert', T_ANY, 'key', T_ANY, 'verify', e_onoff, 'ciphers', e_upciphers
 keysdef k_breaker, 'errors', T_COUNT, 'open', T_DURATION
 enumdef e_ad_phases, 'request_headers', 'request_body', 'response_headers', 'response_body', 'log'
 enumdef e_ad_onerr, 'deny', 'allow'

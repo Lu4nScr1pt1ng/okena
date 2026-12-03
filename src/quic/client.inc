@@ -222,6 +222,7 @@ qcc_new:
 	mov	ecx,QC_TS / 8
 	xor	eax,eax
 	rep	stosq
+	call	qc_ku_reset
 	call	qsp_of				; the sent packets' records
 	mov	rdi,rax
 	mov	ecx,3 * SP_N * SP_SIZE / 8
@@ -334,6 +335,14 @@ qcc_new:
 	mov	eax,[rcx+PL_HQ]			; hq-interop: HTTP/0.9, no control streams
 	mov	[g_tlsc_hq],eax
 	mov	[r15+QC_QT+QT_HQ],eax
+	mov	eax,[rcx+PL_KUPKTS]		; key_update=: packets a phase
+	test	eax,eax
+	jz	@f
+	mov	[r15+QC_KULIM],eax
+@@:
+	mov	eax,[rcx+PL_TLS_CHACHA]		; ChaCha20 alone: QUIC's AEAD 1 too
+	mov	[g_tlsc_chacha],eax
+	mov	[r15+QC_QT+QT_AEAD],eax
 	lea	rdi,[r15+QCC_TC]
 	lea	rsi,[r15+QCC_SCR]
 	mov	rdx,[rcx+PL_TLS_SNI]
@@ -341,6 +350,7 @@ qcc_new:
 	call	tlsc_client_hello
 	mov	dword [g_tlsc_quic],0
 	mov	dword [g_tlsc_hq],0
+	mov	dword [g_tlsc_chacha],0
 	mov	dword [g_tlsc_tktlen],0
 	mov	dword [g_tlsc_early],0
 	push	rax
@@ -504,13 +514,13 @@ qcc_crypto_in:
 	mov	rdi,rax
 	lea	rsi,[r15+QCC_TC+TC_SHT]
 	mov	edx,[r15+QC_VER]
-	xor	ecx,ecx
+	mov	ecx,[r15+QC_QT+QT_AEAD]		; (the suite: AES-128-GCM, or ChaCha20)
 	call	quic_keys
 	qc_key	QL_HS, 1			; ours
 	mov	rdi,rax
 	lea	rsi,[r15+QCC_TC+TC_CHT]
 	mov	edx,[r15+QC_VER]
-	xor	ecx,ecx
+	mov	ecx,[r15+QC_QT+QT_AEAD]
 	call	quic_keys
 	or	dword [r15+QC_FLAGS],QF_HELLO
 	lea	rdi,[kl_che]
@@ -568,13 +578,13 @@ qcc_crypto_in:
 	mov	rdi,rax
 	lea	rsi,[r15+QCC_TC+TC_QSAP]
 	mov	edx,[r15+QC_VER]
-	xor	ecx,ecx
+	mov	ecx,[r15+QC_QT+QT_AEAD]
 	call	quic_keys
 	qc_key	QL_APP, 1
 	mov	rdi,rax
 	lea	rsi,[r15+QCC_TC+TC_QCAP]
 	mov	edx,[r15+QC_VER]
-	xor	ecx,ecx
+	mov	ecx,[r15+QC_QT+QT_AEAD]
 	call	quic_keys
 	lea	rsi,[r15+QCC_TC+TC_QSAP]	; for key updates (qc_ku_*: the peer's
 	lea	rdi,[r15+QC_QT+QT_CAP]		; secret at QT_CAP, ours at QT_SAP, as a
@@ -1036,7 +1046,7 @@ qcc_early_setup:
 	lea	rdi,[r15+QC_K0]
 	lea	rsi,[r15+QCC_TC+TC_CET]
 	mov	edx,[r15+QC_VER]
-	xor	ecx,ecx
+	mov	ecx,[r15+QC_QT+QT_AEAD]
 	call	quic_keys
 	lea	rdi,[kl_cet]
 	lea	rsi,[r15+QCC_TC+TC_CET]

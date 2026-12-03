@@ -2001,6 +2001,7 @@ qc_new:
 	mov	ecx,QC_TS / 8
 	xor	eax,eax
 	rep	stosq
+	call	qc_ku_reset
 	call	qsp_of				; and the sent packets' records
 	mov	rdi,rax
 	mov	ecx,3 * SP_N * SP_SIZE / 8
@@ -2584,6 +2585,67 @@ qc_ku_prepare:
 .out:
 	ret
 
+; a connection's key update state, at its start (its limit: QUIC_KU_LIMIT,
+; a client pool's key_update= after). Keeps all but rax, rcx, rdi.
+qc_ku_reset:
+	lea	rdi,[r15+QC_KUX]
+	mov	ecx,(QC_KUX_END - QC_KUX) / 8
+	xor	eax,eax
+	rep	stosq
+	mov	dword [r15+QC_KULIM],QUIC_KU_LIMIT
+	ret
+
+; qc_build, a 1-RTT packet sealed: counted; past the limit, a key update of
+; our own (RFC 9001 6.1): not before the handshake is confirmed, nor before
+; a packet of this phase was acknowledged, nor while the last one's old keys
+; are kept
+qc_ku_count:
+	inc	qword [r15+QC_KUPKTS]
+	mov	eax,[r15+QC_KULIM]
+	cmp	[r15+QC_KUPKTS],rax
+	jb	.out
+	test	dword [r15+QC_FLAGS],QF_DONE
+	jz	.out
+	cmp	dword [r15+QC_KUOLDOK],0	; the last one's old keys: gone once their
+	je	@f				; time is up
+	mov	rax,[g_qnow]
+	cmp	rax,[r15+QC_KUOLDAT]
+	jb	.out
+	mov	dword [r15+QC_KUOLDOK],0
+@@:
+	mov	rax,[r15+QC_LACKED]
+	cmp	rax,[r15+QC_KUPN1]
+	jb	.out
+	push	rsi
+	push	rdx
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	call	qc_ku_prepare			; the next receive keys,
+	qc_key	QL_APP, 0			; the current ones kept for what is
+	mov	rsi,rax				; still in flight,
+	lea	rdi,[r15+QC_KUOLD]
+	mov	ecx,QK_SIZE
+	rep	movsb
+	mov	dword [r15+QC_KUOLDOK],1
+	call	qc_pto_period
+	lea	rax,[rax*2+rax]
+	add	rax,[g_qnow]
+	mov	[r15+QC_KUOLDAT],rax		; (three probe periods)
+	call	qc_ku_commit			; then both sides of ours a phase on
+	mov	qword [r15+QC_KUPKTS],0
+	mov	rax,[r15+QC_PS+QL_APP*PS_SIZE+PS_NEXT]
+	mov	[r15+QC_KUPN1],rax
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rdx
+	pop	rsi
+.out:
+	ret
+
 ; the next keys opened a packet: they are the client's now, and ours the
 ; next generation of the server's
 qc_ku_commit:
@@ -2797,6 +2859,27 @@ qc_packet:
 	and	eax,1
 	cmp	eax,[r15+QC_KPHASE]
 	je	.out
+	cmp	dword [r15+QC_KUOLDOK],0	; we updated: the phase before, still
+	je	.peer_update			; in flight (its keys a while)
+	mov	rax,[g_qnow]
+	cmp	rax,[r15+QC_KUOLDAT]
+	jae	.old_gone
+	mov	eax,[rsp+QP_HSAVE]
+	mov	[r13],al
+	mov	ecx,[rsp+QP_PNOFF]
+	mov	eax,[rsp+QP_HSAVE+4]
+	mov	[r13+rcx],eax
+	lea	rdi,[r15+QC_KUOLD]
+	mov	rsi,r13
+	mov	edx,r14d
+	mov	r8,[rsp+QP_LARGEST]
+	call	quic_open
+	cmp	eax,-1
+	jne	.opened
+	jmp	.out
+.old_gone:
+	mov	dword [r15+QC_KUOLDOK],0
+.peer_update:
 	call	qc_ku_prepare
 	mov	eax,[rsp+QP_HSAVE]
 	mov	[r13],al
@@ -3213,6 +3296,12 @@ qc_on_ack:
 	cmp	rax,[r15+QC_PS+rcx+PS_NEXT]	; (RFC 9000 13.1: an optimistic ACK)
 	jae	.unsent
 	mov	[rsp+QA_LARGEST],rax
+	cmp	dword [rsp+QA_LEVEL],QL_APP	; (1-RTT's: key updates wait for it)
+	jne	@f
+	cmp	rax,[r15+QC_LACKED]
+	jbe	@f
+	mov	[r15+QC_LACKED],rax
+@@:
 	mov	r12,rax				; the range's top
 	call	qv_read				; ack delay
 	jc	.bad
@@ -4483,6 +4572,17 @@ qc_build:
 	mov	ecx,4
 	mov	r8,[rsp+QB_PN]
 	call	quic_seal			; eax = the packet's length
+	cmp	r12d,QL_APP			; (1-RTT: a key update when it is time)
+	jne	@f
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jz	.ku_count
+	test	dword [r15+QC_FLAGS],QF_CAPP
+	jz	@f				; (0-RTT: not counted)
+.ku_count:
+	push	rax
+	call	qc_ku_count
+	pop	rax
+@@:
 	add	[r15+QC_TXB],rax
 	push	rax
 	mov	ecx,[rsp+8+QB_PN]

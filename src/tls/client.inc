@@ -26,6 +26,7 @@ bss
 	g_tlsc_tktage	dd ?		; its obfuscated age,
 	g_tlsc_early	dd ?		; 1: early_data offered with it
 	g_tlsc_hq	dd ?		; QUIC: ALPN hq-interop (HTTP/0.9) instead of h3
+	g_tlsc_chacha	dd ?		; QUIC: TLS_CHACHA20_POLY1305_SHA256 the only suite
 end bss
 
 TC_X25519_SK	:= 0				; ephemeral private keys
@@ -119,7 +120,15 @@ tlsc_client_hello:
 	rep	movsb
 	; cipher_suites: TLS_AES_128_GCM_SHA256 (1.3), then ECDHE_ECDSA and
 	; ECDHE_RSA with AES-128-GCM (1.2, for a backend that has no 1.3)
+	cmp	dword [g_tlsc_chacha],0
+	jne	.suite_chacha
 	ch_lit 0x00,0x06,0x13,0x01,0xC0,0x2B,0xC0,0x2F
+	jmp	.suites_done
+.suite_chacha:
+	ch_lit 0x00,0x02,0x13,0x03		; (asked for: ChaCha20-Poly1305 alone)
+.suites_done:
+	mov	eax,[g_tlsc_chacha]
+	mov	[rbx+TC_CHACHA],eax
 	ch_lit 0x01,0x00			; compression: null
 	; extensions: a u16 length, filled at the end
 	mov	r8,rdi				; extensions length slot
@@ -390,6 +399,7 @@ TC_RMS		:= TC_CET + 32			; resumption_master_secret (tickets)
 TC_PSKON	:= TC_RMS + 32			; d: a PSK offered
 TC_RESUMED	:= TC_PSKON + 4			; d: the server took it
 TC_RMSOK	:= TC_PSKON + 8			; d: TC_RMS holds this connection's
+TC_CHACHA	:= TC_PSKON + 12		; d: we offered ChaCha20 alone: the suite (QUIC's AEAD 1)
 TC_FULL		:= TC_PSKON + 16
 
 ; rdi = tc, rsi = in (the server's bytes), edx = in length, rcx = out:
@@ -447,6 +457,13 @@ tlsc_server_flight:
 	lea	rax,[r12+5+r13]			; message end
 	movzx	ecx,byte [rsi]			; session id echo
 	lea	rsi,[rsi+rcx+1]
+	mov	ecx,0x0113			; cipher_suite: the one we offered (TLS 1.3:
+	cmp	dword [rbx+TC_CHACHA],0		; AES-128-GCM, or ChaCha20 alone)
+	je	@f
+	mov	ecx,0x0313
+@@:
+	cmp	[rsi],cx
+	jne	.bad
 	add	rsi,3				; cipher_suite (2), compression (1)
 	lea	rdx,[rsi+2]
 	cmp	rdx,rax
