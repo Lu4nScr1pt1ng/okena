@@ -238,6 +238,7 @@ PL_TLS_NOVERIFY	:= 136		; d: `verify off`: the backend's certificate is not chec
 PL_TLS_ANCHOR	:= 140		; (room once held an anchor's key; free)
 PL_ZOFF		:= 144		; d: `zone off`: no zone preferred
 PL_ZMIN		:= 148		; d: `zone prefer min=`: local servers up for the zone to be kept to, 0 = 1
+PL_SIGN		:= 152		; d: `sign aws`: its entry (g_sigs) + 1, 0 none (sigv4.inc)
 PL_H2		:= 672		; d: 1 when this pool's backends speak HTTP/2 (`protocol h2`)
 PL_HKEY		:= 676		; d: maglev, ring-hash: HK_*
 PL_HNLEN	:= 680		; d: the header's or cookie's name
@@ -477,6 +478,7 @@ plan_compile:
 	mov	dword [g_plan_ccert],0
 	mov	dword [g_plan_rqbcap],0		; (`buffer request`: the largest max=, rqbuf.inc)
 	mov	dword [g_plan_bans],0		; (`ban` rules: ban.inc)
+	mov	dword [g_plan_sigs],0		; (`sign aws`: sigv4.inc)
 	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
 	mov	dword [g_plan_tpxpool],0	; (transparent listeners: tproxy.inc)
 	mov	dword [g_tpx_sv],NIL
@@ -4014,6 +4016,12 @@ compile_pool:
 	lea	rcx,[dir_table + D_SIZE*DIR_UPTLS]
 	cmp	rax,rcx
 	je	.uptls
+	lea	rcx,[dir_table + D_SIZE*DIR_SIGN]
+	cmp	rax,rcx
+	jne	.not_sign
+	call	compile_sign			; `sign aws` (sigv4.inc)
+	jmp	.advance
+.not_sign:
 	lea	rcx,[dir_table + D_SIZE*DIR_PHOST]
 	cmp	rax,rcx
 	jne	@f

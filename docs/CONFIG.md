@@ -2066,6 +2066,39 @@ distribution's bundle), for public origins and APIs. `verify off` encrypts
 without checking who answers: only for a backend on a network you trust,
 such as a container's self-signed certificate.
 
+### Signed requests: AWS Signature V4
+
+```nginx
+pool bucket {
+    server my-bucket.s3.eu-west-1.amazonaws.com:443
+    host my-bucket.s3.eu-west-1.amazonaws.com
+    tls { trust system; sni my-bucket.s3.eu-west-1.amazonaws.com }
+    sign aws region=eu-west-1 service=s3 keys=/etc/okena/aws.keys
+}
+http :443 {
+    tls { auto }
+    route /assets/* { cache 1h; to pool bucket }     # a private bucket, served
+}
+```
+
+`sign aws` signs every request to the pool with AWS Signature Version 4:
+S3 and the stores that speak its API (Cloudflare R2 with `region=auto`,
+MinIO, Backblaze B2, Wasabi, DigitalOcean Spaces...), Lambda function URLs
+(`service=lambda`) and other AWS HTTP APIs. The request gets `X-Amz-Date`,
+`X-Amz-Content-Sha256`, `X-Amz-Security-Token` (with a session token) and
+`Authorization`, over its method, its path and query as they go (after
+`rewrite path`), its Host (the pool's `host`, which `sign` needs) and those
+fields; the client's own `Authorization` and `X-Amz-*` fields never reach the
+backend. A body is signed by its SHA-256 when it is all here (`buffer
+request` on the route), else as `UNSIGNED-PAYLOAD`, which S3 and its kind
+take; other services want such bodies buffered.
+
+`keys=FILE` holds `AWS_ACCESS_KEY_ID=`, `AWS_SECRET_ACCESS_KEY=` and, for
+temporary credentials, `AWS_SESSION_TOKEN=` lines, or is an AWS credentials
+file (`aws_access_key_id = ...`); without `keys=`, those environment
+variables are read. They are read with the configuration: `okena reload`
+takes new ones.
+
 ### Discovery
 
 Servers can come from outside the file. Any of these can sit next to

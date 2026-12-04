@@ -408,6 +408,8 @@ SUITES = [
     ("mtls io_uring", ["tests/gateway/mtls.py", "io_uring"]),
     ("mtls epoll", ["tests/gateway/mtls.py", "epoll"]),
     ("mtlsvars io_uring", ["tests/gateway/mtlsvars.py", "io_uring"]),
+    ("sigv4 io_uring", ["tests/gateway/sigv4.py", "io_uring"]),
+    ("sigv4 epoll", ["tests/gateway/sigv4.py", "epoll"]),
     ("ban io_uring", ["tests/gateway/ban.py", "io_uring"]),
     ("ban epoll", ["tests/gateway/ban.py", "epoll"]),
     ("mtlsvars epoll", ["tests/gateway/mtlsvars.py", "epoll"]),

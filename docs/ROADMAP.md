@@ -1437,7 +1437,15 @@ engines, routes that do not use an item unchanged.
    worker that serves no QUIC reads 0 otherwise.)
 4. AWS Signature V4 to backends: a pool's `sign aws` signs each request
    (S3, R2, MinIO and other S3-compatible stores, Lambda function URLs),
-   with keys from a file or the environment.
+   with keys from a file or the environment. **Done 2026-12-04** (src/gw/sigv4.inc,
+   tests/gateway/sigv4.py, checked by a SigV4 of the test's own): the
+   fields written last in http_write_request_head, over the request line
+   as it goes (path and query decoded then encoded as SigV4 does, the
+   query sorted), the pool's `host` (required), X-Amz-Content-Sha256 and
+   X-Amz-Date (and the session token); the client's Authorization and
+   X-Amz-* dropped; a body's SHA-256 when `buffer request` holds it all,
+   else UNSIGNED-PAYLOAD; the signing key made once a day a worker. Keys
+   from keys=FILE (env lines or a credentials file) or the environment.
 5. Cache conditions: `cache ... bypass=cookie:NAME,header:NAME` (fetched
    fresh, still stored), `no_store=` (not stored), and `key=` fields beyond
    `vary` (nginx's `proxy_cache_bypass`, `proxy_no_cache`,

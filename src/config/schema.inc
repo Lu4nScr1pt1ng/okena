@@ -142,6 +142,7 @@ enumdef e_pin, 'on', 'off', 'auto'
 enumdef e_pzone, 'prefer', 'off'
 enumdef e_retry_mode, 'idempotent-only'
 enumdef e_buffer, 'request'
+enumdef e_sign, 'aws'
 enumdef e_cors_flags, 'credentials'
 enumdef e_auth, 'api_key', 'basic', 'jwt', 'mtls', 'forward'
 enumdef e_cca, 'required', 'optional'
@@ -200,6 +201,7 @@ keysdef k_tunnel, 'ports', T_ANY, 'private', e_onoff
 keysdef k_queue, 'timeout', T_DURATION
 keysdef k_retry, 'on', T_ANY
 keysdef k_buffer, 'max', T_SIZE
+keysdef k_sign, 'region', T_ANY, 'service', T_ANY, 'keys', T_ANY
 keysdef k_ban, 'on', T_ANY, 'key', T_ANY, 'status', T_UINT, 'except', T_ANY
 keysdef k_rtimeout, 'total', T_DURATION, 'try', T_DURATION
 keysdef k_outlier, 'errors', T_UINT, 'eject', T_DURATION, 'max_ejected', T_PERCENT
@@ -406,6 +408,7 @@ dirdef DIR_CONNECT, 'connect',     M_POOL,    0,           F_UNIQUE or F_KEYS_BL
 dirdef DIR_HEALTH, 'health',      M_POOL,    0,           F_UNIQUE or F_KEYS_BLOCK, 1, 3, e_health, T_ANY, k_health
 dirdef DIR_UPTLS, 'tls',         M_POOL,    0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_uptls
 dirdef DIR_PHOST, 'host',       M_POOL,    0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
+dirdef DIR_SIGN, 'sign',       M_POOL,    0,           F_UNIQUE, 1, 1, e_sign, T_NONE, k_sign
 dirdef DIR_PZONE, 'zone',       M_POOL,    0,           F_UNIQUE, 1, 1, e_pzone, T_NONE, k_pzone
 dirdef DIR_PROTOCOL, 'protocol', M_POOL,    0,           F_UNIQUE, 1, 1, e_proto, T_NONE, k_proto
 dirdef DIR_MODE, 'mode',         M_TCP or M_UDP, 0,      F_UNIQUE, 1, 1, e_listen_mode, T_NONE, k_mode

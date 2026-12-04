@@ -2531,6 +2531,8 @@ http_write_request_head:
 	add	rdi,2
 	jmp	.skip
 .not_host:
+	call	sig_drops			; (a signing pool: the client's Authorization, X-Amz-*)
+	jc	.skip
 	call	trace_drops			; (the client's traceparent: ours goes)
 	je	.skip
 	push	rdi				; (what `auth` keeps from the backend)
@@ -2789,6 +2791,8 @@ http_write_request_head:
 	jz	@f
 	memit_hot 'Connection: upgrade',13,10
 @@:
+	call	sig_emit			; `sign aws`: its fields last (sigv4.inc)
+	jc	.full
 	memit_hot 13,10				; HTTP/1.1 keep-alive towards the backend
 	mov	rax,[r15+H_BUF]
 	lea	rax,[rax+HB_OUT]
