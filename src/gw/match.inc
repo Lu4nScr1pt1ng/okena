@@ -18,7 +18,9 @@ MC_NLEN		:= 16				; d
 MC_VLEN		:= 20				; d
 MC_VAL		:= 24				; q
 MC_TR		:= 32				; client.ip: a TR_* record
+MC_NOT		:= 60				; d: 1 for !NAME...: holds when it does not
 MC_SIZE		:= 64
+assert MC_TR + TR_SIZE <= MC_NOT
 assert MC_TR + TR_SIZE <= MC_SIZE
 MM_EQ		:= 0
 MM_PREFIX	:= 1
@@ -27,6 +29,8 @@ MM_REGEX	:= 3				; ~REGEX: its regex in MC_VLEN (regex.inc)
 LK_MPATH	:= 8				; `path`: the normalized path
 LK_ASN		:= 9				; `client.asn`
 LK_JA4		:= 11				; `tls.ja4` (ja4.inc)
+LK_SNI		:= 12				; `tls.sni`: the name the TLS client asked for
+LK_JWT		:= 13				; `jwt.CLAIM`: a bearer token's claim (MC_NLEN: its g_jreq line)
 
 MB_RT		:= 0				; d: its variant, in g_mroutes
 MB_CFIRST	:= 4				; d
@@ -77,7 +81,10 @@ match_pick:
 	push	rax
 	call	mc_holds
 	pop	rax
-	test	ecx,ecx
+	test	ecx,ecx				; (one or zero, then turned by a !)
+	setnz	cl
+	movzx	ecx,cl
+	xor	ecx,[rax+MC_NOT]
 	jz	.next
 	add	rax,MC_SIZE
 	jmp	.cond
@@ -117,6 +124,10 @@ mc_holds:
 	je	.ppt
 	cmp	eax,LK_JA4
 	je	.ja4
+	cmp	eax,LK_SNI
+	je	.sni
+	cmp	eax,LK_JWT
+	je	.jwt
 	; client.ip
 	cmp	dword [g_cr_dry],0
 	je	@f
@@ -194,6 +205,13 @@ mc_holds:
 	jc	.compare			; (none: nothing)
 	mov	ecx,JA_LEN
 	jmp	.compare
+.sni:
+	call	sni_rec
+	mov	rsi,rax
+	jmp	.compare
+.jwt:
+	call	mc_jwt
+	jmp	.out
 .ppt:
 	mov	ecx,[r12+MC_NLEN]
 	lea	rdi,[g_ppt_val]
@@ -204,10 +222,40 @@ mc_holds:
 	mov	rcx,rax
 	sub	rcx,rsi
 	jmp	.compare
-.method:
+.method:					; GET or GET,HEAD: one of them
 	mov	rsi,[g_hm+HM_METHOD]
 	mov	ecx,[g_hm+HM_MLEN]
-	jmp	.compare
+	cmp	dword [r12+MC_MODE],MM_EQ
+	jne	.compare
+	mov	rdi,[r12+MC_VAL]
+	mov	edx,[r12+MC_VLEN]
+	lea	r8,[rdi+rdx]			; the list's end
+.m_item:
+	xor	edx,edx				; this one's length: up to a comma
+@@:
+	lea	rax,[rdi+rdx]
+	cmp	rax,r8
+	jae	@f
+	cmp	byte [rax],','
+	je	@f
+	inc	edx
+	jmp	@b
+@@:
+	cmp	edx,ecx
+	jne	.m_next
+	push	rsi
+	push	rdi
+	push	rcx
+	repe	cmpsb
+	pop	rcx
+	pop	rdi
+	pop	rsi
+	je	.yes
+.m_next:
+	lea	rdi,[rdi+rdx+1]
+	cmp	rdi,r8
+	jb	.m_item
+	jmp	.no
 .path:
 	lea	rsi,[g_npath]
 	mov	ecx,[g_npath_len]
@@ -350,6 +398,7 @@ compile_matches:
 	pop	rdi
 	call	compile_route_action
 	mov	[r14+CV_ACT],eax
+	call	mc_jwt_verified			; (jwt.CLAIM: the variant's auth checks the token)
 	mov	ecx,DIR_SPLIT
 	call	match_child
 	test	rax,rax
@@ -424,6 +473,7 @@ match_conditions:
 	mov	ecx,[r13+A_KLEN]
 	mov	rax,[r13+A_VAL]
 	mov	edx,[r13+A_VLEN]
+.kv:
 	test	edx,edx
 	jz	plan_bad_match
 	mov	[rbx+MC_VAL],rax
@@ -452,8 +502,33 @@ match_conditions:
 .bare:
 	mov	rsi,[r13+A_VAL]
 	mov	ecx,[r13+A_VLEN]
+	cmp	byte [rsi],'!'			; !NAME=VALUE comes as one word: split here
+	jne	.key
+	xor	edx,edx
+@@:
+	cmp	edx,ecx
+	jae	.key				; (!NAME: no value)
+	cmp	byte [rsi+rdx],'='
+	je	@f
+	inc	edx
+	jmp	@b
+@@:
+	lea	rax,[rsi+rdx+1]			; the value
+	neg	edx
+	lea	edx,[rcx+rdx-1]
+	sub	ecx,edx
+	dec	ecx				; the key: up to the =
+	mov	dword [rbx+MC_MODE],MM_EQ
+	jmp	.kv
 .key:
-	; rsi, ecx: what is looked at
+	; rsi, ecx: what is looked at; !NAME: holds when it does not
+	cmp	byte [rsi],'!'
+	jne	@f
+	mov	dword [rbx+MC_NOT],1
+	inc	rsi
+	dec	ecx
+	jz	plan_bad_match
+@@:
 	cmp	ecx,4				; path: the normalized path
 	jne	@f
 	cmp	dword [rsi],'path'
@@ -541,6 +616,34 @@ match_conditions:
 	jc	plan_bad_match
 	jmp	.taken
 .named:
+	cmp	ecx,7				; tls.sni: the name the TLS client asked for
+	jne	.not_sni
+	cmp	dword [rsi],'tls.'
+	jne	.not_sni
+	cmp	word [rsi+4],'sn'
+	jne	.not_sni
+	cmp	byte [rsi+6],'i'
+	jne	.not_sni
+	mov	dword [rbx+MC_KIND],LK_SNI
+	mov	dword [g_plan_sni],1
+	jmp	.taken
+.not_sni:
+	cmp	ecx,4				; jwt.CLAIM=V[,V]: a bearer token's claim, as `require`
+	jbe	.not_jwt
+	cmp	dword [rsi],'jwt.'
+	jne	.not_jwt
+	cmp	dword [rbx+MC_MODE],MM_EQ
+	jne	plan_bad_match
+	push	rsi
+	push	rcx
+	add	rsi,4
+	sub	ecx,4
+	call	mc_jwt_compile
+	pop	rcx
+	pop	rsi
+	mov	dword [rbx+MC_KIND],LK_JWT
+	jmp	.taken
+.not_jwt:
 	cmp	ecx,7				; tls.ja4: the client's TLS fingerprint (ja4.inc)
 	jne	.not_ja4
 	cmp	dword [rsi],'tls.'
@@ -806,7 +909,7 @@ match_entries:
 
 plan_bad_match:
 	call	log_begin
-	out_lit 'match needs conditions: method=, header:NAME[=VALUE], query:NAME[=VALUE], cookie:NAME[=VALUE], client.ip=CIDR, client.country=CC (with geoip), client.asn=N,N (with geoip_asn), tls.ja4=FINGERPRINT, proxy.NAME[=VALUE] (a PROXY header: authority, unique_id, alpn, ssl_version, aws_vpce, azure_linkid, gcp_psc), path=~REGEX (and NAME=~REGEX); pools that exist; no `match` or `use` inside; at most 1024 in a route'
+	out_lit 'match needs conditions: method=, header:NAME[=VALUE], query:NAME[=VALUE], cookie:NAME[=VALUE], client.ip=CIDR, client.country=CC (with geoip), client.asn=N,N (with geoip_asn), tls.ja4=FINGERPRINT, tls.sni=NAME, jwt.CLAIM=VALUE[,VALUE] (on a route with auth jwt), proxy.NAME[=VALUE] (a PROXY header: authority, unique_id, alpn, ssl_version, aws_vpce, azure_linkid, gcp_psc), path=~REGEX (and NAME=~REGEX), any of them negated with ! (!header:x-a); pools that exist; no `match` or `use` inside; at most 1024 in a route'
 	call	log_end
 	mov	edi,EXIT_CONFIG
 	jmp	exit_process
@@ -867,3 +970,171 @@ asn_in_list:
 	cmp	r11d,1
 	cmc					; CF: found
 	ret
+
+; ------------------------------------------------------------ jwt.CLAIM
+
+bss
+	g_mjau		rb AU_SIZE		; a stand-in auth: one `require` line, a condition's
+end bss
+
+; rsi/ecx = CLAIM (after "jwt."), rbx = the condition (MC_VAL/MC_VLEN its
+; values, comma separated): a `require` line made of them (jwt.inc), its index
+; in MC_NLEN. Keeps rbx, r12-r15.
+mc_jwt_compile:
+	mov	eax,[g_plan_jreq]
+	cmp	eax,MAX_JREQ
+	jae	plan_bad_match
+	inc	dword [g_plan_jreq]
+	mov	[rbx+MC_NLEN],eax
+	imul	rax,rax,RQ_SIZE
+	lea	r8,[g_jreq+rax]
+	mov	[r8+RQ_CLAIM],rsi
+	mov	[r8+RQ_CLEN],ecx
+	mov	eax,[g_plan_jreqv]
+	mov	[r8+RQ_VFIRST],eax
+	mov	dword [r8+RQ_VN],0
+	mov	rsi,[rbx+MC_VAL]
+	mov	ecx,[rbx+MC_VLEN]
+	lea	r9,[rsi+rcx]
+.val:
+	mov	rdi,rsi
+@@:
+	cmp	rsi,r9
+	jae	@f
+	cmp	byte [rsi],','
+	je	@f
+	inc	rsi
+	jmp	@b
+@@:
+	mov	rcx,rsi
+	sub	rcx,rdi
+	jz	.skip
+	mov	eax,[g_plan_jreqv]
+	cmp	eax,MAX_JREQV
+	jae	plan_bad_match
+	inc	dword [g_plan_jreqv]
+	inc	dword [r8+RQ_VN]
+	shl	rax,4
+	mov	[g_jreqv+rax],rdi
+	mov	[g_jreqv+rax+8],rcx
+.skip:
+	cmp	rsi,r9
+	jae	.done
+	inc	rsi
+	jmp	.val
+.done:
+	cmp	dword [r8+RQ_VN],0
+	je	plan_bad_match
+	ret
+
+; r12 = a jwt.CLAIM condition, g_hm = the request: ecx = 1 when its bearer
+; token's claims hold it, as a `require` line would. The token is not
+; verified here: the variant this picks has `auth jwt` (mc_jwt_verified),
+; which refuses it before anything else if it is not genuine. Keeps rbx,
+; r12-r15.
+mc_jwt:
+	push	r12
+	push	r13
+	push	r14
+	push	r12
+	cstring .n_authz, 'authorization'
+	lea	rdi,[.n_authz]
+	mov	esi,13
+	call	limit_find
+	cmp	ecx,9
+	jb	.no
+	cmp	ecx,JWT_MAX
+	ja	.no
+	mov	eax,[rsi]
+	or	eax,0x20202020
+	cmp	eax,'bear'
+	jne	.no
+	mov	ax,[rsi+4]
+	or	ax,0x2020
+	cmp	ax,'er'
+	jne	.no
+	cmp	byte [rsi+6],' '
+	jne	.no
+	add	rsi,7
+	sub	ecx,7
+	mov	rdi,rsi				; head.claims.signature: the claims
+	mov	al,'.'
+	repne	scasb
+	jne	.no
+	mov	rsi,rdi
+	repne	scasb
+	jne	.no
+	lea	rdx,[rdi-1]
+	sub	rdx,rsi
+	jz	.no
+	cmp	rdx,12288
+	ja	.no
+	lea	rdi,[g_jt_p]
+	call	base64url_decode
+	cmp	rax,-1
+	je	.no
+	lea	r13,[g_jt_p]
+	lea	r14,[g_jt_p+rax]
+	mov	rsi,r13
+	mov	rdx,r14
+	call	json_valid
+	jc	.no
+	cmp	byte [r13],'{'
+	jne	.no
+	pop	r12
+	mov	eax,[r12+MC_NLEN]
+	lea	r12,[g_mjau]
+	mov	[r12+AU_QFIRST],eax
+	mov	dword [r12+AU_QN],1
+	call	jwt_require
+	xor	ecx,ecx
+	test	eax,eax
+	sete	cl
+	jmp	.out
+.no:
+	pop	r12
+	xor	ecx,ecx
+.out:
+	pop	r14
+	pop	r13
+	pop	r12
+	ret
+
+; r14 = a block's compiled entry (CV_*), its conditions and action set: when
+; one of them is jwt.CLAIM, its variant must check the token with `auth jwt`.
+; Keeps all but rax, rcx, rdx.
+mc_jwt_verified:
+	mov	eax,[r14+CV_CFIRST]
+	mov	ecx,[r14+CV_CN]
+	imul	rax,rax,MC_SIZE
+	lea	rdx,[g_mconds+rax]
+.cond:
+	test	ecx,ecx
+	jz	.out
+	cmp	dword [rdx+MC_KIND],LK_JWT
+	je	.jwt
+	add	rdx,MC_SIZE
+	dec	ecx
+	jmp	.cond
+.jwt:
+	mov	eax,[r14+CV_ACT]
+	test	eax,eax
+	jz	plan_bad_mjwt
+	dec	eax
+	imul	rax,rax,RA_SIZE
+	mov	eax,[g_acts+rax+RA_AUTH]
+	test	eax,eax
+	jz	plan_bad_mjwt
+	dec	eax
+	imul	rax,rax,AU_SIZE
+	cmp	dword [g_auths+rax+AU_KIND],AK_JWT
+	jne	plan_bad_mjwt
+.out:
+	ret
+
+plan_bad_mjwt:
+	call	log_begin
+	out_lit 'match jwt.CLAIM=: the route (or the block) needs `auth jwt`, which checks the token the claim is read from'
+	call	log_end
+	mov	edi,EXIT_CONFIG
+	jmp	exit_process

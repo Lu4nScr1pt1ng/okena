@@ -817,10 +817,19 @@ route /api/* {
 | `client.country=BR,PT` | with `okena { geoip FILE }` |
 | `client.asn=13335,AS15169` | the client's autonomous system, with `okena { geoip_asn FILE }` |
 | `tls.ja4=t13d1516h2_8daaf6152771_e5627efa2ab1` | the client's [JA4](#client-fingerprints-ja4) (`~` for a pattern) |
+| `tls.sni=api.example.com` | the name the TLS client asked for (SNI, lower case; `*` and `~` as for headers) |
+| `jwt.scope=admin`, `jwt.groups=ops,dev` | a claim of the bearer token, read as `require` reads it (a string's words, an array's elements, a number as written; a dotted path into objects): on a route whose `auth jwt` checks that token |
 | `proxy.aws_vpce=vpce-0a1b` | a TLV of the PROXY v2 header (`proxy.authority`, `proxy.unique_id`, ...; `=`, `*`, `~` as for headers) |
 | `path=~REGEX` | the normalized path |
 
 NAME is `header:X`, `query:X` or `cookie:X`. Conditions in one block are ANDed.
+Any condition is negated with `!`: `match !header:x-key { respond 401 }`,
+`match !client.ip=10.0.0.0/8 { ... }`, `match !method=GET,HEAD { respond 405 }`.
+
+`jwt.CLAIM=` reads the claims before `auth` has checked the signature, so
+it is taken only where the block's variant has `auth jwt` (the route's, or
+its own): a token that is not genuine is refused with a 401 before it goes
+anywhere, whichever block its claims picked.
 A block replaces what the route says under the same directive name, so an
 `auth` on the route still applies in every block. `to`, `redirect` and `split`
 count as one name. `limit` is the exception: a block's limits are *added* to

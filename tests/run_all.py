@@ -216,6 +216,8 @@ SUITES = [
     ("alog fields epoll", ["tests/gateway/alogx.py", "epoll"]),
     ("alog format io_uring", ["tests/gateway/alogfmt.py", "io_uring"]),
     ("alog format epoll", ["tests/gateway/alogfmt.py", "epoll"]),
+    ("matchx io_uring", ["tests/gateway/matchx.py", "io_uring"]),
+    ("matchx epoll", ["tests/gateway/matchx.py", "epoll"]),
     ("host rewrite io_uring", ["tests/gateway/hostrw.py", "io_uring"]),
     ("host rewrite epoll", ["tests/gateway/hostrw.py", "epoll"]),
     ("fault io_uring", ["tests/gateway/fault.py", "io_uring"]),

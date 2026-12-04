@@ -1294,7 +1294,15 @@ tests on both engines, routes that do not use an item unchanged.
    (cache_status_emit, cache_finish); NCSA lines built from the JSON
    line's own copies. The TLS cipher left out (the version is there).
 3. Richer `match`: negation (`!NAME=VALUE`), the server name (`tls.sni=`),
-   and the claims of a verified JWT (`jwt.CLAIM=`).
+   and the claims of a verified JWT (`jwt.CLAIM=`). **Done 2026-12-04**
+   (src/gw/match.inc, tests/gateway/matchx.py): MC_NOT turns a
+   condition's answer (`!NAME=VALUE` comes from the lexer as one word and
+   is split there); tls.sni reads the name kept per session; jwt.CLAIM
+   decodes the bearer token's claims and asks them a `require` line
+   (jwt_require, a stand-in auth of one line), the variant's `auth jwt`
+   required at load (mc_jwt_verified), so a forged token is refused before
+   it is routed anywhere. Found on the way: `method=GET,HEAD` compared the
+   whole list to the method (only one method worked); now each.
 4. WebSocket over HTTP/3 (RFC 9220): extended CONNECT with `:protocol
    websocket` on HTTP/3, an HTTP/1.1 upgrade to the backend, as for HTTP/2.
 5. More DNS-01 providers: acme-dns, a generic HTTP hook (lego's httpreq
