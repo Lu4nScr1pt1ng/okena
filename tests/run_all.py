@@ -250,6 +250,8 @@ SUITES = [
     ("openapi epoll", ["tests/gateway/openapi.py", "epoll"]),
     ("logbody io_uring", ["tests/gateway/logbody.py", "io_uring"]),
     ("logbody epoll", ["tests/gateway/logbody.py", "epoll"]),
+    ("llm io_uring", ["tests/gateway/llm.py", "io_uring"]),
+    ("llm epoll", ["tests/gateway/llm.py", "epoll"]),
     ("grpcjson io_uring", ["tests/gateway/grpcjson.py", "io_uring"]),
     ("grpcjson epoll", ["tests/gateway/grpcjson.py", "epoll"]),
     ("tcp limit_rate io_uring", ["tests/l4/rate.py", "io_uring"]),

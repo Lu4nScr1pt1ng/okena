@@ -1354,7 +1354,18 @@ tests on both engines, routes that do not use an item unchanged.
    gets a byte, which a streamed completion cannot take: a phase that is
    given a copy of the response's body as it passes, never waited for
    (beside the zero-copy paths, where its bytes never come to user space),
-   then the addon on it.
+   then the addon on it. **Done 2026-12-04**: the core's `log_body`
+   (src/addon/logbody.inc, tests/gateway/logbody.py; 351e66a) gives log
+   calls the response's decoded first and last halves, copied beside the
+   relay (cache_tee's place), routes with it off the zero-copy relay; and
+   addons/llm (tests/gateway/llm.py): budgets held while requests run then
+   settled with the providers' usage (OpenAI chat and Responses, Anthropic,
+   Gemini; JSON and SSE), model allow lists and routing, max_tokens
+   bounds, include_usage asked of streams, Prometheus metrics, state kept.
+   Found on the way: okena's stop killed addons at once (the launcher and
+   they die with the supervisor, PDEATHSIG SIGKILL), so none could keep
+   its state; the supervisor now asks the launcher to stop them (SIGTERM,
+   2 s, then SIGKILL) and waits, 3 s at most.
 
 Not in this phase: xDS (Envoy's control-plane protocol; okena's
 control planes are the Gateway API, Ingress and its own route API).

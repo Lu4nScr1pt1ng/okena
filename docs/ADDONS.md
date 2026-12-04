@@ -50,7 +50,9 @@ serves (waiting up to 5 s for each to say it is ready), as `user` when that is
 set, in a process group of its own, with okena's environment plus
 `OKENA_ADDON_FD` and `OKENA_ADDON_NAME`. One that exits is started again, 100
 ms later, then 200, 400 ... up to 5 s apart (100 ms again after a run of 10
-s); its exit is logged. When okena stops, its addons are killed.
+s); its exit is logged. When okena stops, its addons are sent SIGTERM and
+given 2 s before they are killed, and okena waits for them: an addon that
+keeps state writes it before a new okena starts it again.
 
 **Reloads.** An addon whose name and `run` line are the same keeps its
 process across a reload; one whose `run` changed gets a new process, and the
@@ -161,6 +163,7 @@ always sees an HTTP/1.1 head.
 | `addons/envoyext` | Envoy's `ext_authz` and `ext_proc` gRPC services ([README](../addons/envoyext/README.md)) |
 | `addons/grpcjson` | gRPC-JSON transcoding by `google.api.http` rules ([README](../addons/grpcjson/README.md)) |
 | `addons/oidc` | OpenID Connect login (code flow with PKCE, sealed session cookie, allow lists) ([README](../addons/oidc/README.md)) |
+| `addons/llm` | an LLM gateway: token budgets per key, model allow lists and routing, max_tokens bounds, usage from streamed answers too (`log_body`), Prometheus metrics ([README](../addons/llm/README.md)) |
 | `addons/openapi` | requests held to an OpenAPI 3.0/3.1 document: paths, methods, parameters, JSON bodies; problem+json refusals or report-only ([README](../addons/openapi/README.md)) |
 
 Each SDK has a `hello` example that `tests/gateway/addon.py` runs against
