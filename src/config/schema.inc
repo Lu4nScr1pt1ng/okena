@@ -176,6 +176,7 @@ keysdef k_drain, 'delay', T_DURATION, 'timeout', T_DURATION
 keysdef k_idemstore, 'keys', T_COUNT, 'size', T_SIZE
 keysdef k_signed, 'key', T_ANY, 'key2', T_ANY
 keysdef k_pow, 'difficulty', T_UINT, 'ttl', T_DURATION
+enumdef e_tpx, 'redirect', 'tproxy'
 keysdef k_hs_budget, 'wait', T_DURATION
 keysdef k_auth, 'header', T_ANY, 'keys', T_ANY, 'users', T_ANY, 'realm', T_ANY, 'identity', T_ANY, 'forward', T_ANY, 'pool', T_ANY, 'path', T_ANY, 'copy', T_ANY, 'cache', T_DURATION, 'timeout', T_DURATION, 'signin', T_ANY
 keysdef k_hedge, 'after', T_ANY, 'max', T_COUNT
@@ -351,6 +352,7 @@ dirdef DIR_PHP, 'php',          M_ROUTE,   0,           F_UNIQUE, 1, 1, T_ANY, T
 dirdef DIR_MATCH, 'match',      M_ROUTE,   CTX_ROUTE,   F_BLOCK_REQ or F_FREE_KEYS, 0, 256, T_ANY, T_ANY, 0
 dirdef DIR_CACHE, 'cache',      M_ROUTE,   0,           F_UNIQUE, 1, 1, T_DURATION, T_NONE, k_cache
 dirdef DIR_SIGNED, 'signed_urls', M_ROUTE, 0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_signed
+dirdef DIR_TRANSPARENT, 'transparent', M_TCP, 0,      F_UNIQUE, 0, 1, e_tpx, T_NONE, 0
 dirdef DIR_CHALLENGE, 'challenge', M_ROUTE, 0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_pow
 dirdef DIR_PRIORITY, 'priority', M_ROUTE,   0,           F_UNIQUE, 1, 1, e_priority, T_NONE, 0
 dirdef DIR_HEDGE, 'hedge',      M_ROUTE,   0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_hedge

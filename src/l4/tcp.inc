@@ -448,6 +448,7 @@ sessions_init:
 	call	ppt_worker_init			; (PROXY TLVs, pptlv.inc)
 	call	ja4_worker_init			; (TLS fingerprints, ja4.inc)
 	call	tun_worker_init			; (CONNECT tunnels, tunnel.inc)
+	call	tpx_worker_init			; (transparent listeners, tproxy.inc)
 	call	mod_worker_init			; (handler modules' body buffers, modules.inc)
 	test	eax,eax
 	js	.done
@@ -2667,7 +2668,16 @@ session_connect:
 	mov	eax,[g_force_server]
 	mov	dword [g_force_server],NIL
 	cmp	eax,NIL
-	jne	@f
+	jne	.forced
+	mov	edx,[r12+S_POOL]		; `transparent`: where the client meant (tproxy.inc)
+	inc	edx
+	cmp	edx,[g_plan_tpxpool]
+	jne	.pick
+	call	tpx_dest
+	cmp	eax,NIL
+	je	.nowhere
+	jmp	.forced
+.pick:
 	call	pick_avoid_tried
 	call	pick_key_l4
 	mov	edi,[r12+S_POOL]
@@ -2675,7 +2685,7 @@ session_connect:
 	call	server_pick
 	cmp	eax,NIL
 	je	.nowhere
-@@:
+.forced:
 	mov	edi,eax
 	call	sv_claim			; full since it was chosen: wait, or go
 	jnc	.nowhere
@@ -2686,6 +2696,10 @@ session_connect:
 	or	dword [r12+S_FLAGS],SF_COUNTED
 	imul	r13,rax,SV_SIZE
 	lea	r13,[g_servers+r13]
+	cmp	eax,[g_tpx_sv]			; (the hidden server: the session's own record)
+	jne	.not_tpx
+	call	tpx_rec
+.not_tpx:
 	; an earlier attempt left a socket in the upstream slot: close it first
 	test	dword [r12+S_FLAGS],SF_UP_OPEN
 	jz	.socket

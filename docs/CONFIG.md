@@ -407,6 +407,29 @@ untouched. HTTP/3 has no PROXY protocol (it is UDP). A `tcp` listener can also e
 decrypting it, see [TLS on a `tcp` listener](#tls-on-a-tcp-listener). With
 `mode xdp` it runs in the kernel, see [XDP](#xdp-load-balancing-in-the-kernel).
 
+**Transparent proxying.** A `tcp` listener with `transparent` takes the
+connections a firewall rule sends it and relays each to where its client
+meant it to go, as a sidecar or a middlebox does; everything else a `tcp`
+listener does (allow/deny, limits, limit_rate, access logs, TLS) applies:
+
+```nginx
+tcp :15001 { transparent }          # REDIRECT/DNAT: the destination is SO_ORIGINAL_DST
+tcp :15002 { transparent tproxy }   # TPROXY: the address it was accepted on
+```
+
+```sh
+# outbound traffic of a host or a pod, except okena's own (its user)
+nft add rule ip nat output meta skuid != okena tcp dport != 15001 redirect to :15001
+```
+
+A listener with `transparent` takes no `to`. A connection that was not sent
+by such a rule (it has no original destination, or it is the listener's
+own) is closed: it would loop. Exclude okena's own connections from the rule
+(by its user, as above), or they come back to it. `tproxy` needs
+CAP_NET_ADMIN at start (IP_TRANSPARENT on the listening socket) and the
+usual `ip rule`/`ip route local` set-up. The access log names `original`
+as the upstream.
+
 ### `udp`
 
 ```nginx

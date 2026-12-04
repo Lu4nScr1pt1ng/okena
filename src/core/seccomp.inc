@@ -268,6 +268,7 @@ rodata
 	sc_allow filter_worker_uring, SYS_io_uring_enter
 	sc_allow filter_worker_uring, SYS_madvise
 	sc_allow filter_worker_uring, SYS_getsockname	; PROXY protocol, wildcard listeners
+	sc_allow filter_worker_uring, SYS_getsockopt	; `transparent`: SO_ORIGINAL_DST (tproxy.inc)
 	sc_allow filter_worker_uring, SYS_clock_gettime	; once a tick: access log time
 	sc_allow filter_worker_uring, SYS_getrandom	; TLS: server random, ephemeral keys
 	sc_allow filter_worker_uring, SYS_recvmmsg	; QUIC datagrams
@@ -294,6 +295,7 @@ rodata
 	sc_allow filter_worker_uring_u, SYS_io_uring_enter
 	sc_allow filter_worker_uring_u, SYS_madvise
 	sc_allow filter_worker_uring_u, SYS_getsockname
+	sc_allow filter_worker_uring_u, SYS_getsockopt	; `transparent`: SO_ORIGINAL_DST (tproxy.inc)
 	sc_allow filter_worker_uring_u, SYS_clock_gettime
 	sc_allow filter_worker_uring_u, SYS_getrandom
 	sc_allow filter_worker_uring_u, SYS_recvmmsg
@@ -362,6 +364,7 @@ rodata
 	sc_allow filter_worker_uring_f, SYS_io_uring_enter
 	sc_allow filter_worker_uring_f, SYS_madvise
 	sc_allow filter_worker_uring_f, SYS_getsockname
+	sc_allow filter_worker_uring_f, SYS_getsockopt	; `transparent`: SO_ORIGINAL_DST (tproxy.inc)
 	sc_allow filter_worker_uring_f, SYS_clock_gettime
 	sc_allow filter_worker_uring_f, SYS_getrandom
 	sc_allow filter_worker_uring_f, SYS_recvmmsg

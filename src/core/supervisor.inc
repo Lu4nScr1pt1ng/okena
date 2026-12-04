@@ -614,6 +614,19 @@ listener_open:
 	mov	edx,TCP_NODELAY
 	lea	r10,[one_int]
 	call	.setsockopt
+	test	dword [rbx+LS_FLAGS],LSF_TPXT	; `transparent tproxy`: connections to
+	jz	.not_tproxy			; other hosts' addresses taken (tproxy.inc)
+	mov	esi,IPPROTO_IP
+	mov	edx,IP_TRANSPARENT
+	lea	r10,[one_int]
+	call	.setsockopt
+	cmp	r13d,AF_INET6
+	jne	.not_tproxy
+	mov	esi,IPPROTO_IPV6
+	mov	edx,IPV6_TRANSPARENT
+	lea	r10,[one_int]
+	call	.setsockopt
+.not_tproxy:
 	; http: a connection reaches a worker with its first bytes, not before
 	; (one wake-up per request instead of two; silent ones cost nothing)
 	cmp	dword [rbx+LS_KIND],LK_HTTP

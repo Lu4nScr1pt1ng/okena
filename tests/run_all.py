@@ -224,6 +224,8 @@ SUITES = [
     ("acmedns epoll", ["tests/gateway/acmedns.py", "epoll"]),
     ("challenge io_uring", ["tests/gateway/challenge.py", "io_uring"]),
     ("challenge epoll", ["tests/gateway/challenge.py", "epoll"]),
+    ("transparent io_uring", ["tests/l4/transparent.py", "io_uring"]),
+    ("transparent epoll", ["tests/l4/transparent.py", "epoll"]),
     ("host rewrite io_uring", ["tests/gateway/hostrw.py", "io_uring"]),
     ("host rewrite epoll", ["tests/gateway/hostrw.py", "epoll"]),
     ("fault io_uring", ["tests/gateway/fault.py", "io_uring"]),

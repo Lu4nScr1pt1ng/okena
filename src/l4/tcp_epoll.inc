@@ -864,13 +864,20 @@ ep_connect:
 	mov	eax,[g_force_server]
 	mov	dword [g_force_server],NIL
 	cmp	eax,NIL
-	jne	@f
+	jne	.forced
+	mov	edx,[r12+S_POOL]		; `transparent`: where the client meant (tproxy.inc)
+	inc	edx
+	cmp	edx,[g_plan_tpxpool]
+	jne	.pick
+	call	tpx_dest
+	jmp	.forced
+.pick:
 	call	pick_avoid_tried
 	call	pick_key_l4
 	mov	edi,[r12+S_POOL]
 	mov	esi,[r12+S_SERVER]
 	call	server_pick
-@@:
+.forced:
 	cmp	eax,NIL
 	je	.no_socket			; nowhere to go: close
 	mov	edi,eax
@@ -883,6 +890,10 @@ ep_connect:
 	or	dword [r12+S_FLAGS],SF_COUNTED
 	imul	r13,rax,SV_SIZE
 	lea	r13,[g_servers+r13]
+	cmp	eax,[g_tpx_sv]			; (the hidden server: the session's own record)
+	jne	.not_tpx
+	call	tpx_rec
+.not_tpx:
 	mov	edi,[r13+SV_FAMILY]
 	mov	esi,SOCK_STREAM or SOCK_NONBLOCK or SOCK_CLOEXEC
 	xor	edx,edx

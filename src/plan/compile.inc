@@ -200,6 +200,8 @@ LSF_H1FIRST	:= 16384	; `tls { alpn http/1.1 h2 }`: http/1.1 when offered
 LSF_NOH1	:= 32768	; `tls { alpn h2 }`: a client asking http/1.1 only is refused
 LSF_PP_IN	:= 65536	; `proxy_protocol accept`: a PROXY header comes first (l4/ppin.inc)
 LSF_L4LOG	:= 131072	; tcp, udp: `access_log`: a line per connection or flow (l4log.inc)
+LSF_TPX		:= 262144	; tcp: `transparent`: to each connection's original destination (tproxy.inc)
+LSF_TPXT	:= 524288	; and TPROXY's (IP_TRANSPARENT on the listener)
 
 ; Pool
 PL_FIRST	:= 0		; d: first server
@@ -469,6 +471,8 @@ plan_compile:
 	mov	byte [g_plan_keylog],0
 	mov	dword [g_plan_sni],0		; (set by what reads ${tls.sni} and the like)
 	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
+	mov	dword [g_plan_tpxpool],0	; (transparent listeners: tproxy.inc)
+	mov	dword [g_tpx_sv],NIL
 	mov	dword [g_plan_alfs],0
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
 	mov	qword [g_plan_drain_timeout],DEFAULT_DRAIN_US
@@ -5242,6 +5246,16 @@ compile_listener:
 	mov	r14d,eax
 	jmp	.settings
 @@:
+	mov	rdi,r12				; `transparent`: the hidden pool (tproxy.inc)
+	mov	ecx,DIR_TRANSPARENT
+	call	find_child
+	test	rax,rax
+	jz	.not_tpx
+	call	tpx_compile
+	mov	r14d,eax
+	or	dword [g_cmp_hpeer],LSF_PEER	; (g_cmp_flags: made of it below)
+	jmp	.settings
+.not_tpx:
 	mov	rdi,r12
 	call	compile_target
 	mov	r14d,eax

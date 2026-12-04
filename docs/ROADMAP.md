@@ -1335,7 +1335,15 @@ tests on both engines, routes that do not use an item unchanged.
    an action (only `to`) never checked signatures; it does now.
 7. Transparent proxying: a `tcp` listener taking connections redirected by
    iptables/nftables (`SO_ORIGINAL_DST`) or TPROXY, and sending them to
-   their original destination, for sidecars and middleboxes.
+   their original destination, for sidecars and middleboxes. **Done
+   2026-12-04** (src/l4/tproxy.inc, tests/l4/transparent.py, nft REDIRECT
+   in the suite's namespace): a hidden pool "(original)" of one server the
+   balancer never picks; session_connect (both engines) forces it for such
+   a listener's sessions and connects to a per-session copy of it holding
+   SO_ORIGINAL_DST (IPv4, then IPv6; v4-mapped made IPv4) or, with tproxy,
+   getsockname; the listener's own address and port refused (a loop).
+   Other listeners pay one compare a connect. getsockopt allowed in the
+   io_uring workers' seccomp filters.
 8. Addons: request validation against an OpenAPI document, and an LLM
    gateway (token budgets per key read from the providers' usage, streamed
    answers included).

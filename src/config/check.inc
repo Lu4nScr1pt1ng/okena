@@ -1861,6 +1861,11 @@ check_listener:
 	call	listener_passthrough
 	test	rax,rax
 	jnz	.addresses			; its sni lines name the pools
+	mov	rdi,r12				; `transparent`: each connection's own
+	mov	ecx,DIR_TRANSPARENT
+	call	find_child
+	test	rax,rax
+	jnz	.addresses
 	jmp	.no_target
 @@:
 	mov	rbx,rax
