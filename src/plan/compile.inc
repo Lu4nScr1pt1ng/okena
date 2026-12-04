@@ -1806,6 +1806,9 @@ compile_route_action:
 	lea	rcx,[dir_table + D_SIZE*DIR_HANDLER]
 	cmp	rax,rcx
 	je	@f
+	lea	rcx,[dir_table + D_SIZE*DIR_SIGNED]	; (a route of signed_urls alone too)
+	cmp	rax,rcx
+	je	@f
 	mov	rbx,[rbx+N_NEXT]
 	jmp	@b
 .listener_compress:

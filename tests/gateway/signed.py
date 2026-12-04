@@ -114,6 +114,7 @@ http 127.0.0.1:{LST} {{
     try:
         check("okena starts", until(lambda: get("/open")[0] == 200), log.read_text()[-300:])
         check("a signed route without a signature: 403", get("/v/a")[0] == 403)
+        check("  one with signed_urls and `to` alone too", get("/r/a")[0] == 403)
         s, b = get(sign("/v/a"))
         check("a link the origin signed: served", s == 200 and b == b"content of /v/a", (s, b))
         exp = int(time.time()) - 1
