@@ -157,7 +157,8 @@ RA_MALEN	:= 272		; d
 RA_HVKEEP	:= 276		; d: its response headers read ${host}, ${target}...: kept (hvars.inc)
 			; (280: RA_POW, pow.inc)
 RA_RQBUF	:= 284		; d: `buffer request`: its max= in bytes, 0 none (rqbuf.inc)
-RA_SIZE		:= 288
+RA_BAN		:= 288		; d: `ban`: its rule + 1, 0 none (ban.inc)
+RA_SIZE		:= 296
 MAX_TRYC	:= 32		; distinct try= values
 RESPOND_BODY_MAX := 1 shl 20	; `respond CODE BODY`
 RESPOND_INLINE	:= 4096		; up to this, in the head's write
@@ -475,6 +476,7 @@ plan_compile:
 	mov	dword [g_plan_tlsv],0		; (and ${tls.version}, ${tls.client.*}: ccinfo.inc)
 	mov	dword [g_plan_ccert],0
 	mov	dword [g_plan_rqbcap],0		; (`buffer request`: the largest max=, rqbuf.inc)
+	mov	dword [g_plan_bans],0		; (`ban` rules: ban.inc)
 	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
 	mov	dword [g_plan_tpxpool],0	; (transparent listeners: tproxy.inc)
 	mov	dword [g_tpx_sv],NIL
@@ -1776,6 +1778,9 @@ compile_route_action:
 	lea	rcx,[dir_table + D_SIZE*DIR_BUFFER]
 	cmp	rax,rcx
 	je	@f
+	lea	rcx,[dir_table + D_SIZE*DIR_BAN]
+	cmp	rax,rcx
+	je	@f
 	lea	rcx,[dir_table + D_SIZE*DIR_RETRY]
 	cmp	rax,rcx
 	je	@f
@@ -1853,6 +1858,11 @@ compile_route_action:
 	jnz	@f
 	mov	rdi,rbx				; (a host's body_size)
 	mov	ecx,DIR_RBODY
+	call	find_child
+	test	rax,rax
+	jnz	@f
+	mov	rdi,rbx				; (a host's or the listener's `ban`)
+	mov	ecx,DIR_BAN
 	call	find_child
 	test	rax,rax
 	jnz	@f
@@ -2302,6 +2312,7 @@ compile_route_action:
 	call	compile_hints
 	call	compile_hold
 	call	compile_rqbuf			; `buffer request` (rqbuf.inc)
+	call	compile_ban			; `ban` (ban.inc)
 	call	compile_retry
 	call	compile_rtimeout
 	call	compile_acl

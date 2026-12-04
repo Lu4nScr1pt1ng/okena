@@ -1424,7 +1424,17 @@ engines, routes that do not use an item unchanged.
 3. Bans: `ban` counts what clients get (statuses, refusals) in a window and
    refuses a client past a threshold for a while (HAProxy's stick tables,
    fail2ban), against brute force and scanners; listed and lifted through
-   the admin socket.
+   the admin socket. **Done 2026-12-04** (src/gw/ban.inc, tests/gateway/ban.py): `ban
+   N in WINDOW for TIME [on=] [key=] [status=] [except=]` on a route, a host
+   block or a listener (routes without their own take it); a table every
+   process shares (64K keys of 64 bytes, kept across reloads): the window
+   and its count one word moved on with lock cmpxchg (so that two workers
+   that see a window end at once keep each other's counts), the
+   ban's end, who it is for `okena bans` and `okena unban`. Checked before
+   the ACL (a banned client costs a lookup), counted in http_count from a
+   key kept a session with its request (the head is gone by the answer);
+   its refusals count for nothing. (g_qnow is now only after qs_clock: a
+   worker that serves no QUIC reads 0 otherwise.)
 4. AWS Signature V4 to backends: a pool's `sign aws` signs each request
    (S3, R2, MinIO and other S3-compatible stores, Lambda function URLs),
    with keys from a file or the environment.

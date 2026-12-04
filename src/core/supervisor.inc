@@ -93,6 +93,7 @@ supervisor_main:
 	call	sv_live_init
 	call	peer_global_init		; per_source table: lives across reloads
 	call	limit_global_init		; and rate limits'
+	call	ban_global_init			; and bans' (ban.inc)
 	call	fleet_seed			; (fleet_limits: the keys' seed from its key)
 	call	fleet_rings_init
 	call	bc_init				; (bcrypt: the shared table, before workers fork)

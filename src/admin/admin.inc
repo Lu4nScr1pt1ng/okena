@@ -1967,7 +1967,7 @@ OFF_R_LAT	:= g_st_r_lat - g_st_begin
 OFF_R_TSUM	:= g_st_r_tsum - g_st_begin
 
 rodata
-	mt_reasons	db 'auth',0,'forbidden',0,'acl',0,'limit',0,'overload',0,'body_size',0,'signed',0,'challenge',0,0
+	mt_reasons	db 'auth',0,'forbidden',0,'acl',0,'limit',0,'overload',0,'body_size',0,'signed',0,'challenge',0,'banned',0,0
 	mt_classes	db '1xx',0,'2xx',0,'3xx',0,'4xx',0,'5xx',0,0
 end rodata
 

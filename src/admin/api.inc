@@ -390,6 +390,8 @@ api_serve:
 	api_cmd 'list', .list
 	api_cmd 'status', .status
 	api_cmd 'maintenance', .maintenance
+	api_cmd 'bans', .bans
+	api_cmd 'unban', .unban
 	api_cmd 'purge', .purge
 	api_cmd 'top', .top
 	api_cmd 'explain', .explain
@@ -416,6 +418,14 @@ api_serve:
 .maintenance:
 	pop	rdi
 	call	api_maintenance			; rdi = after its answer
+	jmp	.send
+.bans:
+	pop	rdi
+	call	api_bans			; (ban.inc)
+	jmp	.send
+.unban:
+	pop	rdi
+	call	api_unban
 	jmp	.send
 .purge:
 	pop	rdi
@@ -879,13 +889,24 @@ api_maintenance:
 ; `okena maintenance [on|off [ROUTE]]`: 503 and the maintenance page for all
 ; of it, or a route, until off; with nothing, how it is
 cli_maintenance:
-	mov	edi,2
-	mov	rcx,[g_argc]
-	; the words that are not -c FILE
-	lea	rdi,[g_admin_req]
 	cstring str_api_maint_w, 'maintenance'
 	lea	rsi,[str_api_maint_w]
 	mov	ecx,str_api_maint_w.len
+	jmp	cli_api_words
+; `okena bans`, `okena unban ADDRESS|all` (ban.inc)
+cli_bans:
+	cstring str_api_bans_w, 'bans'
+	lea	rsi,[str_api_bans_w]
+	mov	ecx,str_api_bans_w.len
+	jmp	cli_api_words
+cli_unban:
+	cstring str_api_unban_w, 'unban'
+	lea	rsi,[str_api_unban_w]
+	mov	ecx,str_api_unban_w.len
+; rsi/ecx = the command's word: it and the two words after it (not -c FILE)
+; to the admin socket, its answer printed
+cli_api_words:
+	lea	rdi,[g_admin_req]
 	rep	movsb
 	mov	r12d,2
 	mov	r13d,2				; where -c's file name would be

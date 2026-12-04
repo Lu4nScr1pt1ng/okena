@@ -1521,6 +1521,44 @@ come and given back after a large one; with none free, a request goes on
 unbuffered: buffering spares a backend, it never refuses a client
 (`limits { body_size }` does that).
 
+### Bans
+
+```nginx
+http :443 {
+    ban 30 in 10s for 1h on=404            # a scanner, on every route of the listener
+    route /login {
+        ban 5 in 1m for 15m on=401,403 except=10.0.0.0/8
+        to pool app
+    }
+}
+```
+
+`ban N in WINDOW for TIME` refuses a client whose requests got N answers of
+the statuses `on=` names (401 and 403 when not said; classes too, `4xx`)
+within WINDOW, for TIME, before anything else is asked: no auth, no
+backend, a lookup in a table. What fail2ban does reading a log, and HAProxy
+with a stick table's counters, against password guessing and scanners. A
+`ban` on a listener or a host block covers its routes that have none of
+their own; a route's covers that route. The refusal is 403 with
+`Retry-After` (`status=429` or another), counted as
+`okena_http_refused_total{reason="banned"}`, and counts for nothing (a ban
+does not grow while it is refused); each ban is said in the log.
+
+| Option | Meaning |
+|---|---|
+| `on=401,403,4xx` | the statuses that count (okena's own answers too: a 401 of `auth`) |
+| `key=client.ip` | who is counted: `client.ip` (after `trusted_proxies`, the default), `header:NAME`, `cookie:NAME`, `query:NAME` or `tls.ja4` |
+| `status=403` | the answer of a banned client |
+| `except=10.0.0.0/8,...` | never counted nor banned (8 ranges at most) |
+
+Every worker and process shares the table (64K keys, memory used as they
+come), and it outlives reloads. With the admin socket:
+
+```sh
+okena bans                 # 203.0.113.9 812s line 5: who, the time left, the ban's line
+okena unban 203.0.113.9    # or: okena unban all
+```
+
 ### Bandwidth: limit_rate
 
 ```nginx
@@ -2659,6 +2697,7 @@ helm install edge contrib/helm/okena --namespace ingress --create-namespace
 | `okena routes [NAME [put ROUTE \| delete HEAD]]` | change the routes of a `routes FILE` at runtime |
 | `okena routes-api ADDR token=FILE [-c CONF]` | the same over HTTP, token-authenticated, as a process of its own |
 | `okena maintenance [on\|off [ROUTE]]` | maintenance mode |
+| `okena bans` / `okena unban ADDRESS\|all` | the clients `ban` refuses, and lifting them |
 | `okena top [once]` | live view of listeners, pools and servers |
 | `okena purge url\|prefix\|tag VALUE` | purge the cache (and the fleet's) |
 | `okena health` | exit 0 when the running instance is ready (for Docker HEALTHCHECK; needs `metrics`) |

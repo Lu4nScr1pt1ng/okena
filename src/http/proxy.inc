@@ -192,6 +192,7 @@ end bss
 http_worker_init:
 	call	fcgi_worker_init
 	call	rqb_worker_init			; (`buffer request`'s spools: rqbuf.inc)
+	call	ban_worker_init			; (`ban`: the sessions' keys, ban.inc)
 	call	txa_init			; (io_uring's send arena, tls.inc)
 	mov	ecx,H_SHIFT
 	call	.reserve
@@ -1329,6 +1330,8 @@ http_request:
 	mov	eax,[g_acts+rdx+RA_BODYMAX]	; body_size: the route's, its host's,
 	call	http_body_limit			; or the listener's
 	jc	.too_large
+	call	ban_check			; `ban`: a client banned costs nothing more
+	jc	ban_refuse			; (ban.inc)
 	mov	eax,[g_acts+rdx+RA_ACL]		; who may ask at all
 	test	eax,eax
 	jz	.no_acl
@@ -4925,6 +4928,7 @@ http_count:
 	jz	.counted
 	ret
 .counted:
+	call	ban_note			; (`ban`: its count, ban.inc)
 	push	rax
 	mov	eax,edi				; / 100 as (x 41) >> 12: exact below 1099,
 	imul	rax,rax,41			; and above it past 4 either way
