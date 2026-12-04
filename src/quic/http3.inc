@@ -31,7 +31,9 @@ H3F_SENDING	:= 2				; an h_send is pending
 H3F_FINISH	:= 4				; the exchange is over: FIN after the ring
 H3F_ENDED	:= 8				; the client ended its request
 H3F_HQ		:= 16				; hq-interop: the body alone, no frames
-H3F_CU		:= 512				; connect-udp (extended CONNECT: masque.inc)
+H3F_CU		:= 512				; connect-udp (extended CONNECT: masque.inc), or
+						; WebSocket: bytes unframed, the 101 the stream's 200
+H3F_WS		:= 1024				; WebSocket (RFC 9220): its answer key not passed on
 H3F_TM		:= S2F_TM			; its head was its connection's H3Q text when
 						; made (the parse memo compares it all the same)
 assert H3F_TM > H3F_HQ
@@ -2434,6 +2436,8 @@ h3_body:
 h3q_serve:
 	test	dword [r15+H_FLAGS],HX_DUPLEX
 	jnz	http_body1_pump			; the body goes upstream beside the response
+	test	dword [r15+H_FLAGS],HX_H2TUN
+	jnz	http_h2tun_pump			; WebSocket bytes, to the backend
 	cmp	dword [r14+Q_WAIT],0
 	je	.out
 	mov	ecx,[r14+Q_LEN]
@@ -3630,7 +3634,8 @@ H3N_TM		:= 92				; d: 1 when its head is H3Q's
 H3N_PROTO	:= 104				; :protocol (q, length at +8)
 H3N_CU		:= 120				; d: an extended CONNECT for connect-udp
 H3N_PRIO	:= 124				; d: its priority field's byte (prio.inc), 0 none
-H3N_SIZE	:= 136
+H3N_KEY		:= 136				; 16 bytes: a WebSocket's Sec-WebSocket-Key (H3N_CU = 2)
+H3N_SIZE	:= 152
 h3_request_new:
 	push	rbx
 	push	rbp
@@ -3848,6 +3853,24 @@ h3_request_new:
 	jne	.not_connect			; route of `tunnel udp` somewhere
 	cmp	dword [rax],'CONN'
 	jne	.not_connect
+	cmp	qword [rsp+H3N_PROTO+8],9	; websocket (RFC 9220): an HTTP/1.1
+	jne	.not_ws				; upgrade to the backend, as over HTTP/2
+	mov	rax,[rsp+H3N_PROTO]
+	mov	rdx,[rax]
+	mov	rcx,0x2020202020202020
+	or	rdx,rcx
+	mov	rcx,'websocke'
+	cmp	rdx,rcx
+	jne	.malformed
+	movzx	edx,byte [rax+8]
+	or	edx,0x20
+	cmp	edx,'t'
+	jne	.malformed
+	cmp	qword [rsp+H3N_AUTH],0
+	je	.malformed
+	mov	dword [rsp+H3N_CU],2
+	jmp	@f
+.not_ws:
 	cmp	dword [g_plan_mq],0
 	je	.malformed
 	cmp	qword [rsp+H3N_PROTO+8],11
@@ -4092,9 +4115,30 @@ h3_request_new:
 	add	rdi,2
 	cmp	dword [rsp+H3N_CU],0
 	je	.fields
+	cmp	dword [rsp+H3N_CU],2
+	je	.ws_head
 	lea	rsi,[h2_stream_new.cu]
 	mov	ecx,h2_stream_new.cu.len
 	call	h2_stream_new.put
+	jmp	.fields
+.ws_head:					; WebSocket: Upgrade, Connection, a fresh key
+	lea	rsi,[h2_stream_new.ws]
+	mov	ecx,h2_stream_new.ws.len
+	call	h2_stream_new.put
+	push	r11				; (syscall takes rcx and r11)
+	push	rdi
+	lea	rdi,[rsp+16+H3N_KEY]
+	mov	esi,16
+	xor	edx,edx
+	mov	eax,SYS_getrandom
+	syscall
+	pop	rdi
+	lea	rsi,[rsp+8+H3N_KEY]
+	mov	edx,16
+	call	base64_encode			; 24 characters, rdi past them
+	pop	r11
+	mov	word [rdi],0x0A0D
+	add	rdi,2
 .fields:
 	xor	r12d,r12d			; cookies seen
 	xor	r8d,r8d
@@ -4180,8 +4224,11 @@ h3_request_new:
 	call	h2_stream_new.put
 @@:
 	cmp	dword [rsp+H3N_CU],0		; connect-udp: capsules as they come,
-	je	@f				; unframed
+	je	@f				; unframed; WebSocket: its frames
 	or	dword [r14+H_H3F],H3F_CU
+	cmp	dword [rsp+H3N_CU],2
+	jne	.end_head
+	or	dword [r14+H_H3F],H3F_WS
 	jmp	.end_head
 @@:
 	; a body of unknown length (no content-length) goes chunk-framed; the
@@ -4929,6 +4976,23 @@ h3_head_out:
 	pop	rdx
 	pop	rsi
 	jnc	.next_line
+	test	dword [r12+H_H3F],H3F_WS	; nor a WebSocket handshake's answer key
+	jz	.not_ws_key
+	push	rsi
+	push	rdx
+	push	rcx
+	push	rdi
+	lea	rdi,[rsi+rcx]
+	mov	esi,r8d
+	sub	esi,ecx
+	lea	rdx,[h2_stream_new.n_ws]
+	call	h2_name_in
+	pop	rdi
+	pop	rcx
+	pop	rdx
+	pop	rsi
+	jnc	.next_line
+.not_ws_key:
 	; a small body's content-length goes unsaid, as on HTTP/2 (h2_head_out):
 	; the stream's end ends the body; said for a HEAD, a larger body, and a
 	; backend's answer
@@ -5392,7 +5456,15 @@ qc_ctl_len:
 	cmp	dword [r15+QC_HQ],0		; hq-interop: no control stream
 	jne	.out
 	mov	eax,6
-	call	qc_ctl_xset			; (SETTINGS for connect-udp: 4 bytes more)
+	test	dword [r15+QC_FLAGS],QF_CLIENT
+	jnz	.len_client
+	add	eax,2				; (a server's ENABLE_CONNECT_PROTOCOL)
+	call	qc_ctl_xset			; (and connect-udp's H3_DATAGRAM: 2 more)
+	jz	@f
+	add	eax,2
+	jmp	@f
+.len_client:
+	call	qc_ctl_xset			; (a client's for connect-udp: 4 bytes more)
 	jz	@f
 	add	eax,4
 @@:
@@ -5854,10 +5926,22 @@ qc_app_write:
 	mov	word [rdi+8],0x0040		; literals: h3u.inc decodes them as they
 @@:						; come, never blocked)
 	add	rdi,10
-	call	qc_ctl_xset			; ENABLE_CONNECT_PROTOCOL (RFC 9220):
-	jz	@f				; extended CONNECT for connect-udp
-	mov	byte [rdi-4],7			; (SETTINGS' length)
-	mov	word [rdi],0x0108		; and H3_DATAGRAM (RFC 9297)
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; a server: ENABLE_CONNECT_PROTOCOL
+	jnz	.xset_client			; (RFC 9220): WebSocket, connect-udp
+	mov	byte [rdi-4],5			; (SETTINGS' length)
+	mov	word [rdi],0x0108
+	add	rdi,2
+	call	qc_ctl_xset			; with connect-udp, H3_DATAGRAM (RFC 9297)
+	jz	@f
+	mov	byte [rdi-6],7
+	mov	word [rdi],0x0133
+	add	rdi,2
+	jmp	@f
+.xset_client:
+	call	qc_ctl_xset			; a client with MASQUE flows: both
+	jz	@f
+	mov	byte [rdi-4],7
+	mov	word [rdi],0x0108
 	mov	word [rdi+2],0x0133
 	add	rdi,4
 @@:

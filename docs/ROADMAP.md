@@ -1305,6 +1305,13 @@ tests on both engines, routes that do not use an item unchanged.
    whole list to the method (only one method worked); now each.
 4. WebSocket over HTTP/3 (RFC 9220): extended CONNECT with `:protocol
    websocket` on HTTP/3, an HTTP/1.1 upgrade to the backend, as for HTTP/2.
+   **Done 2026-12-04** (src/quic/http3.inc, tests/h3/websocket.py): a
+   server's SETTINGS always carry ENABLE_CONNECT_PROTOCOL (H3_DATAGRAM
+   still only with `tunnel udp`); the request made as HTTP/2's (GET, the
+   upgrade, a fresh key: H3N_KEY), the stream unframed both ways as
+   connect-udp's (H3F_CU) with the answer key dropped (H3F_WS); the
+   tunnel is HTTP/2's (http_h2tun_*), the client's bytes taken with
+   h3s_copy so MAX_STREAM_DATA moves as they drain.
 5. More DNS-01 providers: acme-dns, a generic HTTP hook (lego's httpreq
    protocol), DigitalOcean, Hetzner, Gandi, deSEC, Porkbun, Google Cloud
    DNS, Azure DNS.

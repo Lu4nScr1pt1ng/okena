@@ -5961,7 +5961,7 @@ http_tunnel_start:
 	xor	esi,esi
 	call	alog_exchange			; the 101 exchange; then bytes, unlogged
 	sess_ptr
-	test	dword [rax+S_FLAGS],SF_H2S
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
 	jnz	http_h2tun_start		; a stream: no socket of its own to relay
 	or	dword [rax+S_FLAGS],SF_TUNNEL
 	h_rec					; a client of user-space TLS: the relay
@@ -6287,7 +6287,14 @@ http_h2tun_pump:
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_IN]
 	mov	esi,H_IN_CAP
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_H3S
+	jnz	.h3
 	call	h2s_copy			; (the window goes back as it drains)
+	jmp	.copied
+.h3:
+	call	h3s_copy			; (MAX_STREAM_DATA as it drains)
+.copied:
 	h_rec
 	add	[r15+H_INLEN],eax
 	jmp	.next

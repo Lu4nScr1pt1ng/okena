@@ -2099,8 +2099,11 @@ route's `cors` for pages on other origins. JSON clients of a gRPC service
 ### WebSocket and other upgrades
 
 Nothing to configure. An `Upgrade` request answered with 101 turns the
-connection into a tunnel with the backend. Over HTTP/2, clients use extended
-CONNECT (RFC 8441) and the backend still gets an HTTP/1.1 upgrade.
+connection into a tunnel with the backend. Over HTTP/2 and HTTP/3, clients
+use extended CONNECT (RFC 8441, RFC 9220: okena's SETTINGS allow it) and the
+backend still gets an HTTP/1.1 upgrade, with a key of okena's own; its 101
+is the stream's 200, and the bytes go both ways as the stream's DATA until
+the backend closes.
 
 ---
 
