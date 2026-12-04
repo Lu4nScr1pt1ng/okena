@@ -53,6 +53,10 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
     def do_POST(self):
         n = int(self.headers.get("content-length", 0)); self.rfile.read(n) if n else None
+        if self.headers.get("transfer-encoding", "").lower() == "chunked":   # (read whole, as a backend
+            while (k := int(self.rfile.readline().strip() or b"0", 16)):     # would: its 200 must not
+                self.rfile.read(k + 2)                                         # race okena's 413)
+            self.rfile.readline()
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
     def log_message(self, *a): pass
 class S(http.server.ThreadingHTTPServer):
