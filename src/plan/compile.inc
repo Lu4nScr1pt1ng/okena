@@ -468,6 +468,8 @@ plan_compile:
 	mov	dword [g_plan_mq],0		; (routes with `tunnel udp`)
 	mov	byte [g_plan_keylog],0
 	mov	dword [g_plan_sni],0		; (set by what reads ${tls.sni} and the like)
+	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
+	mov	dword [g_plan_alfs],0
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
 	mov	qword [g_plan_drain_timeout],DEFAULT_DRAIN_US
 	mov	dword [g_plan_idkeys],ID_DEF_KEYS
@@ -5339,12 +5341,17 @@ compile_listener:
 	cmp	[r12+N_DEF],rax
 	je	.l4log_done			; (http logs exchanges: below)
 	mov	dword [g_cmp_alog],0
+	mov	dword [g_cmp_alf],0
+	mov	dword [g_cmp_alfmt],0
 	mov	rdi,r12
 	mov	ecx,DIR_ACCESS_LOG
 	call	find_child
 	test	rax,rax
 	jz	.l4log_done
 	mov	rdi,rax
+	push	rax
+	call	alf_compile_l4			; (no fields=, format= there)
+	pop	rdi
 	call	alog_dest_node
 	call	alog_dest_id
 	mov	[g_cmp_alog],eax
@@ -5533,12 +5540,17 @@ compile_listener:
 	jmp	.pa_next
 .pa_done:
 	mov	dword [g_cmp_alog],0
+	mov	dword [g_cmp_alf],0
+	mov	dword [g_cmp_alfmt],0
 	mov	rdi,r12
 	mov	ecx,DIR_ACCESS_LOG
 	call	find_child
 	test	rax,rax
 	jz	@f
 	mov	rdi,rax
+	push	rax
+	call	alf_compile			; fields=, format= (alf.inc)
+	pop	rdi
 	call	alog_dest_node
 	call	alog_dest_id
 	mov	[g_cmp_alog],eax
@@ -5660,6 +5672,11 @@ compile_listener:
 	mov	[rcx+LS_BODYMAX],eax
 	mov	eax,[g_cmp_alog]
 	mov	[rcx+LS_ALOG],eax
+	mov	eax,[g_plan_listeners]		; (its fields= and format=: alf.inc)
+	mov	edx,[g_cmp_alf]
+	mov	[g_ls_alf+rax*4-4],edx
+	mov	dl,byte [g_cmp_alfmt]
+	mov	[g_ls_alfmt+rax-1],dl
 	mov	eax,[g_cmp_trace]
 	mov	[rcx+LS_TRACE],eax
 	mov	eax,[g_cmp_efirst]

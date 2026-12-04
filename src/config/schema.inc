@@ -156,7 +156,8 @@ enumdef e_profile, 'balanced', 'latency', 'throughput', 'memory-lean'
 enumdef e_alpn, 'h2', 'http/1.1'
 enumdef e_proto, 'h1', 'h2', 'h3', 'hq', 'fastcgi'
 
-keysdef k_alog, 'trust', T_ANY
+keysdef k_alog, 'trust', T_ANY, 'fields', T_ANY, 'format', e_alogfmt
+enumdef e_alogfmt, 'json', 'combined', 'common'
 keysdef k_errors, 'file', T_ANY
 keysdef k_maint, 'file', T_ANY, 'retry', T_DURATION, 'allow', T_ANY, 'except', T_ANY
 keysdef k_metrics, 'token', T_ANY

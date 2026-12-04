@@ -2228,6 +2228,39 @@ One JSON line per request: `time`, `listener`, `client`, `peer`, `method`,
 header with TLVs, `proxy` (an object of those it had), and when JA4 is
 computed, `ja4`.
 
+**Fields and formats of one's choosing.** `fields=` adds to each line, after
+those above, what the list names (16 at most):
+
+```nginx
+access_log /var/log/okena/access.log fields=header:x-user,response_header:content-type,cookie:sess,query:page,user,protocol,sni,cache,country,asn
+access_log /var/log/okena/access.log format=combined    # or common
+```
+
+| Item | The field |
+|---|---|
+| `header:NAME`, `response_header:NAME` | `"header.NAME"`: the request's field; `"response_header.NAME"`: the backend's |
+| `cookie:NAME`, `query:NAME` | `"cookie.NAME"`, `"query.NAME"` |
+| `user` | who the route's `auth` proved |
+| `protocol` | `"HTTP/1.0"`, `"HTTP/1.1"`, `"HTTP/2"`, `"HTTP/3"` |
+| `sni` | the name the TLS client asked for |
+| `cache` | on a route with `cache`: `hit`, `miss`, `stored`, `bypass`, `method` |
+| `country`, `asn` | the client's, with `okena { geoip }` and `geoip_asn` |
+
+What is not there is `null`; values are cut to 240 bytes. `format=combined`
+writes NCSA's combined lines instead of JSON (Apache's, nginx's default:
+what GoAccess, fail2ban and AWStats read), `format=common` the same without
+referer and user agent:
+
+```
+203.0.113.9 - ann [04/Dec/2026:13:10:01 +0000] "GET /a?b=1 HTTP/1.1" 200 1234 "https://r.test/" "curl/8.5"
+```
+
+The client is the one `trusted_proxies` say, the time UTC, the size the
+bytes sent (head and body, as the JSON line's `bytes`), `"` `\` and bytes
+that are not printable written `\xHH`, `-` for what is missing. An
+`otlp://` destination takes JSON lines only (their fields become its
+attributes); `fields=` and `format=` are for `http` listeners.
+
 A route chooses its share: `log off` writes no line for it (a health check
 polled every second), `log sample=5%` one in twenty. Metrics count every
 request either way. Workers never write files or wait for the network: they pass lines

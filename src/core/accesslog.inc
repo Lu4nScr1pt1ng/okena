@@ -542,6 +542,13 @@ alog_exchange:
 	lea	rdi,[g_alog_line]
 	mov	[rdi],dl
 	inc	rdi
+	call	alf_format			; format=combined, common: an NCSA line
+	test	eax,eax
+	jz	.json
+	call	alf_clf
+	call	.append
+	jmp	.span
+.json:
 	memit '{"time":"'
 	call	alog_fmt_time
 	mov	byte [rdi],'"'
@@ -717,6 +724,7 @@ alog_exchange:
 	call	alx_fields			; user_agent, referer, tls, upstream_ms, bytes_in
 	call	ppt_log				; "proxy": a PROXY header's TLVs
 	call	ja4_log				; "ja4": the client's TLS fingerprint
+	call	alf_fields			; fields= (alf.inc)
 .retried:
 	test	dword [r15+H_FLAGS],HX_RETRIED
 	jz	@f

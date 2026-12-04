@@ -171,6 +171,11 @@ macro plan_regions action
 	action g_fl_key, 64
 	action g_ls_l4log, MAX_LISTENERS
 	action g_ls_rate, MAX_LISTENERS * 8
+	action g_ls_alf, MAX_LISTENERS * 4
+	action g_ls_alfmt, MAX_LISTENERS
+	action g_plan_alf, 4
+	action g_plan_alfs, 4
+	action g_alf, AF_SIZE * MAX_ALF, g_plan_alf, AF_SIZE
 	action g_ls_rafter, MAX_LISTENERS * 4
 	action g_ls_rcap, MAX_LISTENERS * 8
 	action g_plan_jreq, 4

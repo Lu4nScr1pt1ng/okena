@@ -214,6 +214,8 @@ SUITES = [
     ("response rewrite epoll", ["tests/gateway/resprw.py", "epoll"]),
     ("alog fields io_uring", ["tests/gateway/alogx.py", "io_uring"]),
     ("alog fields epoll", ["tests/gateway/alogx.py", "epoll"]),
+    ("alog format io_uring", ["tests/gateway/alogfmt.py", "io_uring"]),
+    ("alog format epoll", ["tests/gateway/alogfmt.py", "epoll"]),
     ("host rewrite io_uring", ["tests/gateway/hostrw.py", "io_uring"]),
     ("host rewrite epoll", ["tests/gateway/hostrw.py", "epoll"]),
     ("fault io_uring", ["tests/gateway/fault.py", "io_uring"]),

@@ -439,6 +439,7 @@ sessions_init:
 	call	alx_worker_init
 	test	eax,eax
 	js	.done
+	call	alf_worker_init			; (access log fields=: alf.inc)
 	call	rlh_worker_init
 	test	eax,eax
 	js	.done

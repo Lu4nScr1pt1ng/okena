@@ -103,6 +103,8 @@ CA_SIZE		:= CA_SLICE + 8
 CST_MISS	:= 1
 CST_BYPASS	:= 2				; for one person (Cookie, Authorization), a range
 CST_METHOD	:= 3
+CST_STORED	:= 4				; (cache_finish, for the access log: alf.inc)
+CST_HIT		:= 5
 HB_CST		:= HB_CPOSB			; (a hit's field: a request that goes on has none)
 
 ; HB_CW, once a request goes on to the backend: a stale copy kept for it, should the
@@ -1836,6 +1838,8 @@ cache_status_emit:
 	test	edx,SF_CFILL
 	jz	.eol
 	memit_x '; stored'
+	mov	rax,[r15+H_BUF]			; (and the access log says so: alf.inc)
+	mov	dword [rax+HB_CST],CST_STORED
 .eol:
 	memit_x 13,10
 .none:
@@ -3787,6 +3791,17 @@ cache_finish:
 	call	zip_done
 	sess_ptr
 	mov	ecx,[rax+S_FLAGS]
+@@:
+	test	ecx,SF_CACHED or SF_CFILL
+	jz	@f
+	push	rdx				; what it was, for the access log (alf.inc)
+	mov	rdx,[r15+H_BUF]
+	mov	dword [rdx+HB_CST],CST_HIT
+	test	ecx,SF_CACHED
+	jnz	.verdict
+	mov	dword [rdx+HB_CST],CST_STORED
+.verdict:
+	pop	rdx
 @@:
 	test	ecx,SF_CACHED or SF_CFILL or SF_FILE
 	jz	.none

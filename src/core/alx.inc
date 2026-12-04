@@ -116,6 +116,7 @@ alx_h3:
 ; ebx = session, r15 = record, g_hm = its request: User-Agent, Referer and
 ; the head's length kept; the rest starts over. Keeps rbx, r12-r15.
 alx_request:
+	call	alf_request			; (fields= of one's choosing: alf.inc)
 	call	alx_rec
 	jz	.out
 	push	r12
@@ -200,6 +201,7 @@ alx_body:
 ; ebx = session: the backend's final head is in. Keeps all (eax is the
 ; status where it is called).
 alx_resp_head:
+	call	alf_response			; (response_header: fields)
 	push	rax
 	call	alx_rec
 	jz	.out

@@ -1283,9 +1283,16 @@ tests on both engines, routes that do not use an item unchanged.
    session keeps the address only).
 2. Access logs of one's choosing: `fields=` adds request and response
    headers, cookies, query parameters, the authenticated user, the cache
-   status, the protocol, SNI and cipher to the JSON line;
+   status, the protocol, SNI, country and ASN to the JSON line;
    `format=combined|common` writes the NCSA lines GoAccess, fail2ban and
-   AWStats read. The JSON line's `request_id` documented.
+   AWStats read. The JSON line's `request_id` documented. **Done
+   2026-12-04** (src/core/alf.inc, tests/gateway/alogfmt.py): a
+   listener's list compiled once (g_alf, g_ls_alf); request values kept as
+   its head is parsed (alx_request), the backend's fields as its head
+   comes (alx_resp_head), in a table of 4 KiB records mapped only when some
+   listener keeps values; the cache's verdict noted on its buffers
+   (cache_status_emit, cache_finish); NCSA lines built from the JSON
+   line's own copies. The TLS cipher left out (the version is there).
 3. Richer `match`: negation (`!NAME=VALUE`), the server name (`tls.sni=`),
    and the claims of a verified JWT (`jwt.CLAIM=`).
 4. WebSocket over HTTP/3 (RFC 9220): extended CONNECT with `:protocol
