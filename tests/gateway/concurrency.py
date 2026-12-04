@@ -111,9 +111,12 @@ http 127.0.0.1:{LA} {{ route /* {{ to pool a }} }}
         ts = [threading.Thread(target=client, daemon=True) for _ in range(20)]
         for t in ts:
             t.start()
-        time.sleep(1.5)
+        t2 = time.time()                 # (1.5 s of it, or until 40 came back on a loaded host: 6 s at most)
+        while time.time() - t2 < 6 and (time.time() - t2 < 1.5 or len(res) < 40):
+            time.sleep(0.05)
         quick = [s for (_, s) in res]
-        check("adaptive, a quick backend under 20 at a time: nothing shed", quick and all(s == 200 for s in quick), quick.count(503))
+        check("adaptive, a quick backend under 20 at a time: nothing shed", quick and all(s == 200 for s in quick),
+              {s: quick.count(s) for s in set(quick)})
         # the backend slows down: 0.25 s is past four times its usual even on a
         # host loaded by the other suites (a slow Python answer is ~50 ms then),
         # so the gradient is at its floor and the limit halves each second
