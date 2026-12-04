@@ -52,6 +52,7 @@ end rodata
 
 ; At start, before the filters: the pipe.
 alog_pipe_init:
+	call	pow_key_init			; (the challenge's key: pow.inc)
 	lea	rdi,[g_seed]			; (also: 8 random bytes for every worker)
 	mov	esi,8
 	xor	edx,edx

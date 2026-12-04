@@ -269,6 +269,8 @@ macro plan_regions action
 	action g_plan_od, OC_SIZE * OD_CFGS
 	action g_signed, SU_SIZE * MAX_SIGNED, g_plan_signed, SU_SIZE
 	action g_plan_signed, 4
+	action g_pow, PW_SIZE * MAX_POW, g_plan_pow, PW_SIZE
+	action g_plan_pow, 4
 	action g_plan_fleet_sa, 32 * MAX_FLEET
 	action g_plan_fleet_sl, 4 * MAX_FLEET
 	action g_plan_fleet_tx, 8 * MAX_FLEET

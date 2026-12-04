@@ -1353,6 +1353,11 @@ http_request:
 	jnz	cors_preflight
 	h_rec
 .no_cors:
+	cmp	dword [g_acts+rdx+RA_POW],0	; challenge: the client's work shown (pow.inc)
+	je	.no_pow
+	call	pow_check
+	jc	http_redirect			; (rdx: its page, or the 204 with the pass)
+.no_pow:
 	mov	eax,[g_acts+rdx+RA_SIGNED]	; signed_urls: a link the origin signed
 	test	eax,eax
 	jz	.no_signed
@@ -5355,6 +5360,7 @@ http_redirect:
 	pop	r13
 @@:
 	call	cors_emit
+	call	pow_emit			; (challenge: its cookie)
 	cmp	dword [r12+RA_RBLEN],0
 	je	.no_body
 	memit_hot 'Content-Type: '		; `respond CODE BODY [type=]`

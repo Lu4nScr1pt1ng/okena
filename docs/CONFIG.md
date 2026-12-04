@@ -1483,6 +1483,34 @@ room left for a new key, okena answers 503 rather than drop a key before its
 `ttl`. It is sized once: a reload keeps it (and its size); a restart or
 `okena upgrade` makes it anew, empty.
 
+### Challenge: a proof of work for bots
+
+```nginx
+route /* {
+    challenge                          # difficulty=16 (bits) ttl=1h by default
+    to pool site
+}
+route /api/* {
+    match client.asn=14061,16509 { challenge difficulty=18 }   # only from clouds
+    match !header:accept-language { challenge }               # or from what no browser sends
+    to pool api
+}
+```
+
+A client without a pass gets a small 403 page, and a seed in a cookie. Its
+script finds a nonce for which SHA-256 of `SEED.NONCE` starts with as many
+zero bits as `difficulty=` says, sends it on the same URL, gets the pass in a
+cookie (`okena_pow`, for `ttl=`, from a minute to 30 days) and loads the page
+again: a fraction of a second for a person at 16 bits (each bit more doubles
+it), a cost per page for a scraper, a wall for a client that runs no
+JavaScript. A pass is the expiry and a MAC of it and the client's address
+(`trusted_proxies` apply), so it is good only from where it was earned, for
+this instance; checking one costs an HMAC, and nothing is kept per client.
+Use it in a `match` block to ask only the requests that look automated (an
+ASN, a country, a JA4, a missing header). Refusals count in
+`okena_http_refused_total{reason="challenge"}`. API clients can't solve it:
+keep it off the routes they use, or pick them out with `match`.
+
 ### Signed URLs
 
 ```nginx

@@ -1324,7 +1324,15 @@ tests on both engines, routes that do not use an item unchanged.
    secret) and Hetzner (its DNS moved to the Cloud API; not checked).
 6. A proof-of-work challenge for bots and scrapers: `challenge` on a route
    (or a `match` block: by ASN, country, JA4), a page whose script finds a
-   nonce, a signed cookie that lets the client through after.
+   nonce, a signed cookie that lets the client through after. **Done
+   2026-12-04** (src/gw/pow.inc, tests/gateway/challenge.py): seeds and
+   passes are an expiry and an HMAC-SHA256 of it and the client's address
+   under a key the supervisor draws at start; the page and the 204 that
+   hands the pass over are actions of their own (okena's `respond` path,
+   pow_emit adding the Set-Cookie); the page's SHA-256 is plain JavaScript
+   (crypto.subtle is missing on plain HTTP), checked by running it in node.
+   Found on the way: a route with `signed_urls` and nothing else that makes
+   an action (only `to`) never checked signatures; it does now.
 7. Transparent proxying: a `tcp` listener taking connections redirected by
    iptables/nftables (`SO_ORIGINAL_DST`) or TPROXY, and sending them to
    their original destination, for sidecars and middleboxes.

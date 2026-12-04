@@ -1806,6 +1806,9 @@ compile_route_action:
 	lea	rcx,[dir_table + D_SIZE*DIR_HANDLER]
 	cmp	rax,rcx
 	je	@f
+	lea	rcx,[dir_table + D_SIZE*DIR_CHALLENGE]
+	cmp	rax,rcx
+	je	@f
 	lea	rcx,[dir_table + D_SIZE*DIR_SIGNED]	; (a route of signed_urls alone too)
 	cmp	rax,rcx
 	je	@f
@@ -2245,6 +2248,18 @@ compile_route_action:
 	pop	rbx
 	pop	r12
 .no_signed:
+	mov	rdi,r12				; challenge: proof of work first (pow.inc)
+	mov	ecx,DIR_CHALLENGE
+	call	find_child
+	test	rax,rax
+	jz	.no_pow
+	push	r12
+	push	rbx
+	mov	rbx,rax
+	call	pow_compile
+	pop	rbx
+	pop	r12
+.no_pow:
 	mov	rdi,r12				; php ROOT: a files entry that picks PHP's
 	mov	ecx,DIR_PHP			; scripts (fastcgi.inc)
 	call	find_child

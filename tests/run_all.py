@@ -222,6 +222,8 @@ SUITES = [
     ("h3 websocket epoll", ["tests/h3/websocket.py", "epoll"]),
     ("acmedns io_uring", ["tests/gateway/acmedns.py", "io_uring"]),
     ("acmedns epoll", ["tests/gateway/acmedns.py", "epoll"]),
+    ("challenge io_uring", ["tests/gateway/challenge.py", "io_uring"]),
+    ("challenge epoll", ["tests/gateway/challenge.py", "epoll"]),
     ("host rewrite io_uring", ["tests/gateway/hostrw.py", "io_uring"]),
     ("host rewrite epoll", ["tests/gateway/hostrw.py", "epoll"]),
     ("fault io_uring", ["tests/gateway/fault.py", "io_uring"]),
