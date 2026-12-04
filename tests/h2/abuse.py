@@ -92,14 +92,18 @@ def frames(data):
     out, i = [], 0
     while i + 9 <= len(data):
         n = int.from_bytes(data[i:i + 3], "big")
+        if i + 9 + n > len(data):
+            break                                       # (not all here yet)
         out.append((data[i + 3], data[i + 4], int.from_bytes(data[i + 5:i + 9], "big") & 0x7FFFFFFF, data[i + 9:i + 9 + n]))
         i += 9 + n
     return out
 
 
-def go(data, wait=1.0):
+def go(data, wait=1.0, until=None):
+    """what came back, read until `wait` of silence, or until the streams in
+    `until` all have their status (within 5 s: a backend under load is slow)"""
     k = socket.create_connection(("127.0.0.1", L))
-    k.settimeout(wait)
+    k.settimeout(5.0 if until else wait)
     try:
         k.sendall(data)
     except OSError:
@@ -111,6 +115,8 @@ def go(data, wait=1.0):
             if not x:
                 break
             out += x
+            if until and set(until) <= {sid for t, f, sid, pl in frames(out) if t == 1}:
+                break
     except (socket.timeout, OSError):
         pass
     k.close()
@@ -142,7 +148,7 @@ def main():
                 break
             except OSError:
                 time.sleep(0.05)
-        r = go(BASE_IN + fr(1, 5, 1, hdrs()))
+        r = go(BASE_IN + fr(1, 5, 1, hdrs()), until=(1,))
         check("a request: 200", r["status"] == {1: "200"}, r)
         for name, data in (("SETTINGS", SETTINGS * 20000), ("empty DATA", fr(1, 4, 1, hdrs("/", "POST")) + fr(0, 0, 1) * 20000),
                            ("PRIORITY", fr(2, 0, 3, b"\0\0\0\0\x10") * 20000),
@@ -153,20 +159,20 @@ def main():
         check("RST_STREAM on an idle stream: GOAWAY PROTOCOL_ERROR", r["goaway"] == [1], r)
         r = go(BASE_IN + b"".join(fr(1, 4, i, hdrs("/", "POST")) for i in range(1, 221, 2)))
         check("past 100 streams at once: REFUSED_STREAM for the rest", (201, 7) in r["rst"] and (199, 7) not in r["rst"], r["rst"][:4])
-        r = go(BASE_IN + fr(1, 5, 1, hdrs(extra=BIG)) + fr(1, 5, 3, hdrs()))
+        r = go(BASE_IN + fr(1, 5, 1, hdrs(extra=BIG)) + fr(1, 5, 3, hdrs()), until=(1, 3))
         check("a head past 16 KiB: 431 for that stream, the next served", r["status"] == {1: "431", 3: "200"} and not r["goaway"], r)
         enc = hpack.Encoder()
         big = hdrs(extra=BIG + [("x-keep", "kept")], enc=enc)
         after = hdrs(extra=[("x-keep", "kept")], enc=enc)    # refers to what the refused block inserted
-        r = go(BASE_IN + fr(1, 5, 1, big) + fr(1, 5, 3, after))
+        r = go(BASE_IN + fr(1, 5, 1, big) + fr(1, 5, 3, after), until=(1, 3))
         check("  the HPACK table stays the client's", r["status"] == {1: "431", 3: "200"} and not r["goaway"], r)
-        r = go(BASE_IN + fr(1, 4, 1, hdrs("/", "POST", extra=BIG)) + fr(0, 1, 1, b"body") + fr(1, 5, 3, hdrs()))
+        r = go(BASE_IN + fr(1, 4, 1, hdrs("/", "POST", extra=BIG)) + fr(0, 1, 1, b"body") + fr(1, 5, 3, hdrs()), until=(1, 3))
         check("  one that meant to send a body: 431, then RST_STREAM NO_ERROR", r["status"].get(1) == "431"
               and (1, 0) in r["rst"] and r["status"].get(3) == "200", r)
         enc = hpack.Encoder()
         one = hdrs(extra=[("x-big", "a" * 3000)], enc=enc)
         refs = hdrs(extra=[("x-big", "a" * 3000)] * 200, enc=enc)
-        r = go(BASE_IN + fr(1, 5, 1, one) + fr(1, 5, 3, refs) + fr(1, 5, 5, hdrs(enc=enc)))
+        r = go(BASE_IN + fr(1, 5, 1, one) + fr(1, 5, 3, refs) + fr(1, 5, 5, hdrs(enc=enc)), until=(1, 3, 5))
         check("200 references to a 3 KB entry: 431, nothing else", r["status"] == {1: "200", 3: "431", 5: "200"} and not r["goaway"], r)
         # a 4000-byte name, then 2-byte insertions that each copy it: a bomb
         name = b"n" * 4000
@@ -182,7 +188,7 @@ def main():
             time.sleep(0.05)
         k.close()
         check("a stream that gets no window for body_idle: let go, its backend too", DROPPED and DROPPED[0] < 4, DROPPED)
-        r = go(BASE_IN + fr(1, 5, 1, hdrs()))
+        r = go(BASE_IN + fr(1, 5, 1, hdrs()), until=(1,))
         check("still serving", r["status"] == {1: "200"}, r)
     finally:
         p.terminate()
