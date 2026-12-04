@@ -119,11 +119,16 @@ def main():
         check("percent=50: about half wait", 15 <= n <= 45, str(n))
         with ThreadPoolExecutor(2) as ex:			# a shorter wait behind a longer one
             t0 = time.time()
-            ex.submit(get, "/slow")
+            slow = ex.submit(lambda: (get("/slow"), time.time())[1])
             time.sleep(0.02)
             get("/short")
-            dt = time.time() - t0
-        check("  a shorter wait after a longer one: its own", 0.05 < dt < 0.17, f"{dt:.3f}")
+            done = time.time()
+            dt = done - t0
+            slow_done = slow.result()
+        # (its own: done before the longer one, which a wait held behind it could
+        # not be; not a bound in ms, which a host loaded by the other suites breaks)
+        check("  a shorter wait after a longer one: its own", 0.05 < dt and done < slow_done,
+              f"{dt:.3f} {slow_done - t0:.3f}")
         for proto in ("h1", "h2", "h3"):			# parsed again: each way a request comes
             r = subprocess.run(["timeout", "10", str(BIN), "bench", f"https://127.0.0.1:{TLS}/", f"proto={proto}",
                                 "conns=2", "duration=1s", "warmup=0s", "workers=1", "format=kv"],
