@@ -97,7 +97,13 @@ CA_SIE		:= CA_NOHOST + 12		; d: stale-if-error=, seconds
 CA_Q		:= CA_NOHOST + 16		; (name q, length q) * CA_QMAX
 CA_QMAX		:= 8
 CA_SLICE	:= CA_Q + 16 * CA_QMAX		; d: slice=, bytes (slice.inc), 0 none
-CA_SIZE		:= CA_SLICE + 8
+CA_KN		:= CA_SLICE + 4			; d: key= entries (cachecond.inc)
+CA_BN		:= CA_SLICE + 8			; d: bypass=
+CA_NN		:= CA_SLICE + 12		; d: no_store=
+CA_K		:= CA_SLICE + 16		; CC_* * CC_MAX each
+CA_B		:= CA_K + 16 * 4
+CA_NS		:= CA_B + 16 * 4
+CA_SIZE		:= CA_NS + 16 * 4
 
 ; HB_CST: what the cache made of a request that went to the backend (Cache-Status)
 CST_MISS	:= 1
@@ -118,6 +124,7 @@ CW_IDX		:= CW_SIEOK - 1			; the entry
 MAX_CACHES	:= 16384
 
 bss
+	g_c_byp		dd ?			; this request: bypass= (cachecond.inc)
 	align 8
 	g_caches:	rb CA_SIZE * MAX_CACHES
 	g_plan_caches	dd ?
@@ -702,6 +709,21 @@ ck_make:
 	call	.field
 	jmp	.vary
 .done:
+	mov	ebx,[r12+CA_KN]			; key=: those values too (cachecond.inc)
+	lea	r13,[r12+CA_K]
+.keyed:
+	test	ebx,ebx
+	jz	.keys_done
+	dec	ebx
+	push	r9
+	mov	r9,r13
+	call	cc_value
+	pop	r9
+	mov	edx,ecx
+	call	.field
+	add	r13,CQ_SIZE
+	jmp	.keyed
+.keys_done:
 	lea	rdi,[g_ck_sha]
 	lea	rsi,[g_ck]
 	call	sha256_final
@@ -861,6 +883,17 @@ cache_check:
 	cmp	eax,'GET'
 	jne	.o_method
 .method:
+	lea	r9,[r12+CA_NS]			; no_store=: not looked for, not kept
+	mov	edx,[r12+CA_NN]
+	call	cc_any
+	jc	.o_bypass
+	mov	dword [g_c_byp],0		; bypass=: not looked for, kept
+	lea	r9,[r12+CA_B]
+	mov	edx,[r12+CA_BN]
+	call	cc_any
+	jnc	@f
+	mov	dword [g_c_byp],1
+@@:
 	; a Range: a hit answers it (206); a miss goes on as it is, and fills nothing
 	mov	dword [g_c_rk],0
 	has_field 'range'
@@ -926,6 +959,11 @@ cache_check:
 	mov	dword [rax+HB_CW],0
 	call	qs_clock
 	call	ce_find
+	cmp	dword [g_c_byp],0		; bypass=: what is kept is not read; the
+	je	@f				; answer takes its place
+	mov	dword [g_cf_r],NIL
+	jmp	.no_disk
+@@:
 	mov	eax,[g_cf_r]
 	cmp	eax,NIL
 	je	.no_entry
@@ -4169,6 +4207,7 @@ compile_cache:
 	cmp	rcx,r9
 	jb	.name
 .done:
+	call	cache_cond_compile		; key=, bypass=, no_store= (cachecond.inc)
 	pop	r14
 	pop	r13
 	ret

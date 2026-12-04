@@ -149,6 +149,7 @@ include 'core/mpush.inc'
 include 'core/modules.inc'
 include 'http/ws.inc'		; (WebSocket answered by a module)
 include 'gw/cache.inc'
+include 'gw/cachecond.inc'
 include 'gw/match.inc'
 include 'gw/pow.inc'
 include 'http/hvars.inc'

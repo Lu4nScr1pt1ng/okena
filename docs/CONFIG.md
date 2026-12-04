@@ -1701,6 +1701,9 @@ backend request; the others wait for it (5 s at most).
 | `max=SIZE` | the largest answer kept (1 MiB) |
 | `slice=4MiB` | keep large objects in slices fetched with Range requests (video, downloads) |
 | `shared=on` | cache even requests with Cookie or Authorization: the answer is the same for everyone |
+| `key=cookie:lang,header:x-tenant` | those values in the key too (up to 4; `cookie:`, `header:`, `query:`) |
+| `bypass=cookie:preview,query:fresh` | a request that has one of them (not empty) goes to the backend without looking; its answer is kept for the others (nginx's `proxy_cache_bypass`) |
+| `no_store=header:x-debug` | such a request goes to the backend and nothing kept changes (`Cache-Status` says bypass; nginx's `proxy_no_cache`) |
 
 What is cached: GET answers of 200, 301, 308, 404 and 410 whose end is known
 (a `Content-Length` or chunked).

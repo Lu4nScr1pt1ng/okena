@@ -1449,7 +1449,13 @@ engines, routes that do not use an item unchanged.
 5. Cache conditions: `cache ... bypass=cookie:NAME,header:NAME` (fetched
    fresh, still stored), `no_store=` (not stored), and `key=` fields beyond
    `vary` (nginx's `proxy_cache_bypass`, `proxy_no_cache`,
-   `proxy_cache_key`).
+   `proxy_cache_key`). **Done 2026-12-04** (src/gw/cachecond.inc,
+   tests/gateway/cachecond.py): `key=`, `bypass=`, `no_store=`, each up to
+   4 of cookie:/header:/query:; key= values hashed after vary='s in
+   ck_make; no_store= goes the way a Cookie does (CST_BYPASS); bypass=
+   finds no entry (the miss of a Vary that differs: its answer takes the
+   old one's place). As the cache is, a request with a Cookie stays away
+   unless shared=on.
 6. `map`: a table, inline or from a file, from one value (host, header,
    cookie, path, client) to another, read as `${map.NAME}` in headers,
    limit keys and `match` (nginx's `map`, HAProxy's map files).
