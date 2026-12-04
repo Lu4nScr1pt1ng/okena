@@ -1394,6 +1394,10 @@ reap_workers:
 	call	kill_reap
 	mov	edi,[g_admin_pid]
 	call	kill_reap
+	mov	edi,[g_ad_lpid]			; the addons: told to stop, waited for (the
+	mov	esi,SIGTERM			; launcher gives them 2 s, then kills them):
+	mov	ecx,600				; what they keep is written before a new
+	call	signal_reap			; okena starts them again (3 s at most)
 	call	vrrp_finish			; the address given up, for another to take
 	call	keeper_finish			; the store left whole: it may outlive a reboot
 	call	logger_finish			; what the workers logged last
@@ -1413,15 +1417,28 @@ reap_workers:
 ; cannot be held off; the wait is bounded all the same (a second). Keeps
 ; rbx, rbp, r12-r15.
 kill_reap:
+	mov	esi,SIGKILL
+	mov	ecx,200				; (at most a second: 200 x 5 ms)
+; edi = a process (0 none), esi = a signal, ecx = 5 ms waits at most: sent,
+; and waited for; past the waits, killed. Keeps rbx, rbp, r12-r15.
+signal_reap:
 	test	edi,edi
-	jz	.out
+	jz	.none
 	push	rbx
 	push	r12
 	mov	r12d,edi
-	mov	esi,SIGKILL
+	mov	ebx,ecx
+	push	rsi
 	mov	eax,SYS_kill
 	syscall
-	mov	ebx,200				; (at most a second: 200 x 5 ms)
+	pop	rsi
+	cmp	esi,SIGKILL
+	je	@f
+	push	rsi				; (another signal: SIGKILL if it outstays its waits)
+	jmp	.waited
+@@:
+	push	0
+.waited:
 	sub	rsp,152				; a siginfo_t, then a timespec
 .wait:
 	mov	qword [rsp+SI_PID],0
@@ -1437,7 +1454,7 @@ kill_reap:
 	cmp	dword [rsp+SI_PID],0
 	jne	.done
 	dec	ebx
-	jz	.done
+	jz	.late
 	mov	qword [rsp+136],0
 	mov	qword [rsp+144],5000000
 	lea	rdi,[rsp+136]
@@ -1445,11 +1462,21 @@ kill_reap:
 	mov	eax,SYS_nanosleep
 	syscall
 	jmp	.wait
+.late:
+	cmp	qword [rsp+152],0		; asked with another signal: killed now,
+	je	.done				; and waited for once more
+	mov	qword [rsp+152],0
+	mov	edi,r12d
+	mov	esi,SIGKILL
+	mov	eax,SYS_kill
+	syscall
+	mov	ebx,200
+	jmp	.wait
 .done:
-	add	rsp,152
+	add	rsp,160
 	pop	r12
 	pop	rbx
-.out:
+.none:
 	ret
 
 ; First TERM/INT: ask workers to drain. A second one forces them down.
