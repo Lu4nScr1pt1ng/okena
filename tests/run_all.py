@@ -220,6 +220,8 @@ SUITES = [
     ("matchx epoll", ["tests/gateway/matchx.py", "epoll"]),
     ("h3 websocket io_uring", ["tests/h3/websocket.py", "io_uring"]),
     ("h3 websocket epoll", ["tests/h3/websocket.py", "epoll"]),
+    ("acmedns io_uring", ["tests/gateway/acmedns.py", "io_uring"]),
+    ("acmedns epoll", ["tests/gateway/acmedns.py", "epoll"]),
     ("host rewrite io_uring", ["tests/gateway/hostrw.py", "io_uring"]),
     ("host rewrite epoll", ["tests/gateway/hostrw.py", "epoll"]),
     ("fault io_uring", ["tests/gateway/fault.py", "io_uring"]),

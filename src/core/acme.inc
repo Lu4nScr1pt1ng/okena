@@ -901,15 +901,17 @@ compile_acme_dns:
 	jmp	compile_acme_route53
 .not_r53:
 	cmp	dword [rsi],'rfc2'
-	jne	.bad
+	jne	.x
 	cmp	word [rsi+4],'13'
 	jne	.bad
 	cmp	byte [rsi+6],'6'
 	jne	.bad
 	jmp	compile_acme_rfc2136
+.x:
+	jmp	compile_acme_dnsx		; (the others: acmedns.inc)
 @@:
 	cmp	dword [rax+A_VLEN],10
-	jne	.bad
+	jne	.x
 	mov	rdx,'cloudfla'
 	cmp	[rsi],rdx
 	jne	.bad
@@ -1046,7 +1048,7 @@ compile_acme_dns:
 	jmp	exit_process
 .bad:
 	call	log_begin
-	out_lit 'acme challenge=dns-01 takes dns=cloudflare and dns_token=FILE, and, if wanted, dns_api=https://URL, dns_wait= (10 min at most) and dns_trust=FILE'
+	out_lit 'acme challenge=dns-01 takes dns=cloudflare and dns_token=FILE (or another dns=: route53, rfc2136, digitalocean, gandi, desec, porkbun, acme-dns, httpreq), and, if wanted, dns_api=https://URL, dns_wait= (10 min at most) and dns_trust=FILE'
 	call	log_end
 	mov	edi,EXIT_CONFIG
 	jmp	exit_process
@@ -3638,6 +3640,11 @@ acme_poll:
 dns_request:
 	mov	dword [g_ac_dns],1
 	mov	[g_ac_meth],r9
+	cmp	dword [g_plan_acme+ACM_DNS],DX_DO
+	jb	@f
+	call	dx_header			; (the others' ways: acmedns.inc)
+	jmp	.send
+@@:
 	cmp	dword [g_plan_acme+ACM_DNS],3
 	jne	.bearer
 	push	rsi
@@ -3762,6 +3769,8 @@ dns_result_id:
 ; made (its zone found: the name, then each parent, the first the account
 ; holds), kept in g_ac_dzone/g_ac_did. CF: failed (g_ac_why).
 dns_create:
+	cmp	dword [g_plan_acme+ACM_DNS],DX_DO
+	jae	dx_create
 	cmp	dword [g_plan_acme+ACM_DNS],2
 	je	rfc_create
 	cmp	dword [g_plan_acme+ACM_DNS],3
@@ -5041,6 +5050,11 @@ dns_clean:
 	jae	.done
 	cmp	dword [g_ac_didl+r12*4],0
 	je	.next
+	cmp	dword [g_plan_acme+ACM_DNS],DX_DO
+	jb	@f
+	call	dx_clean			; (acmedns.inc)
+	jmp	.next
+@@:
 	cmp	dword [g_plan_acme+ACM_DNS],3
 	jne	@f
 	call	r53_remove

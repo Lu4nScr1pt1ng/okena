@@ -1314,7 +1314,14 @@ tests on both engines, routes that do not use an item unchanged.
    h3s_copy so MAX_STREAM_DATA moves as they drain.
 5. More DNS-01 providers: acme-dns, a generic HTTP hook (lego's httpreq
    protocol), DigitalOcean, Hetzner, Gandi, deSEC, Porkbun, Google Cloud
-   DNS, Azure DNS.
+   DNS, Azure DNS. **Done 2026-12-04**, as far as APIs could be checked
+   (src/core/acmedns.inc, tests/gateway/acmedns.py): acme-dns, httpreq,
+   DigitalOcean, Gandi, deSEC, Porkbun, through the ACME process's own
+   HTTPS client (dns_request): the zone from the name up, records by id
+   or record sets holding a wildcard's and its parent's values together,
+   removed after. Left to httpreq: Google Cloud DNS and Azure (an OAuth
+   token each, signed with a service account's RSA key or a client
+   secret) and Hetzner (its DNS moved to the Cloud API; not checked).
 6. A proof-of-work challenge for bots and scrapers: `challenge` on a route
    (or a `match` block: by ASN, country, JA4), a page whose script finds a
    nonce, a signed cookie that lets the client through after.

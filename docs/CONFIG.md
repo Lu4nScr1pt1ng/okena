@@ -539,6 +539,12 @@ okena { acme /var/lib/okena/acme ca=https://acme-v02.api.letsencrypt.org/directo
 | `cloudflare` | `dns_token=FILE`: an API token with Zone.DNS edit | `dns_api=` for another endpoint |
 | `rfc2136` | `dns_server=HOST:PORT dns_key=FILE`, the key as `nsupdate -y` takes it | BIND, Knot, PowerDNS; TSIG HMAC-SHA256 over TCP |
 | `route53` | `dns_key=FILE`: `ACCESS_KEY_ID:SECRET[:SESSION_TOKEN]` | needs ListHostedZonesByName, ChangeResourceRecordSets, GetChange |
+| `digitalocean` | `dns_token=FILE`: a token with domain write | |
+| `gandi` | `dns_token=FILE`: a personal access token (LiveDNS) | a wildcard and its parent share one record set: both values go in it |
+| `desec` | `dns_token=FILE` | records at deSEC's least TTL (3600 s); `dns_wait` 60 s by default |
+| `porkbun` | `dns_key=FILE`: `APIKEY:SECRETKEY` | API access on for the domain |
+| `acme-dns` | `dns_api=URL dns_key=FILE`: the JSON its `/register` answered | each `_acme-challenge.NAME` a CNAME to that account's `fulldomain`; it keeps two values, so one account proves a name and its wildcard |
+| `httpreq` | `dns_api=URL`, and `dns_key=FILE` with `USER:PASSWORD` if it asks | lego's protocol: `POST URL/present` and `URL/cleanup` with `{"fqdn":"_acme-challenge.NAME.","value":"..."}`; a small hook of yours reaches any DNS (Google Cloud DNS, Azure, Hetzner...) |
 
 `dns_wait=` (20 s by default) is how long to wait for the record to spread,
 and `dns_trust=FILE` the provider API's CA, when it isn't a public one.
