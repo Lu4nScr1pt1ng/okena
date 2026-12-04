@@ -1458,7 +1458,14 @@ engines, routes that do not use an item unchanged.
    unless shared=on.
 6. `map`: a table, inline or from a file, from one value (host, header,
    cookie, path, client) to another, read as `${map.NAME}` in headers,
-   limit keys and `match` (nginx's `map`, HAProxy's map files).
+   limit keys and `match` (nginx's `map`, HAProxy's map files). **Done 2026-12-04**
+   (src/gw/map.inc, tests/gateway/map.py): `map NAME ${SOURCE} [file=]
+   [default=] [KEY=VALUE...]` at the top; exact keys in an open-addressing
+   table built at load (FNV-1a, case aside), *.suffix and prefix* scanned in
+   order, CIDRs for ${client.ip} by the longest range; read as ${map.NAME}
+   (any header value, redirect) and `match map.NAME=`. Not as a limit key:
+   `header set` runs after limits, and `key=header:` covers what a map
+   would add there.
 7. STARTTLS on `tcp` listeners: TLS terminated after PostgreSQL's
    SSLRequest and SMTP's, IMAP's and POP3's STARTTLS, so those servers get
    okena's certificates and ACME like any other.

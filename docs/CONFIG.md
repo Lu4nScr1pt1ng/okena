@@ -1272,6 +1272,24 @@ listener; a route's are tried first, and the first that applies is used.
   when the response comes); everything else it can, on okena's own answers too.
   A value that grows past the room of the head (a long field copied three
   times) makes a 502, never a write past it.
+* **Maps.** `map NAME ${SOURCE} ...` at the top of the file makes
+  `${map.NAME}` (and `match map.NAME=VALUE`) from one value of the request,
+  as nginx's `map` and `geo` and HAProxy's map files do:
+
+  ```nginx
+  map tenant ${host} file=/etc/okena/tenants.map default=public
+  map office ${client.ip} 10.0.0.0/8=corp 10.1.0.0/16=lab default=remote
+  map channel ${cookie.beta} on=beta yes=beta
+  route /* { header set x-tenant ${map.tenant}; to pool app }
+  ```
+
+  The file holds `KEY VALUE` lines (`#` comments, a `default VALUE` line);
+  `KEY=VALUE` after SOURCE adds to it. A key is a value exactly (one lookup
+  however many, 64K in all), `*.example.com` (that name and the names under
+  it) or `prefix*` (the first that fits, in their order), or, when SOURCE is
+  `${client.ip}`, a CIDR (the longest that holds). Keys are compared without
+  case; what fits none gets the default, empty when there is none. SOURCE is
+  any variable of the table above, but another map.
 * Names okena owns can't be changed: `host`, framing, hop-by-hop fields,
   `x-forwarded-*`, `forwarded`, `x-request-id`. Values can't contain CR, LF or
   NUL.

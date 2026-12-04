@@ -40,7 +40,8 @@ HV_COUNTRY	:= 16
 HV_ASN		:= 17
 HV_SNI		:= 18
 HV_TLS		:= 19				; ${tls.version} .. ${tls.client.xfcc}: HV_TLS + CCV_* (ccinfo.inc)
-HV_COUNT	:= HV_TLS + CCV_XFCC + 1
+HV_MAP		:= HV_TLS + CCV_XFCC + 1		; ${map.NAME} (map.inc)
+HV_COUNT	:= HV_MAP + 1
 
 ; (each: its length, the name, its id, 1 when a NAME follows it)
 rodata
@@ -77,6 +78,7 @@ hv_names:
 	db 15,'tls.client.cert',HV_TLS + CCV_CERT,0
 	db 15,'tls.client.xfcc',HV_TLS + CCV_XFCC,0
 	db 6,'proxy.',HV_PROXY,1
+	db 4,'map.',HV_MAP,1
 	db 7,'header.',HV_HEADER,1
 	db 7,'cookie.',HV_COOKIE,1
 	db 6,'query.',HV_QARG,1
@@ -90,6 +92,7 @@ hv_jump:
 	repeat CCV_XFCC + 1
 	dq hv_value.tls
 	end repeat
+	dq hv_value.map
 end rodata
 
 bss
@@ -270,6 +273,11 @@ hvar_check:
 	mov	dword [g_plan_sni],1
 @@:
 	call	hvar_need			; (${tls.*}: ccinfo.inc)
+	cmp	eax,HV_MAP
+	jne	@f
+	call	map_name_known			; (a map the configuration has)
+	jc	.unknown
+@@:
 	test	r14d,r14d			; a response's request text: kept for it
 	jz	.scan
 	cmp	eax,HV_HOST
@@ -440,6 +448,8 @@ hv_value:
 .tls:
 	sub	eax,HV_TLS
 	jmp	cci_value
+.map:
+	jmp	map_value
 .proxy:
 	mov	rsi,r8
 	mov	ecx,r9d

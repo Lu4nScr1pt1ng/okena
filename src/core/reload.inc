@@ -86,6 +86,14 @@ macro plan_regions action
 	action g_plan_bans, 4
 	action g_bans, BR_SIZE * MAX_BANS, g_plan_bans, BR_SIZE
 	action g_plan_sigs, 4
+	action g_plan_maps, 4
+	action g_maps, MQ_SIZE * MAX_MAPS, g_plan_maps, MQ_SIZE
+	action g_plan_mpe, 4
+	action g_mpe, MW_SIZE * MAX_MPE, g_plan_mpe, MW_SIZE
+	action g_plan_mslots, 4
+	action g_map_slots, 4 * MAX_MSLOTS, g_plan_mslots, 4
+	action g_plan_mpc, 4
+	action g_mpc, MWC_SIZE * MAX_MPC, g_plan_mpc, MWC_SIZE
 	action g_sigs, A4_SIZE * MAX_A4, g_plan_sigs, A4_SIZE
 	action g_plan_zone, 4
 	action g_plan_tunpool, 4

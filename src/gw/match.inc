@@ -32,6 +32,7 @@ LK_JA4		:= 11				; `tls.ja4` (ja4.inc)
 LK_SNI		:= 12				; `tls.sni`: the name the TLS client asked for
 LK_JWT		:= 13				; `jwt.CLAIM`: a bearer token's claim (MC_NLEN: its g_jreq line)
 LK_TLSV		:= 14				; `tls.version`, `tls.client.*` (MC_NLEN: its CCV_*, ccinfo.inc)
+LK_MAP		:= 15				; `map.NAME` (MC_NAME/MC_NLEN: the name, map.inc)
 
 MB_RT		:= 0				; d: its variant, in g_mroutes
 MB_CFIRST	:= 4				; d
@@ -131,6 +132,8 @@ mc_holds:
 	je	.jwt
 	cmp	eax,LK_TLSV
 	je	.tlsv
+	cmp	eax,LK_MAP
+	je	.map
 	; client.ip
 	cmp	dword [g_cr_dry],0
 	je	@f
@@ -218,6 +221,14 @@ mc_holds:
 .tlsv:
 	mov	eax,[r12+MC_NLEN]
 	call	cci_value
+	jmp	.compare
+.map:
+	mov	r8,[r12+MC_NAME]
+	mov	r9d,[r12+MC_NLEN]
+	push	r12
+	xor	r12d,r12d			; (the request's side)
+	call	map_value
+	pop	r12
 	jmp	.compare
 .ppt:
 	mov	ecx,[r12+MC_NLEN]
@@ -677,6 +688,19 @@ match_conditions:
 	mov	[rbx+MC_NLEN],eax
 	jmp	.taken
 .not_tlsv:
+	cmp	ecx,4				; map.NAME: a map's value (map.inc)
+	jbe	.not_map
+	cmp	dword [rsi],'map.'
+	jne	.not_map
+	lea	r8,[rsi+4]
+	lea	r9d,[rcx-4]
+	call	map_name_known
+	jc	plan_bad_match
+	mov	dword [rbx+MC_KIND],LK_MAP
+	mov	[rbx+MC_NAME],r8
+	mov	[rbx+MC_NLEN],r9d
+	jmp	.taken
+.not_map:
 	cmp	ecx,7				; proxy.NAME: a PROXY header's TLV (pptlv.inc)
 	jb	.not_ppt
 	cmp	dword [rsi],'prox'

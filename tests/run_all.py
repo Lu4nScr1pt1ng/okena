@@ -408,6 +408,8 @@ SUITES = [
     ("mtls io_uring", ["tests/gateway/mtls.py", "io_uring"]),
     ("mtls epoll", ["tests/gateway/mtls.py", "epoll"]),
     ("mtlsvars io_uring", ["tests/gateway/mtlsvars.py", "io_uring"]),
+    ("map io_uring", ["tests/gateway/map.py", "io_uring"]),
+    ("map epoll", ["tests/gateway/map.py", "epoll"]),
     ("cachecond io_uring", ["tests/gateway/cachecond.py", "io_uring"]),
     ("cachecond epoll", ["tests/gateway/cachecond.py", "epoll"]),
     ("sigv4 io_uring", ["tests/gateway/sigv4.py", "io_uring"]),

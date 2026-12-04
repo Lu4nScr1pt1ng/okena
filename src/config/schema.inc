@@ -201,6 +201,7 @@ keysdef k_tunnel, 'ports', T_ANY, 'private', e_onoff
 keysdef k_queue, 'timeout', T_DURATION
 keysdef k_retry, 'on', T_ANY
 keysdef k_buffer, 'max', T_SIZE
+keysdef k_map, 'file', T_ANY, 'default', T_ANY
 keysdef k_sign, 'region', T_ANY, 'service', T_ANY, 'keys', T_ANY
 keysdef k_ban, 'on', T_ANY, 'key', T_ANY, 'status', T_UINT, 'except', T_ANY
 keysdef k_rtimeout, 'total', T_DURATION, 'try', T_DURATION
@@ -346,6 +347,7 @@ dirdef DIR_IDEMPOTENCY, 'idempotency', M_ROUTE, 0,     F_UNIQUE or F_KEYS_BLOCK,
 dirdef DIR_ALLOW, 'allow',      M_ROUTE or M_TCP or M_UDP,   0,           0, 1, 64, T_ANY, T_ANY, 0
 dirdef DIR_DENY, 'deny',        M_ROUTE or M_TCP or M_UDP,   0,           0, 1, 64, T_ANY, T_ANY, 0
 dirdef DIR_HOLD, 'hold',        M_ROUTE,   0,           F_UNIQUE, 1, 1, T_DURATION, T_NONE, 0
+dirdef DIR_MAP, 'map',          M_TOP,     0,           F_FREE_KEYS, 2, 256, T_ANY, T_ANY, k_map
 dirdef DIR_BUFFER, 'buffer',    M_ROUTE,   0,           F_UNIQUE, 1, 1, e_buffer, T_NONE, k_buffer
 dirdef DIR_BAN, 'ban',          M_ROUTE or M_HOST or M_HTTP, 0, F_UNIQUE, 5, 5, T_ANY, T_ANY, k_ban
 dirdef DIR_RTIMEOUT, 'timeout',  M_ROUTE,   0,           F_UNIQUE or F_KEYS_BLOCK, 0, 0, T_NONE, T_NONE, k_rtimeout

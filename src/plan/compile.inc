@@ -479,6 +479,10 @@ plan_compile:
 	mov	dword [g_plan_rqbcap],0		; (`buffer request`: the largest max=, rqbuf.inc)
 	mov	dword [g_plan_bans],0		; (`ban` rules: ban.inc)
 	mov	dword [g_plan_sigs],0		; (`sign aws`: sigv4.inc)
+	mov	dword [g_plan_maps],0		; (`map`: map.inc)
+	mov	dword [g_plan_mpe],0
+	mov	dword [g_plan_mslots],0
+	mov	dword [g_plan_mpc],0
 	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
 	mov	dword [g_plan_tpxpool],0	; (transparent listeners: tproxy.inc)
 	mov	dword [g_tpx_sv],NIL
@@ -534,6 +538,13 @@ plan_compile:
 	mov	rax,[rbx+N_DEF]
 	jmp	@f
 .not_addon:
+	lea	rcx,[dir_table + D_SIZE*DIR_MAP]
+	cmp	rax,rcx
+	jne	.not_map
+	call	compile_map			; (rbx = the node: map.inc)
+	mov	rax,[rbx+N_DEF]
+	jmp	@f
+.not_map:
 	lea	rcx,[dir_table + D_SIZE*DIR_POOL]
 	cmp	rax,rcx
 	jne	@f
