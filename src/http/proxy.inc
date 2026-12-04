@@ -191,6 +191,7 @@ end bss
 ; come with use). eax = 0 or -errno.
 http_worker_init:
 	call	fcgi_worker_init
+	call	rqb_worker_init			; (`buffer request`'s spools: rqbuf.inc)
 	call	txa_init			; (io_uring's send arena, tls.inc)
 	mov	ecx,H_SHIFT
 	call	.reserve
@@ -1515,6 +1516,7 @@ http_request:
 	jz	@f
 	ret
 @@:
+	call	rqb_mark			; `buffer request`: the body whole first (rqbuf.inc)
 	mov	eax,[r15+H_ACT]			; split: another pool, perhaps
 	test	eax,eax
 	jz	.its_pool
@@ -2975,6 +2977,8 @@ http_recv_plain:
 	je	fcgi_body_in			; (a chunked body FastCGI waits for)
 	cmp	edx,HS_MBODY
 	je	mod_body_in			; (a body a handler waits for)
+	cmp	edx,HS_RQBODY
+	je	rqb_body_in			; (a body read whole first: rqbuf.inc)
 	cmp	edx,HS_WS
 	je	ws_in				; a WebSocket's frames (ws.inc)
 	cmp	edx,HS_MQ
@@ -5861,6 +5865,8 @@ http_phase_expired:
 	cmp	eax,HS_FCBODY
 	je	.body_408
 	cmp	eax,HS_MBODY
+	je	.body_408
+	cmp	eax,HS_RQBODY
 	je	.body_408
 	cmp	eax,HS_RESP_HEAD		; a body beside the response (http_body1_pump),
 	jne	@f				; not all here before the backend's head

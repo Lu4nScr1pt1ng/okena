@@ -1500,6 +1500,27 @@ one `interval` of the others' share past its limit before they hear of it.
 The instances need the same `limit` lines on the same routes and hosts (a limit
 is known by them; the listener's addresses may differ).
 
+### Request buffering
+
+```nginx
+route /upload/* { buffer request max=64MiB; to pool app }
+```
+
+`buffer request` takes the whole body from the client before a backend is
+asked, as nginx's `proxy_request_buffering` does: a slow upload holds one of
+okena's buffers, not one of the few workers of a backend that serves one
+request at a time (gunicorn's sync workers, Puma, Unicorn, PHP-FPM). A chunked
+body, and an HTTP/2 or HTTP/3 one sent without a length, reaches the backend
+with a `Content-Length`, its chunks undone (backends that take no chunked
+bodies work too). A client that waits for `100 Continue` is told at once.
+
+`max=` (8 MiB when not said, from 64 KiB to 1 GiB) is the most kept in
+memory: past it, the backend is asked with what is in and the rest follows
+as it comes. Each worker has 64 such buffers, its memory taken as bodies
+come and given back after a large one; with none free, a request goes on
+unbuffered: buffering spares a backend, it never refuses a client
+(`limits { body_size }` does that).
+
 ### Bandwidth: limit_rate
 
 ```nginx

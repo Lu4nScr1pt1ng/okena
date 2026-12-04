@@ -43,6 +43,8 @@ SUITES = [
     ("identity io_uring", ["tests/httpproxy/identity.py", "io_uring"]),
     ("identity epoll", ["tests/httpproxy/identity.py", "epoll"]),
     ("hvars io_uring", ["tests/httpproxy/hvars.py", "io_uring"]),
+    ("rqbuf io_uring", ["tests/httpproxy/rqbuf.py", "io_uring"]),
+    ("rqbuf epoll", ["tests/httpproxy/rqbuf.py", "epoll"]),
     ("hvars epoll", ["tests/httpproxy/hvars.py", "epoll"]),
     ("scale io_uring", ["tests/httpproxy/scale.py", "io_uring"]),
     ("scale epoll", ["tests/httpproxy/scale.py", "epoll"]),

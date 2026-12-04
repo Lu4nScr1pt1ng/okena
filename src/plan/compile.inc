@@ -155,6 +155,8 @@ RA_MOD		:= 256		; q: `handler`: its module's function, 0 none (modules.inc)
 RA_MARG		:= 264		; q: and its ARG
 RA_MALEN	:= 272		; d
 RA_HVKEEP	:= 276		; d: its response headers read ${host}, ${target}...: kept (hvars.inc)
+			; (280: RA_POW, pow.inc)
+RA_RQBUF	:= 284		; d: `buffer request`: its max= in bytes, 0 none (rqbuf.inc)
 RA_SIZE		:= 288
 MAX_TRYC	:= 32		; distinct try= values
 RESPOND_BODY_MAX := 1 shl 20	; `respond CODE BODY`
@@ -472,6 +474,7 @@ plan_compile:
 	mov	dword [g_plan_sni],0		; (set by what reads ${tls.sni} and the like)
 	mov	dword [g_plan_tlsv],0		; (and ${tls.version}, ${tls.client.*}: ccinfo.inc)
 	mov	dword [g_plan_ccert],0
+	mov	dword [g_plan_rqbcap],0		; (`buffer request`: the largest max=, rqbuf.inc)
 	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
 	mov	dword [g_plan_tpxpool],0	; (transparent listeners: tproxy.inc)
 	mov	dword [g_tpx_sv],NIL
@@ -1770,6 +1773,9 @@ compile_route_action:
 	lea	rcx,[dir_table + D_SIZE*DIR_HOLD]
 	cmp	rax,rcx
 	je	@f
+	lea	rcx,[dir_table + D_SIZE*DIR_BUFFER]
+	cmp	rax,rcx
+	je	@f
 	lea	rcx,[dir_table + D_SIZE*DIR_RETRY]
 	cmp	rax,rcx
 	je	@f
@@ -2295,6 +2301,7 @@ compile_route_action:
 	call	compile_compress
 	call	compile_hints
 	call	compile_hold
+	call	compile_rqbuf			; `buffer request` (rqbuf.inc)
 	call	compile_retry
 	call	compile_rtimeout
 	call	compile_acl

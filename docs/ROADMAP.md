@@ -1408,7 +1408,19 @@ engines, routes that do not use an item unchanged.
 2. Request buffering: `buffer request max=SIZE` on a route takes the whole
    body from the client before a backend is asked (nginx's
    `proxy_request_buffering`), for backends with a few synchronous workers
-   that a slow upload would hold.
+   that a slow upload would hold. **Done 2026-12-04** (src/http/rqbuf.inc,
+   tests/httpproxy/rqbuf.py): after the route is chosen (auth, limits,
+   ACLs passed), a spool of the worker's (64, address space until used,
+   pages given back past 256 KiB) takes what came with the head and reads
+   the rest (HS_RQBODY); Content-Length's bytes, or the last chunk and its
+   trailers (scanned once each, RQ_SCAN), then the request again with its
+   body from the spool (ADREP_R in h_recv, before HTTP/2 and HTTP/3
+   streams'), chunks undone in place and Transfer-Encoding made
+   Content-Length (HTTP/2 and 3 bodies without a length too). Past max=,
+   or with no spool free, the body goes on as it came: buffering never
+   refuses a client. A 100 Continue is sent first (FastCGI's way), and not
+   again when the request comes back. Found on the way: RA_POW sat at
+   280 unlisted in compile.inc's RA_* (noted there now).
 3. Bans: `ban` counts what clients get (statuses, refusals) in a window and
    refuses a client past a threshold for a while (HAProxy's stick tables,
    fail2ban), against brute force and scanners; listed and lifted through

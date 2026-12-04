@@ -82,6 +82,7 @@ macro plan_regions action
 	action g_plan_sni, 4
 	action g_plan_tlsv, 4
 	action g_plan_ccert, 4
+	action g_plan_rqbcap, 4
 	action g_plan_zone, 4
 	action g_plan_tunpool, 4
 	action g_plan_mpush, 4

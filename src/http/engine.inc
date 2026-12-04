@@ -14,6 +14,8 @@ h_recv:
 	jnz	addon_replay			; (a body an addon held: from its buffer first)
 	test	byte [g_ad_rep+rbx],ADREP_F
 	jnz	fcgi_replay			; (a chunked body for FastCGI: from its spool)
+	test	byte [g_ad_rep+rbx],ADREP_R
+	jnz	rqb_replay			; (a body read whole first: rqbuf.inc)
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S
 	jnz	h2s_recv			; an HTTP/2 stream: its connection serves it
