@@ -3590,10 +3590,12 @@ http_start_response:
 	test	eax,eax
 	jnz	http_resp_head
 	mov	dword [g_up_first],1		; (its answer's first read: h_recv_up)
+	call	ad_resp_room			; (an addon's response phase: room kept for its fields)
+	mov	esi,H_UP_CAP
+	sub	esi,eax
 	mov	ecx,SIDE_UP
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_UP]
-	mov	esi,H_UP_CAP
 	jmp	h_recv
 
 ; A response head may be complete in UP. ebx = session.
@@ -3611,12 +3613,18 @@ http_resp_head:
 	jnz	.parse
 	cmp	dword [r15+H_UPLEN],H_UP_CAP
 	jae	.bad				; a response head that large: refused
+	call	ad_resp_room			; (room for a response phase's fields, while
+	mov	esi,H_UP_CAP			; the head leaves it some)
+	sub	esi,eax
+	sub	esi,[r15+H_UPLEN]
+	jg	@f
+	mov	esi,H_UP_CAP
+	sub	esi,[r15+H_UPLEN]
+@@:
 	mov	ecx,SIDE_UP
 	mov	edi,[r15+H_UPLEN]
 	lea	rdi,[rdi+HB_UP]
 	add	rdi,[r15+H_BUF]
-	mov	esi,H_UP_CAP
-	sub	esi,[r15+H_UPLEN]
 	jmp	h_recv
 .parse:
 	push	rax

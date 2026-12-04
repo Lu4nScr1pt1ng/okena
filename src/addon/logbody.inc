@@ -29,17 +29,24 @@ bss
 	g_adlb_stride	dq ?
 	g_adlb_cap	dd ?			; SIZE: head + ring
 	g_ad_lbmask	dd ?			; addons with log_body (bit i: g_addons[i])
+	g_ad_respmask	dd ?			; addons with a response phase
 end bss
+AD_RESP_ROOM	:= 4096				; what a response phase's answer may add to the head
 
 ; worker start: the records, when an addon has log_body. eax = 0
 adlb_worker_init:
 	mov	dword [g_ad_lbmask],0
+	mov	dword [g_ad_respmask],0
 	mov	dword [g_adlb_cap],0
 	xor	ecx,ecx
 .each:
 	cmp	ecx,[g_plan_addons]
 	jae	.sized
 	imul	rax,rcx,ADE_SIZE
+	test	dword [g_addons+rax+ADE_PHASES],ADP_RESP
+	jz	@f
+	bts	[g_ad_respmask],ecx
+@@:
 	mov	edx,[g_addons+rax+ADE_LOGB]
 	test	edx,edx
 	jz	.next
@@ -272,4 +279,26 @@ adlb_done:
 	pop	rcx
 	pop	rax
 .out:
+	ret
+
+; ebx = session, r15 = record: eax = the room a response head's read leaves
+; free, for the fields an addon's response phase may add when its route has
+; one (ad_rewrite_resp rebuilds the head in place, before the body bytes that
+; came with it: a read that filled the buffer would leave it none). Keeps all
+; but rax.
+ad_resp_room:
+	cmp	dword [g_ad_respmask],0
+	je	.none
+	mov	eax,[r15+H_ACT]
+	test	eax,eax
+	jz	.none
+	dec	eax
+	imul	rax,rax,RA_SIZE
+	mov	eax,[g_acts+rax+RA_ADDONS]
+	test	eax,[g_ad_respmask]
+	jz	.none
+	mov	eax,AD_RESP_ROOM
+	ret
+.none:
+	xor	eax,eax
 	ret
