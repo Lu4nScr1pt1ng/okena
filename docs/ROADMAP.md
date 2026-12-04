@@ -1346,7 +1346,15 @@ tests on both engines, routes that do not use an item unchanged.
    io_uring workers' seccomp filters.
 8. Addons: request validation against an OpenAPI document, and an LLM
    gateway (token budgets per key read from the providers' usage, streamed
-   answers included).
+   answers included). OpenAPI: **done 2026-12-04** (addons/openapi,
+   tests/gateway/openapi.py): YAML or JSON, a JSON Schema validator of its
+   own (no module past yaml.v3, built with GOPROXY=off), problem+json
+   refusals, -report-only. LLM gateway: waits for a core change, as an
+   addon's `response_body` holds the whole response before the client
+   gets a byte, which a streamed completion cannot take: a phase that is
+   given a copy of the response's body as it passes, never waited for
+   (beside the zero-copy paths, where its bytes never come to user space),
+   then the addon on it.
 
 Not in this phase: xDS (Envoy's control-plane protocol; okena's
 control planes are the Gateway API, Ingress and its own route API).

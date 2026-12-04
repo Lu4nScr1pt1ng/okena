@@ -146,6 +146,7 @@ always sees an HTTP/1.1 head.
 | `addons/envoyext` | Envoy's `ext_authz` and `ext_proc` gRPC services ([README](../addons/envoyext/README.md)) |
 | `addons/grpcjson` | gRPC-JSON transcoding by `google.api.http` rules ([README](../addons/grpcjson/README.md)) |
 | `addons/oidc` | OpenID Connect login (code flow with PKCE, sealed session cookie, allow lists) ([README](../addons/oidc/README.md)) |
+| `addons/openapi` | requests held to an OpenAPI 3.0/3.1 document: paths, methods, parameters, JSON bodies; problem+json refusals or report-only ([README](../addons/openapi/README.md)) |
 
 Each SDK has a `hello` example that `tests/gateway/addon.py` runs against
 okena; `tests/gateway/waf.py` runs the WAF, `tests/gateway/wasm.py` proxy-wasm
