@@ -279,8 +279,10 @@ bss
 	g_eh_second	dd ?
 	g_ja4_ok	dd ?			; (no JA4 here)
 	g_plan_ja4	dd ?
+	g_sni_ok	dd ?			; (nor kept names)
 end bss
 ja4_hello:
+sni_note:
 	ret
 
 ; edx = bytes from g_out: written, or CF.

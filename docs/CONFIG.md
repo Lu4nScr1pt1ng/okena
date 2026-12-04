@@ -1151,10 +1151,30 @@ strips `/v1` becomes `/v1/login`). Cookie lines change the `Domain` and
 `Path` of `Set-Cookie`. The lines stand on a route, a host block or the
 listener; a route's are tried first, and the first that applies is used.
 
-* Header values may use `${client.ip}`, `${request.id}`, `${time.us}`,
-  `${time.s}` and `${tls.ja4}` (the client's [TLS fingerprint](#client-fingerprints-ja4)):
-  `header set x-request-start "t=${time.us}"`; behind a balancer
-  that sends PROXY v2, also `${proxy.NAME}` (its TLVs, below).
+* Header values may use variables: `header set x-request-start "t=${time.us}"`,
+  `header set x-original-host ${host}`, `response header set x-user ${auth.user}`.
+
+  | Variable | Value |
+  |---|---|
+  | `${client.ip}` | the client (after `trusted_proxies`) |
+  | `${client.country}`, `${client.asn}` | its country and autonomous system, with `okena { geoip }` and `geoip_asn` |
+  | `${request.id}` | the X-Request-Id sent to the backend |
+  | `${time.us}`, `${time.s}` | the wall clock, in microseconds or seconds since 1970 |
+  | `${scheme}` | `http` or `https` |
+  | `${method}` | the request's method |
+  | `${host}` | its Host without the port (`[::1]` keeps its brackets) |
+  | `${target}` | the target as the client sent it, `${path}` and `${query}` its halves (without the `?`) |
+  | `${query.NAME}`, `${header.NAME}`, `${cookie.NAME}` | one query parameter, request field or cookie |
+  | `${auth.user}` | who the route's `auth` proved |
+  | `${tls.sni}` | the name the TLS client asked for (lower case) |
+  | `${tls.ja4}` | the client's [TLS fingerprint](#client-fingerprints-ja4) |
+  | `${proxy.NAME}` | behind a balancer that sends PROXY v2, one of its TLVs (below) |
+
+  What is not there is empty. A `response header` value can't read the
+  request's fields or cookies (`${header.NAME}`, `${cookie.NAME}`: they are gone
+  when the response comes); everything else it can, on okena's own answers too.
+  A value that grows past the room of the head (a long field copied three
+  times) makes a 502, never a write past it.
 * Names okena owns can't be changed: `host`, framing, hop-by-hop fields,
   `x-forwarded-*`, `forwarded`, `x-request-id`. Values can't contain CR, LF or
   NUL.
@@ -2204,7 +2224,7 @@ One JSON line per request: `time`, `listener`, `client`, `peer`, `method`,
 (`backend` or `okena`), `user_agent`, `referer`, `tls` (`"1.3"`, `"1.2"` or
 `null`), `upstream_ms` (from the request to the backend's answer head;
 `null` when okena answered), `bytes_in` (the request's head and body),
-`retried`, with tracing, `trace_id` and `span_id`, behind a PROXY v2
+`retried`, `request_id`, with tracing, `trace_id` and `span_id`, behind a PROXY v2
 header with TLVs, `proxy` (an object of those it had), and when JA4 is
 computed, `ja4`.
 

@@ -79,6 +79,7 @@ macro plan_regions action
 	action g_try_ms, 4 * MAX_TRYC
 	action g_plan_busy_poll, 8
 	action g_plan_ja4, 4
+	action g_plan_sni, 4
 	action g_plan_zone, 4
 	action g_plan_tunpool, 4
 	action g_plan_mpush, 4

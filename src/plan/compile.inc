@@ -154,6 +154,7 @@ RA_TUN		:= 252		; d: `tunnel`: its entry (g_tuns) + 1, 0 none (tunnel.inc)
 RA_MOD		:= 256		; q: `handler`: its module's function, 0 none (modules.inc)
 RA_MARG		:= 264		; q: and its ARG
 RA_MALEN	:= 272		; d
+RA_HVKEEP	:= 276		; d: its response headers read ${host}, ${target}...: kept (hvars.inc)
 RA_SIZE		:= 288
 MAX_TRYC	:= 32		; distinct try= values
 RESPOND_BODY_MAX := 1 shl 20	; `respond CODE BODY`
@@ -166,6 +167,7 @@ HD_VLEN		:= 12		; d
 HD_NAME		:= 16		; q
 HD_VAL		:= 24		; q
 HD_VARS		:= 32		; d: ${...} in the value (how many), 0 = literal
+HD_RESP		:= 36		; d: 1 for a response's (hvars.inc)
 HD_SIZE		:= 40
 MAX_HDROPS	:= 65536
 HOP_SET		:= 1
@@ -335,6 +337,7 @@ bss
 	g_plan_watchdog		dq ?
 	g_plan_busy_poll	dq ?		; microseconds; 0 auto (not set), -1 off
 	g_plan_ja4	dd ?		; TLS fingerprints computed (ja4.inc)
+	g_plan_sni	dd ?		; TLS server names kept per session (ja4.inc)
 	g_plan_zone	dd ?		; `okena { zone NAME }`: its hash, 0 none
 	g_plan_tunpool	dd ?		; the hidden pool of `tunnel` routes + 1, 0 none
 	g_plan_mpush	dd ?		; `metrics_push`: its destination + 1, 0 none (mpush.inc)
@@ -464,6 +467,7 @@ plan_compile:
 	mov	dword [g_plan_mqc],0
 	mov	dword [g_plan_mq],0		; (routes with `tunnel udp`)
 	mov	byte [g_plan_keylog],0
+	mov	dword [g_plan_sni],0		; (set by what reads ${tls.sni} and the like)
 	call	errpage_plan_init		; (g_eps[0]: maintenance's text)
 	mov	qword [g_plan_drain_timeout],DEFAULT_DRAIN_US
 	mov	dword [g_plan_idkeys],ID_DEF_KEYS
@@ -2370,9 +2374,12 @@ compile_route_action:
 	mov	eax,[g_plan_hdrops]
 	mov	[r13+RA_PFIRST],eax
 	call	compile_preset
+	mov	dword [g_hv_keep],0
 	mov	ecx,DIR_RRESPONSE
 	mov	edx,1				; after "header"
 	call	.collect
+	mov	eax,[g_hv_keep]
+	mov	[r13+RA_HVKEEP],eax
 	mov	eax,[g_plan_hdrops]
 	sub	eax,[r13+RA_PFIRST]
 	mov	[r13+RA_PCOUNT],eax
@@ -2465,7 +2472,8 @@ compile_route_action:
 	mov	[r8+HD_VAL],rax
 	mov	eax,[r9+2*A_SIZE+A_VLEN]
 	mov	[r8+HD_VLEN],eax
-	; count the ${...} (checked already)
+	; count the ${...} (checked already), and note what they need
+	mov	[r8+HD_RESP],r15d
 	mov	dword [r8+HD_VARS],0
 	mov	rdx,rax
 	mov	rax,[r8+HD_VAL]
@@ -2477,13 +2485,18 @@ compile_route_action:
 	cmp	word [rax+rcx],'${'
 	jne	.no_var
 	inc	dword [r8+HD_VARS]
-	cmp	dword [rax+rcx+2],'tls.'	; ${tls.ja4}: fingerprints computed
-	jne	.no_var
-	mov	dword [g_plan_ja4],1
 .no_var:
 	inc	ecx
 	jmp	@b
 @@:
+	cmp	dword [r8+HD_VARS],0
+	je	.next_line
+	push	r8
+	mov	rdi,[r8+HD_VAL]
+	mov	esi,[r8+HD_VLEN]
+	mov	edx,r15d
+	call	hvar_check			; (JA4, SNI, the request kept: g_hv_keep)
+	pop	r8
 .next_line:
 	call	kids_next			; (nothing above calls kids_first)
 	mov	rbx,rax

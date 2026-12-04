@@ -3608,7 +3608,8 @@ check_header_ops:
 	mov	esi,[r14+2*A_SIZE+A_VLEN]
 	cmp	esi,1024
 	ja	.bad_value
-	call	check_header_vars
+	mov	edx,r13d			; (0 a request's, 1 a response's)
+	call	hvar_check
 	jc	.bad_var
 	xor	ecx,ecx
 @@:
@@ -3717,8 +3718,18 @@ check_header_ops:
 	call	arg_value_span
 	mov	edx,[r14+2*A_SIZE+A_LINE]
 	call	cfg_error
-	out_lit 'unknown variable: the ones a header value can use are ${client.ip} ${request.id} ${time.us} ${time.s} ${tls.ja4}, and a PROXY header',27h,'s ${proxy.authority} ${proxy.unique_id} ${proxy.alpn} ${proxy.ssl_version} ${proxy.aws_vpce} ${proxy.azure_linkid} ${proxy.gcp_psc}'
+	cmp	dword [g_hv_why],2
+	je	.resp_var
+	out_lit 'unknown variable: a header value can use ${client.ip} ${client.country} ${client.asn} ${request.id} ${time.us} ${time.s} ${tls.ja4} ${tls.sni} ${scheme} ${method} ${host} ${target} ${path} ${query} ${query.NAME} ${header.NAME} ${cookie.NAME} ${auth.user}, and a PROXY header',27h,'s ${proxy.authority} ${proxy.unique_id} ${proxy.alpn} ${proxy.ssl_version} ${proxy.aws_vpce} ${proxy.azure_linkid} ${proxy.gcp_psc}'
 	call	cfg_diag_end
+	call	cfg_error_limit
+	jmp	.next
+.resp_var:
+	out_lit 'a response header cannot read the request',27h,'s fields or cookies (${header.NAME}, ${cookie.NAME}): they are gone by then'
+	call	cfg_diag_end
+	call	cfg_note
+	out_lit 'help: copy it into the request instead, or use ${host}, ${path}, ${query.NAME}, ${auth.user}, which a response can read'
+	call	cfg_note_end
 	call	cfg_error_limit
 	jmp	.next
 .bad_value:
@@ -3738,54 +3749,6 @@ check_header_ops:
 	pop	r12
 	pop	rbx
 	ret
-
-; rdi/esi = a header value: CF when a ${...} in it is not a known
-; variable (or is not closed). Keeps rdi, rsi.
-check_header_vars:
-	xor	ecx,ecx
-.scan:
-	lea	eax,[rcx+1]
-	cmp	eax,esi
-	jae	.ok
-	cmp	word [rdi+rcx],'${'
-	je	.var
-	inc	ecx
-	jmp	.scan
-.var:
-	add	ecx,2
-	mov	edx,ecx				; name start
-@@:
-	cmp	ecx,esi
-	jae	.bad				; not closed
-	cmp	byte [rdi+rcx],'}'
-	je	@f
-	inc	ecx
-	jmp	@b
-@@:
-	push	rdi
-	push	rsi
-	push	rcx
-	lea	rax,[rdi+rdx]
-	mov	esi,ecx
-	sub	esi,edx
-	mov	rdi,rax
-	lea	rdx,[e_header_vars]
-	call	list_index
-	pop	rcx
-	pop	rsi
-	pop	rdi
-	test	eax,eax
-	js	.bad
-	inc	ecx
-	jmp	.scan
-.ok:
-	clc
-	ret
-.bad:
-	stc
-	ret
-
-enumdef e_header_vars, 'client.ip', 'request.id', 'time.us', 'time.s', 'tls.ja4', 'proxy.authority', 'proxy.unique_id', 'proxy.alpn', 'proxy.ssl_version', 'proxy.aws_vpce', 'proxy.azure_linkid', 'proxy.gcp_psc'
 
 enumdef e_owned_headers, 'host', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', \
 	'upgrade', 'te', 'trailer', 'proxy-connection', 'expect', 'x-forwarded-for', \

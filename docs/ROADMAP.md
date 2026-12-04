@@ -1261,3 +1261,47 @@ ways, up to UDP's largest, on the server side too, which had taken none
 past 16 KiB). Found on the way: a UDP flow waiting for an answer held a
 draining worker past its drain timeout (until its idle timeout); every flow
 goes at the drain timeout now.
+
+## Phase 18 — Everyday ergonomics
+
+What a third audit (2026-12-04) found still missing that people reach for
+every day in nginx, HAProxy, Envoy, Caddy, Traefik and Kong. Same rules:
+tests on both engines, routes that do not use an item unchanged.
+
+1. Variables in header values (request and response) and redirects:
+   `${host}`, `${path}`, `${target}`, `${query}`, `${scheme}`, `${method}`,
+   `${header.NAME}`, `${cookie.NAME}`, `${query.NAME}`, `${auth.user}`,
+   `${client.country}`, `${client.asn}`, `${tls.sni}`, beside the ones
+   there are. **Done 2026-12-04** (src/http/hvars.inc,
+   tests/httpproxy/hvars.py): names parsed by one table (hvar_parse) at
+   load and at run time; the value's room checked per variable (a 502, not
+   the old 40 bytes a variable); a response's values read the method, host
+   and target kept when the route is chosen (hv_keep, RA_HVKEEP: routes
+   without it copy nothing), its fields and cookies refused at load;
+   `${tls.sni}` kept per session beside JA4 (ja4.inc, only when used),
+   streams taking their connection's. `${client.port}` left out (the
+   session keeps the address only).
+2. Access logs of one's choosing: `fields=` adds request and response
+   headers, cookies, query parameters, the authenticated user, the cache
+   status, the protocol, SNI and cipher to the JSON line;
+   `format=combined|common` writes the NCSA lines GoAccess, fail2ban and
+   AWStats read. The JSON line's `request_id` documented.
+3. Richer `match`: negation (`!NAME=VALUE`), the server name (`tls.sni=`),
+   and the claims of a verified JWT (`jwt.CLAIM=`).
+4. WebSocket over HTTP/3 (RFC 9220): extended CONNECT with `:protocol
+   websocket` on HTTP/3, an HTTP/1.1 upgrade to the backend, as for HTTP/2.
+5. More DNS-01 providers: acme-dns, a generic HTTP hook (lego's httpreq
+   protocol), DigitalOcean, Hetzner, Gandi, deSEC, Porkbun, Google Cloud
+   DNS, Azure DNS.
+6. A proof-of-work challenge for bots and scrapers: `challenge` on a route
+   (or a `match` block: by ASN, country, JA4), a page whose script finds a
+   nonce, a signed cookie that lets the client through after.
+7. Transparent proxying: a `tcp` listener taking connections redirected by
+   iptables/nftables (`SO_ORIGINAL_DST`) or TPROXY, and sending them to
+   their original destination, for sidecars and middleboxes.
+8. Addons: request validation against an OpenAPI document, and an LLM
+   gateway (token budgets per key read from the providers' usage, streamed
+   answers included).
+
+Not in this phase: xDS (Envoy's control-plane protocol; okena's
+control planes are the Gateway API, Ingress and its own route API).

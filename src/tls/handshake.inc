@@ -349,6 +349,7 @@ end macro
 
 tls_hello:
 	mov	dword [g_ja4_ok],0
+	mov	dword [g_sni_ok],0
 	call	thx_sha256			; (until the suite says otherwise)
 	push	rbx
 	push	rbp
@@ -973,6 +974,9 @@ tls_hello:
 .ext_done:
 	; the certificate for the name asked (SNI), before anything uses it; then
 	; prefer ECDSA and fall back to RSA by what the client's ClientHello offers
+	mov	rsi,[rbp+HL_SNIP]		; (the name, for ${tls.sni}: ja4.inc)
+	mov	edx,[rbp+HL_SNILEN]
+	call	sni_note
 	and	dword [rbx+TS_FLAGS],not TF_GOT_ACME
 	cmp	dword [rbp+HL_SNILEN],0
 	je	.cert_default

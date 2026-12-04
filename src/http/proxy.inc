@@ -1253,6 +1253,7 @@ http_request:
 @@:
 	mov	edx,[rcx+RT_ACT]
 	mov	[r15+H_ACT],edx
+	call	hv_keep				; (what its response headers' ${host}... read)
 	test	dword [r15+H_FLAGS],HX_MIRROR
 	jz	.not_copy
 	mov	rax,[r15+H_BUF]
@@ -5026,9 +5027,11 @@ hdrop_emit:
 .op:
 	cmp	dword [r8+HD_KIND],HOP_DROP
 	je	.next
-	imul	eax,[r8+HD_VARS],40		; a variable is at most 39 bytes
-	add	eax,[r8+HD_NLEN]
+	mov	eax,[r8+HD_NLEN]		; (with variables: the value's room is
+	cmp	dword [r8+HD_VARS],0		; hvar_expand's to check)
+	jne	@f
 	add	eax,[r8+HD_VLEN]
+@@:
 	lea	rax,[rdi+rax+4]
 	cmp	rax,r13
 	ja	.full
@@ -5044,7 +5047,9 @@ hdrop_emit:
 	rep	movsb
 	jmp	.eol
 .vars:
+	mov	edx,[r8+HD_RESP]
 	call	hvar_expand
+	jc	.full
 .eol:
 	mov	word [rdi],0x0A0D
 	add	rdi,2
@@ -5057,122 +5062,6 @@ hdrop_emit:
 	ret
 .full:
 	stc
-	ret
-
-; rdi = output, rsi/ecx = a header value with ${...} in it (checked at
-; load), r15 = state: the value with each variable written. rdi = after
-; it. Keeps rbx, r8, r9, r12-r15.
-hvar_expand:
-	push	r8
-	push	r9
-.byte:
-	test	ecx,ecx
-	jz	.done
-	cmp	ecx,2
-	jb	.copy
-	cmp	word [rsi],'${'
-	jne	.copy
-	; which one: by its first letters (the names were checked)
-	cmp	byte [rsi+2],'c'
-	je	.client
-	cmp	byte [rsi+2],'r'
-	je	.rid
-	cmp	byte [rsi+2],'p'
-	je	.proxy
-	cmp	byte [rsi+3],'l'
-	je	.ja4
-	push	rsi
-	push	rcx
-	mov	r8d,1000000000			; time.s
-	cmp	byte [rsi+7],'u'
-	jne	@f
-	mov	r8d,1000			; time.us
-@@:
-	push	r8
-	call	wall_ns				; (may read the clock: rcx, r11 go)
-	pop	r8
-	xor	edx,edx
-	div	r8
-	call	fmt_u64
-	pop	rcx
-	pop	rsi
-	jmp	.skip_var
-.client:
-	push	rsi
-	push	rcx
-	lea	rsi,[r15+H_CLIENT]
-	mov	edx,[r15+H_CKIND]
-	test	edx,edx
-	jz	@f
-	call	fmt_ip
-@@:
-	pop	rcx
-	pop	rsi
-	jmp	.skip_var
-.rid:
-	push	rsi
-	push	rcx
-	lea	rsi,[r15+H_RID]
-	mov	ecx,[r15+H_RIDLEN]
-	rep	movsb
-	pop	rcx
-	pop	rsi
-	jmp	.skip_var
-.ja4:						; ${tls.ja4}: the client's TLS fingerprint (none: empty)
-	push	rsi
-	push	rcx
-	push	rbx
-	mov	rbx,r15				; (the session: of the record)
-	sub	rbx,[g_http_base]
-	shr	rbx,H_SHIFT
-	call	ja4_value
-	pop	rbx
-	jc	@f
-	mov	rdi,rax
-@@:
-	pop	rcx
-	pop	rsi
-	jmp	.skip_var
-.proxy:						; ${proxy.NAME}: the PROXY header's TLV (none: empty)
-	push	rsi
-	push	rcx
-	lea	rsi,[rsi+8]			; (after "${proxy.")
-	xor	ecx,ecx
-@@:
-	cmp	byte [rsi+rcx],'}'
-	je	@f
-	inc	ecx
-	jmp	@b
-@@:
-	call	ppt_kind
-	mov	ecx,eax
-	push	rbx
-	mov	rbx,r15				; (the session: of the record, ebx is not it here)
-	sub	rbx,[g_http_base]
-	shr	rbx,H_SHIFT
-	call	ppt_value
-	pop	rbx
-	jc	@f
-	mov	rdi,rax
-@@:
-	pop	rcx
-	pop	rsi
-.skip_var:
-	; past the "}"
-@@:
-	mov	al,[rsi]
-	inc	rsi
-	dec	ecx
-	cmp	al,'}'
-	jne	@b
-	jmp	.byte
-.copy:
-	movsb
-	dec	ecx
-	jmp	.byte
-.done:
-	pop	r9
-	pop	r8
 	ret
 
 ; rdi = output, rsi/ecx = the request's target (origin form). When the

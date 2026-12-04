@@ -145,6 +145,7 @@ include 'core/modules.inc'
 include 'http/ws.inc'		; (WebSocket answered by a module)
 include 'gw/cache.inc'
 include 'gw/match.inc'
+include 'http/hvars.inc'
 include 'gw/files.inc'
 include 'gw/cdisk.inc'
 include 'gw/ckeep.inc'

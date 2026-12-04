@@ -63,8 +63,7 @@ ja4_worker_init:
 	ja	.none				; (none: no fingerprints, nothing else lost)
 	mov	[g_ja4_base],rax
 .none:
-	xor	eax,eax
-	ret
+	jmp	sni_worker_init
 
 ; ax = a value: ZF when it is GREASE (0x?A?A, both bytes alike)
 macro ja4_grease
@@ -537,7 +536,7 @@ ja4_take:
 	pop	rcx
 	pop	rax
 .out:
-	ret
+	jmp	sni_take
 
 ; ebx = session: rax = its fingerprint (JA_LEN bytes), 0 none. Keeps all but
 ; rax, rcx.
@@ -597,7 +596,7 @@ ja4_inherit:
 	pop	rsi
 	pop	rbx
 .out:
-	ret
+	jmp	sni_inherit
 
 ; ebx = session, rdi = out: its fingerprint, rax = after it. CF: none. Keeps
 ; all but rax, rcx, rdi, flags.
@@ -633,5 +632,164 @@ ja4_log:
 	mov	byte [rdi],'"'
 	inc	rdi
 	pop	rsi
+.out:
+	ret
+
+; ---------------------------------------------------------- the server name
+;
+; The name a TLS client asked for (SNI), kept per session beside its
+; fingerprint when the configuration reads it (`${tls.sni}`, `match
+; tls.sni=`, the access log's "sni"): tls_hello leaves it in g_sni once the
+; certificate is chosen (the inner hello's, with ECH), ja4_take makes it the
+; session's, a stream of HTTP/2 or HTTP/3 takes its connection's.
+
+SN_GEN		:= 0				; d: the session's generation then
+SN_LEN		:= 4				; d
+SN_TEXT		:= 8				; up to 255, lower case
+SN_SHIFT	:= 9
+SN_MAX		:= 255
+
+bss
+	align 8
+	g_sni_base	dq ?			; the sessions' names, 0 none
+	g_sni_ok	dd ?			; g_sni holds the name tls_hello just chose by
+	g_sni_len	dd ?
+	g_sni		rb SN_MAX + 1
+end bss
+
+; worker start: the records, when the plan reads names. eax = 0
+sni_worker_init:
+	cmp	dword [g_plan_sni],0
+	je	.none
+	xor	edi,edi
+	mov	esi,[g_sessions]
+	shl	rsi,SN_SHIFT
+	mov	edx,PROT_READ or PROT_WRITE
+	mov	r10d,MAP_PRIVATE or MAP_ANONYMOUS or MAP_NORESERVE
+	mov	r8,-1
+	xor	r9d,r9d
+	mov	eax,SYS_mmap
+	syscall
+	cmp	rax,-4096
+	ja	.none
+	mov	[g_sni_base],rax
+.none:
+	xor	eax,eax
+	ret
+
+; rsi = the name a hello asked for, edx = its length (0: none): g_sni, when
+; names are kept. Keeps all.
+sni_note:
+	mov	dword [g_sni_ok],0
+	cmp	qword [g_sni_base],0
+	je	.out
+	test	edx,edx
+	jz	.out
+	cmp	edx,SN_MAX
+	ja	.out
+	push	rax
+	push	rcx
+	push	rsi
+	push	rdi
+	lea	rdi,[g_sni]
+	mov	ecx,edx
+@@:
+	lodsb
+	cmp	al,'A'
+	jb	.put
+	cmp	al,'Z'
+	ja	.put
+	or	al,20h
+.put:
+	stosb
+	dec	ecx
+	jnz	@b
+	mov	[g_sni_len],edx
+	mov	dword [g_sni_ok],1
+	pop	rdi
+	pop	rsi
+	pop	rcx
+	pop	rax
+.out:
+	ret
+
+; ebx = session: the name tls_hello chose, the session's. Keeps all.
+sni_take:
+	cmp	dword [g_sni_ok],0
+	je	.out
+	push	rax
+	push	rcx
+	push	rsi
+	push	rdi
+	mov	dword [g_sni_ok],0
+	mov	rdi,[g_sni_base]
+	mov	eax,ebx
+	shl	rax,SN_SHIFT
+	add	rdi,rax
+	sess_ptr
+	mov	eax,[rax+S_GEN]
+	mov	[rdi+SN_GEN],eax
+	mov	ecx,[g_sni_len]
+	mov	[rdi+SN_LEN],ecx
+	add	rdi,SN_TEXT
+	lea	rsi,[g_sni]
+	rep	movsb
+	pop	rdi
+	pop	rsi
+	pop	rcx
+	pop	rax
+.out:
+	ret
+
+; ebx = session: rax = its name, ecx = its length; ecx = 0 none. Keeps all
+; but rax, rcx.
+sni_rec:
+	xor	ecx,ecx
+	mov	rax,[g_sni_base]
+	test	rax,rax
+	jz	.out
+	push	rdx
+	mov	edx,ebx
+	shl	rdx,SN_SHIFT
+	add	rax,rdx
+	push	rax
+	sess_ptr
+	mov	edx,[rax+S_GEN]
+	pop	rax
+	cmp	edx,[rax+SN_GEN]
+	pop	rdx
+	jne	.out
+	mov	ecx,[rax+SN_LEN]
+	add	rax,SN_TEXT
+.out:
+	ret
+
+; edi = a stream's session, esi = its connection's: the connection's name
+; the stream's too. Keeps all but rax, rcx, flags.
+sni_inherit:
+	cmp	qword [g_sni_base],0
+	je	.out
+	push	rbx
+	push	rsi
+	push	rdi
+	mov	ebx,esi
+	call	sni_rec
+	mov	ebx,edi
+	mov	edi,edi
+	shl	rdi,SN_SHIFT
+	add	rdi,[g_sni_base]
+	push	rax
+	push	rcx
+	sess_ptr
+	mov	eax,[rax+S_GEN]
+	mov	[rdi+SN_GEN],eax
+	pop	rcx
+	pop	rsi
+	mov	[rdi+SN_LEN],ecx
+	add	rdi,SN_TEXT
+	rep	movsb
+	pop	rdi
+	pop	rsi
+	pop	rbx
 .out:
 	ret
