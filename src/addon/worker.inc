@@ -246,6 +246,7 @@ addon_worker_init:
 	ja	.no_memory
 	mov	r13,rax				; the next FIFO
 	call	ad_bb_init
+	call	adlb_worker_init		; (log_body: logbody.inc)
 	xor	r12d,r12d
 .addon:
 	cmp	r12d,[g_plan_addons]
@@ -3017,9 +3018,15 @@ addon_log:
 	pop	rcx
 	pop	rbx
 .out:
+	call	adlb_done			; (log_body's record: given back)
 	pop	rax
 .none:
 	ret
+
+bss
+	g_adlb_n	dd ?			; ad_post_log: the body a log call carries
+	g_adlb_tr	dd ?			; and whether bytes between its ends are missing
+end bss
 
 ; r13, ebx, r15: the log's record, built in g_ad_tmp, then into the ring
 ad_post_log:
@@ -3062,6 +3069,27 @@ ad_post_log:
 	pop	rdi
 @@:
 	call	fmt_u64
+	mov	dword [g_adlb_n],0		; log_body: its body's start and end (logbody.inc)
+	mov	dword [g_adlb_tr],0
+	test	byte [g_ad_rep+rbx],ADREP_LB
+	jz	.no_body
+	imul	rax,r12,ADE_SIZE		; (this addon's: it has log_body)
+	cmp	dword [g_addons+rax+ADE_LOGB],0
+	je	.no_body
+	push	rdi
+	call	adlb_sizes
+	pop	rdi
+	mov	[g_adlb_n],r8d
+	mov	[g_adlb_tr],r9d
+	push	rdx
+	push	rcx
+	memit_x 13,10,'okena-body-head: '
+	pop	rax
+	call	fmt_u64
+	memit_x 13,10,'okena-body-total: '
+	pop	rax
+	call	fmt_u64
+.no_body:
 	memit_x 13,10,13,10
 	lea	rax,[g_ad_tmp]
 	sub	rdi,rax
@@ -3110,6 +3138,7 @@ ad_post_log:
 .indexed:
 	lea	eax,[ADQ_INDEX+r12*8]
 	add	eax,ebx
+	add	eax,[g_adlb_n]			; (log_body's bytes after the head)
 	add	eax,7
 	and	eax,not 7
 	mov	r10d,eax
@@ -3122,13 +3151,18 @@ ad_post_log:
 	mov	dword [rdi+ADQ_ID],0
 	mov	[rdi+ADQ_HLEN],ebx
 	mov	[rdi+ADQ_NHDR],r12w
-	mov	dword [rdi+ADQ_BLEN],0
+	mov	eax,[g_adlb_n]
+	mov	[rdi+ADQ_BLEN],eax
 	push	rdi
 	push	rbx
 	mov	ebx,[g_cur_log_sess]
 	call	ad_who
 	pop	rbx
 	pop	rdi
+	cmp	dword [g_adlb_tr],0		; (log_body: bytes between its ends not kept)
+	je	@f
+	or	eax,8
+@@:
 	mov	[rdi+ADQ_FLAGS],eax
 	mov	eax,[r15+H_ACT]
 	mov	[rdi+ADQ_ROUTE],eax
@@ -3149,6 +3183,13 @@ ad_post_log:
 	lea	rsi,[g_ad_tmp]
 	mov	ecx,ebx
 	rep	movsb
+	cmp	dword [g_adlb_n],0		; then the response's body, as kept
+	je	@f
+	push	rbx
+	mov	ebx,[g_cur_log_sess]
+	call	adlb_copy
+	pop	rbx
+@@:
 	pop	rcx
 	mov	[r13+ADW_HEAD],rcx
 	mov	rax,[r13+ADW_REQ]

@@ -3712,6 +3712,7 @@ http_resp_head:
 	and	dword [r15+H_FLAGS],not HX_UPGRADE	; the backend did not switch
 	mov	[r15+H_STATUS],eax
 	call	alx_resp_head			; (access log: upstream_ms)
+	call	adlb_start			; (an addon's log_body: logbody.inc)
 	; an error of the backend's, with a page of one's own for it (`errors
 	; ... backend`): its status stays, its body goes
 	cmp	eax,400

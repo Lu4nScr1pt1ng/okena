@@ -16,6 +16,7 @@ addon waf {
     run /usr/local/bin/coraza-okena -rules /etc/crs   # absolute path, then its arguments
     phases request_headers       # the default; also request_body, response_headers, response_body, log
     body 8KiB                    # the most of a body a call carries (up to 16MiB)
+    log_body 32KiB               # log calls carry the response's body: its first and last 16 KiB
     timeout 50ms                 # a call's time (default 200ms)
     on_error allow               # or deny (the default): 503
     concurrency 1024             # calls waiting at once, the whole instance (default 1024)
@@ -104,6 +105,20 @@ carries the same `stream`, so an addon can keep state from the request to its
 response and its log. A response phase's continue changes the response's
 fields; respond replaces the response (the backend's connection is closed);
 no answer with `on_error deny` is 502.
+
+**The response's body, after the fact.** `log_body SIZE` (64 bytes to 1
+MiB) on an addon with the log phase: its log calls carry the response's body
+as it went to the client, decoded (no chunk framing), whole when it fits in
+SIZE, else its first SIZE/2 bytes and its last SIZE/2, with `okena-body-head`
+(how many of the body's bytes are the response's start) and
+`okena-body-total` (all its bytes) among the fields, and the truncated flag
+when bytes between them were not kept. Nothing waits for it: a streamed
+answer (server-sent events, an LLM's tokens) goes to the client as it comes,
+and the copy is made beside it into a record of the session's (address space
+only, given back after the call). What an addon reads there is an
+exchange's outcome: the token usage at the end of an LLM's answer, an
+error's details. A route with such an addon does not relay large bodies by
+the zero-copy path (their bytes must pass through okena).
 
 ## What an addon can do
 

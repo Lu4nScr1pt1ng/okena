@@ -3713,6 +3713,10 @@ ce_vary_match:
 
 ; rsi = body bytes passing, ecx = how many, ebx, r15. Keeps all.
 cache_tee:
+	test	byte [g_ad_rep+rbx],ADREP_LB	; an addon's log_body: a copy (logbody.inc)
+	jz	@f
+	call	adlb_tee
+@@:
 	push	rax
 	sess_ptr
 	mov	eax,[rax+S_FLAGS]

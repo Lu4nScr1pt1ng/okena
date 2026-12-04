@@ -41,7 +41,8 @@ ADE_HASH		:= 64				; q: what makes it the same process across a reload
 ADE_POLL		:= 72				; q: µs it polls after a call
 ADE_BODY		:= 80				; d: the most of a body a call carries
 ADE_RING	:= 84				; d: its rings' bytes: twice the largest call, a power of two
-ADE_SIZE		:= 88
+ADE_LOGB	:= 88				; d: `log_body`: the response's body its log calls carry (logbody.inc)
+ADE_SIZE		:= 96
 
 RA_ADDONS	:= 140				; d: a route's addons, bit i for g_addons[i]
 
@@ -264,6 +265,24 @@ compile_addon:
 	ja	plan_bad_addon
 	mov	[r13+ADE_BODY],eax
 @@:
+	mov	dword [r13+ADE_LOGB],0		; log_body SIZE (logbody.inc)
+	mov	rdi,r12
+	mov	ecx,DIR_ADLOGB
+	call	find_child
+	test	rax,rax
+	jz	@f
+	mov	rax,[rax+N_ARGS]
+	mov	rdi,[rax+A_VAL]
+	mov	esi,[rax+A_VLEN]
+	call	parse_size
+	jc	plan_bad_logb
+	cmp	rax,64
+	jb	plan_bad_logb
+	cmp	rax,ADLB_MAX
+	ja	plan_bad_logb
+	and	eax,not 1
+	mov	[r13+ADE_LOGB],eax
+@@:
 	mov	rdi,r12
 	mov	ecx,DIR_ADPHASES
 	call	find_child
@@ -386,7 +405,16 @@ compile_addon:
 	mov	[r13+ADE_OPEN],rax
 .hash:
 	; its rings: twice the largest call (head, index, body), at least AD_RING
+	cmp	dword [r13+ADE_LOGB],0		; (log_body: only with the log phase)
+	je	@f
+	test	dword [r13+ADE_PHASES],ADP_LOG
+	jz	plan_bad_logb
+@@:
 	mov	eax,[r13+ADE_BODY]
+	cmp	eax,[r13+ADE_LOGB]
+	jae	@f
+	mov	eax,[r13+ADE_LOGB]
+@@:
 	add	eax,H_IN_CAP + 2048
 	add	eax,eax
 	mov	ecx,AD_RING
@@ -447,6 +475,13 @@ compile_addon:
 	ret
 
 cstring str_tm_addons, 'addons',0
+
+plan_bad_logb:
+	call	log_begin
+	out_lit 'addon: log_body SIZE (64 bytes to 1 MiB) is for an addon with the log phase (phases ... log)'
+	call	log_end
+	mov	edi,EXIT_CONFIG
+	jmp	exit_process
 
 plan_bad_addon:
 	call	log_begin

@@ -52,7 +52,8 @@ http_counted_try:
 	call	fcgi_active
 	test	eax,eax
 	jnz	.no
-	test	byte [g_ad_rep+rbx],ADREP_P	; (an addon's body buffer goes first)
+	test	byte [g_ad_rep+rbx],ADREP_P or ADREP_LB	; (an addon's body buffer goes first;
+						; an addon's log_body sees its bytes)
 	jnz	.no
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	hep_counted_start
