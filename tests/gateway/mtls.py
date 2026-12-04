@@ -382,7 +382,7 @@ def main():
             check(f"{what}: not in", r == "refused", r)
         check("an empty certificate list: not in", lie(REQ, [], cv=False) == "refused")
         check("  optional: in, as nobody", lie(OPT, [], cv=False)[0] in (401, 404), lie(OPT, [], cv=False))
-        long = "n" * 64
+        long = "n" * 60 + "tail"
         check("a name of 64 is whole, for the backend",
               body(req(REQ, cl.ctx([make(long, "ca", mk, cak)], mk))) == (200, long))
 
@@ -429,6 +429,11 @@ def main():
         t.close()
         r2 = req(REQ, a, session=sess)
         check("  it resumes, as the same client", reused and body(r2) == (200, "alice"), (reused, r2))
+        lc = cl.ctx([make(long, "ca", mk, cak)], mk)
+        r = req(REQ, lc)
+        r2 = req(REQ, lc, session=r[2] if isinstance(r, tuple) else None)
+        check("  a name of 64, resumed, is whole (the hello's PSK was made over its tail)",
+              isinstance(r2, tuple) and r2[2] is not None and body(r2) == (200, long), r2)
         n = cl.ctx()
         r3 = req(OPT, n, "/need")
         r4 = req(REQ, n, session=r3[2] if isinstance(r3, tuple) else None)
