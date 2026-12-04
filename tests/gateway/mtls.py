@@ -469,7 +469,7 @@ def main():
             ("auth mtls with no client_ca", text.replace("tls {{ cert".replace("{{", "{"), "tls { cert", 1).replace(f"; client_ca {tmp}/ca.pem }}", " }", 1)),
             ("client_ca and http3", text.replace("http2 on", "http3 on")),
             ("a client_ca that is not there", text.replace(f"client_ca {tmp}/ca.pem }}", "client_ca /nosuch }", 1)),
-            ("client_ca on tcp", f"pool b {{ server 127.0.0.1:1 }}\ntcp 127.0.0.1:{KT} {{ tls {{ cert {tmp}/srv.pem; key {tmp}/srv.key; client_ca {tmp}/ca.pem }}; to pool b }}\n")):
+            ("client_ca on udp", f"pool b {{ server 127.0.0.1:1 }}\nudp 127.0.0.1:{KT} {{ tls {{ cert {tmp}/srv.pem; key {tmp}/srv.key; client_ca {tmp}/ca.pem }}; to pool b }}\n")):
         c = tmp / "bad.conf"
         c.write_text(bad)
         q = subprocess.run(["timeout", "5", str(BIN), "-c", str(c)], capture_output=True, text=True, timeout=8)

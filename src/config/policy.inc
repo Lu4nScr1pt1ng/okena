@@ -267,9 +267,9 @@ policy_route:
 	pop	rbx
 	ret
 
-; rdi = a listener with its tls checked: `client_ca` where it can work. A tcp
-; listener's bytes go to the kernel with no one to ask who the client is; QUIC's
-; handshake is another path, with no client certificates yet.
+; rdi = a listener with its tls checked: `client_ca` where it can work (http,
+; and tcp, whose backend learns who the client is from its PROXY v2 header);
+; QUIC's handshake is another path, with no client certificates yet.
 check_client_ca:
 	push	rbx
 	push	r12
@@ -287,9 +287,12 @@ check_client_ca:
 	lea	rax,[dir_table + D_SIZE*DIR_HTTP]
 	cmp	[r12+N_DEF],rax
 	je	@f
+	lea	rax,[dir_table + D_SIZE*DIR_TCP]	; a tcp listener that ends TLS: who the
+	cmp	[r12+N_DEF],rax			; client is goes in its PROXY header (peer.inc)
+	je	.out
 	mov	rdi,rbx
 	call	policy_error
-	out_lit 'client_ca is for `http` listeners'
+	out_lit 'client_ca is for `http` and `tcp` listeners'
 	call	cfg_diag_end
 	call	cfg_error_limit
 	jmp	.out

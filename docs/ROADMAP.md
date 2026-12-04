@@ -1369,3 +1369,66 @@ tests on both engines, routes that do not use an item unchanged.
 
 Not in this phase: xDS (Envoy's control-plane protocol; okena's
 control planes are the Gateway API, Ingress and its own route API).
+
+## Phase 19 — What is left
+
+A fourth audit (2026-12-04), after phase 18, of what people still reach for
+in nginx, HAProxy, Envoy, Traefik and Kong. Same rules: tests on both
+engines, routes that do not use an item unchanged.
+
+1. The client's certificate, told: `${tls.client.subject}`, `issuer`,
+   `serial`, `fingerprint`, `san`, `not_after` and `${tls.version}` /
+   `${tls.cipher}` for headers, logs and `match`; the whole certificate to
+   the backend (`client_cert forward=pem|xfcc`, as nginx's
+   `$ssl_client_escaped_cert`, Envoy's XFCC, Traefik's passTLSClientCert);
+   client certificates on TLS 1.2 and on `tcp` listeners. **Done
+   2026-12-04** (src/tls/ccinfo.inc, src/l4/pptls.inc,
+   tests/gateway/mtlsvars.py), as variables rather than a directive
+   (`header set x-forwarded-client-cert ${tls.client.xfcc}`,
+   `${tls.client.cert}`), so `match` and access log fields read them too:
+   a 16-byte record a session for the version and suite (taken when its
+   handshake is done), a 4 KiB one for the leaf's DER and SHA-256 (taken
+   after it was verified), both mapped only when the configuration reads
+   them; values made when a request reads them (RFC 4514 names, SANs, PEM,
+   Envoy's XFCC). A resumption: the tickets of a `client_ca` listener name
+   the certificate by its SHA-256 (TKP_FP, TK12P_FP), a store the workers
+   share gives it back, and a ticket whose certificate is gone is not
+   taken. TLS 1.2 already asked for certificates. `tcp` listeners take
+   `client_ca`; with `proxy_protocol send v2`, the TLVs of HAProxy's
+   send-proxy-v2-ssl-cn (authority, SSL: client flags, verify, version,
+   CN, cipher), added to the header once the handshake is done (PXT_*, a
+   table of their own). Found on the way: a TLS 1.3 hello built the PSK
+   over its ticket's client name (HL_PSK 96 bytes into a 160-byte ticket):
+   a resumed client with a name past 16 bytes reached the backend with
+   bytes of the PSK in x-user-id (86d0bad); and a `tcp` listener that ends
+   TLS closed with a bare FIN (kTLS sends no close_notify), so clients
+   dropped their sessions: a close_notify alert record now goes first.
+   HTTP/3 with `client_ca` still refused (QUIC's handshake carries no
+   client certificate yet).
+2. Request buffering: `buffer request max=SIZE` on a route takes the whole
+   body from the client before a backend is asked (nginx's
+   `proxy_request_buffering`), for backends with a few synchronous workers
+   that a slow upload would hold.
+3. Bans: `ban` counts what clients get (statuses, refusals) in a window and
+   refuses a client past a threshold for a while (HAProxy's stick tables,
+   fail2ban), against brute force and scanners; listed and lifted through
+   the admin socket.
+4. AWS Signature V4 to backends: a pool's `sign aws` signs each request
+   (S3, R2, MinIO and other S3-compatible stores, Lambda function URLs),
+   with keys from a file or the environment.
+5. Cache conditions: `cache ... bypass=cookie:NAME,header:NAME` (fetched
+   fresh, still stored), `no_store=` (not stored), and `key=` fields beyond
+   `vary` (nginx's `proxy_cache_bypass`, `proxy_no_cache`,
+   `proxy_cache_key`).
+6. `map`: a table, inline or from a file, from one value (host, header,
+   cookie, path, client) to another, read as `${map.NAME}` in headers,
+   limit keys and `match` (nginx's `map`, HAProxy's map files).
+7. STARTTLS on `tcp` listeners: TLS terminated after PostgreSQL's
+   SSLRequest and SMTP's, IMAP's and POP3's STARTTLS, so those servers get
+   okena's certificates and ACME like any other.
+8. SOCKS5 in the forward proxy: `tunnel socks5` beside CONNECT, with the
+   same ports, private address and user rules.
+9. A CAPTCHA addon: Cloudflare Turnstile, hCaptcha and reCAPTCHA checked
+   server side, a signed cookie after, beside `challenge`'s proof of work.
+10. Around okena: syntax highlighting for its configuration (Vim, VS Code /
+    TextMate) and a Grafana dashboard for its metrics in contrib/.

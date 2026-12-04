@@ -323,6 +323,7 @@ pp_build:
 	mov	ebx,edx				; local port
 	px_of	r12				; (the header goes in its own record)
 	mov	dword [r12+PX_HOFF],0
+	mov	dword [r12+PX_EXT],0		; (TLS TLVs, later: pptls.inc)
 	; both sides have one family: a dual-stack socket sees IPv4 clients
 	; as mapped addresses on a mapped local address, both normalized
 	imul	rax,r13,LS_SIZE

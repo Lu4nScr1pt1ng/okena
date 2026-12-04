@@ -704,8 +704,45 @@ http :443 {
 `optional` lets it through, and routes with `auth mtls` answer 401. Chains
 are verified against the CAs in the file, with dates, key usage and the
 `crl=` revocation lists. The certificate's commonName goes to the backend in
-`x-user-id` (or `identity=`). Not available on `tcp` listeners or together
-with `http3`.
+`x-user-id` (or `identity=`). TLS 1.3 and 1.2 both ask for one. Not available
+together with `http3` yet.
+
+**What the certificate says.** Header values, redirects, `match` and the
+access log read it through variables:
+
+```nginx
+route /api/* {
+    header set x-forwarded-client-cert ${tls.client.xfcc}   # Envoy's format
+    header set x-ssl-client-s-dn "${tls.client.subject}"
+    header set x-ssl-client-cert ${tls.client.cert}         # nginx's $ssl_client_escaped_cert
+    match tls.client.uri=spiffe://example.com/ns/billing/* { to pool billing }
+    to pool api
+}
+```
+
+| Variable | Value |
+|---|---|
+| `${tls.client.verify}` | `SUCCESS` when a certificate was verified, else `NONE` |
+| `${tls.client.subject}`, `${tls.client.issuer}` | the names as RFC 4514 writes them: `CN=alice,OU=ops,O=Acme\, Inc,C=BR` |
+| `${tls.client.cn}` | the subject's commonName |
+| `${tls.client.serial}` | the serial number in hex, whole bytes (`0EE1...`) |
+| `${tls.client.fingerprint}` | SHA-256 of the certificate, lower-case hex |
+| `${tls.client.not_before}`, `${tls.client.not_after}` | `2026-12-04T10:00:00Z` |
+| `${tls.client.san}` | every subject alternative name with its kind: `DNS:a.example,URI:spiffe://x/y,email:a@b.example,IP:10.0.0.1` |
+| `${tls.client.dns}`, `${tls.client.uri}`, `${tls.client.email}` | the names of one kind, comma-separated |
+| `${tls.client.cert}` | the certificate in PEM, URL-encoded |
+| `${tls.client.xfcc}` | an `x-forwarded-client-cert` element: `Hash=...;Subject="...";URI=...;DNS=...` |
+| `${tls.version}`, `${tls.cipher}` | `TLSv1.3`, `TLS_AES_128_GCM_SHA256` (any TLS listener, client certificate or not) |
+
+What is not there is empty. `header set` replaces what a client sent under
+the same name, so a client cannot hand the backend a certificate of its own
+making. A resumed session (a ticket) says the same as its first handshake:
+the workers keep the certificates their tickets name, and a ticket whose
+certificate is gone is not taken (the client shows its certificate again).
+Values are made when a request reads them, from the certificate kept for the
+connection; a configuration that reads none keeps nothing. Certificates
+larger than 4 KiB are verified as any other but not kept: their variables are
+empty.
 
 ### Encrypted Client Hello
 
@@ -729,6 +766,26 @@ tcp :993 {
     to 10.0.0.30:143
 }
 ```
+
+With `client_ca` the client shows a certificate here too, and with
+`proxy_protocol send v2` the backend learns about the TLS from the header's
+TLVs, as HAProxy's `send-proxy-v2-ssl-cn` writes them (and okena's own
+`proxy_protocol accept` reads them): `PP2_TYPE_AUTHORITY` the name asked
+for, `PP2_TYPE_SSL` with its client flags (SSL, a certificate in this
+connection, in this session) and verify (0: a certificate verified), and the
+sub-TLVs for the version, the certificate's commonName and the suite:
+
+```nginx
+tcp :5432 {
+    tls { cert /etc/okena/db.pem key=/etc/okena/db.key; client_ca /etc/okena/clients.pem }
+    proxy_protocol send v2
+    to pool postgres
+}
+```
+
+When the backend is done, the client gets a `close_notify` before the end
+of the connection, so that it can tell the end from a cut (and keeps its
+session for a resumption).
 
 Or route by the name the client asks for, without decrypting:
 
@@ -847,6 +904,7 @@ route /api/* {
 | `client.asn=13335,AS15169` | the client's autonomous system, with `okena { geoip_asn FILE }` |
 | `tls.ja4=t13d1516h2_8daaf6152771_e5627efa2ab1` | the client's [JA4](#client-fingerprints-ja4) (`~` for a pattern) |
 | `tls.sni=api.example.com` | the name the TLS client asked for (SNI, lower case; `*` and `~` as for headers) |
+| `tls.client.uri=spiffe://example.com/*`, `tls.version=TLSv1.3` | the TLS and the client's certificate: any of the [`${tls.client.*}`](#client-certificates-mtls) by its name (`*` and `~` as for headers) |
 | `jwt.scope=admin`, `jwt.groups=ops,dev` | a claim of the bearer token, read as `require` reads it (a string's words, an array's elements, a number as written; a dotted path into objects): on a route whose `auth jwt` checks that token |
 | `proxy.aws_vpce=vpce-0a1b` | a TLV of the PROXY v2 header (`proxy.authority`, `proxy.unique_id`, ...; `=`, `*`, `~` as for headers) |
 | `path=~REGEX` | the normalized path |
@@ -1206,6 +1264,7 @@ listener; a route's are tried first, and the first that applies is used.
   | `${auth.user}` | who the route's `auth` proved |
   | `${tls.sni}` | the name the TLS client asked for (lower case) |
   | `${tls.ja4}` | the client's [TLS fingerprint](#client-fingerprints-ja4) |
+  | `${tls.version}`, `${tls.cipher}`, `${tls.client.*}` | the TLS, and the [client's certificate](#client-certificates-mtls) |
   | `${proxy.NAME}` | behind a balancer that sends PROXY v2, one of its TLVs (below) |
 
   What is not there is empty. A `response header` value can't read the
@@ -2303,6 +2362,7 @@ those above, what the list names (16 at most):
 ```nginx
 access_log /var/log/okena/access.log fields=header:x-user,response_header:content-type,cookie:sess,query:page,user,protocol,sni,cache,country,asn
 access_log /var/log/okena/access.log format=combined    # or common
+access_log /var/log/okena/access.log fields=tls.version,tls.cipher,tls.client.subject,tls.client.fingerprint
 ```
 
 | Item | The field |
@@ -2312,6 +2372,7 @@ access_log /var/log/okena/access.log format=combined    # or common
 | `user` | who the route's `auth` proved |
 | `protocol` | `"HTTP/1.0"`, `"HTTP/1.1"`, `"HTTP/2"`, `"HTTP/3"` |
 | `sni` | the name the TLS client asked for |
+| `tls.version`, `tls.cipher`, `tls.client.subject`... | the TLS and the client's certificate: any of the [`${tls.client.*}`](#client-certificates-mtls) by its name |
 | `cache` | on a route with `cache`: `hit`, `miss`, `stored`, `bypass`, `method` |
 | `country`, `asn` | the client's, with `okena { geoip }` and `geoip_asn` |
 

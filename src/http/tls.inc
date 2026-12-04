@@ -237,6 +237,7 @@ tls_count:
 	cmp	edx,1
 	ja	@f
 	call	alx_tls				; (access log: its version)
+	call	cci_done			; (${tls.*}: ccinfo.inc)
 @@:
 	sess_ptr
 	mov	ecx,[rax+S_LST]
@@ -280,6 +281,7 @@ http_tls_hello_go:
 	mov	r9d,H_TLS_ROOM
 	call	tls_hello
 	call	ja4_take			; (its fingerprint, when computed)
+	call	cci_take			; (a resumption's certificate: ccinfo.inc)
 	cmp	eax,TH_MORE
 	je	http_tls_read
 	cmp	eax,TH_WAIT
@@ -827,6 +829,8 @@ http_tls_established:
 	jmp	h2_start
 .tcp:
 	; a tcp listener: now the upstream, bytes both ways in plaintext
+	call	pxt_add				; (its PROXY v2 header: the TLS's TLVs, pptls.inc)
+	sess_ptr
 	and	dword [rax+S_FLAGS],not SF_TLS_HS
 	mov	dword [r15+H_STATE],0
 	mov	edi,ebx

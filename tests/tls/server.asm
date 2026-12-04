@@ -283,6 +283,11 @@ bss
 end bss
 ja4_hello:
 sni_note:
+cci_hello_reset:
+	ret
+; (nor client certificates' details: ccinfo.inc)
+cci_resume:
+	clc
 	ret
 
 ; edx = bytes from g_out: written, or CF.

@@ -80,6 +80,8 @@ macro plan_regions action
 	action g_plan_busy_poll, 8
 	action g_plan_ja4, 4
 	action g_plan_sni, 4
+	action g_plan_tlsv, 4
+	action g_plan_ccert, 4
 	action g_plan_zone, 4
 	action g_plan_tunpool, 4
 	action g_plan_mpush, 4
@@ -637,6 +639,7 @@ supervisor_reload:
 	call	fleet_rings_init
 	call	spawn_fleet
 	call	bc_reload			; okena-bcrypt: again, with the new plan
+	call	ccs_init			; (client certificates' store, when now read: ccinfo.inc)
 	call	mod_init_reload			; handler modules: their data read again (modules.inc)
 	call	tr_reload			; okena-resolve too (tunnel.inc)
 	mov	edi,[g_xdp_pid]			; okena-xdp: again, with the new plan

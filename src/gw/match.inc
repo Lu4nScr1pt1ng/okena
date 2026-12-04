@@ -31,6 +31,7 @@ LK_ASN		:= 9				; `client.asn`
 LK_JA4		:= 11				; `tls.ja4` (ja4.inc)
 LK_SNI		:= 12				; `tls.sni`: the name the TLS client asked for
 LK_JWT		:= 13				; `jwt.CLAIM`: a bearer token's claim (MC_NLEN: its g_jreq line)
+LK_TLSV		:= 14				; `tls.version`, `tls.client.*` (MC_NLEN: its CCV_*, ccinfo.inc)
 
 MB_RT		:= 0				; d: its variant, in g_mroutes
 MB_CFIRST	:= 4				; d
@@ -128,6 +129,8 @@ mc_holds:
 	je	.sni
 	cmp	eax,LK_JWT
 	je	.jwt
+	cmp	eax,LK_TLSV
+	je	.tlsv
 	; client.ip
 	cmp	dword [g_cr_dry],0
 	je	@f
@@ -212,6 +215,10 @@ mc_holds:
 .jwt:
 	call	mc_jwt
 	jmp	.out
+.tlsv:
+	mov	eax,[r12+MC_NLEN]
+	call	cci_value
+	jmp	.compare
 .ppt:
 	mov	ecx,[r12+MC_NLEN]
 	lea	rdi,[g_ppt_val]
@@ -656,6 +663,20 @@ match_conditions:
 	mov	dword [g_plan_ja4],1
 	jmp	.taken
 .not_ja4:
+	cmp	ecx,4				; tls.version, tls.client.subject...: the TLS
+	jbe	.not_tlsv			; and the client's certificate (ccinfo.inc)
+	cmp	dword [rsi],'tls.'
+	jne	.not_tlsv
+	call	hvar_lookup
+	jc	.not_tlsv
+	cmp	eax,HV_TLS
+	jb	.not_tlsv
+	call	hvar_need
+	sub	eax,HV_TLS
+	mov	dword [rbx+MC_KIND],LK_TLSV
+	mov	[rbx+MC_NLEN],eax
+	jmp	.taken
+.not_tlsv:
 	cmp	ecx,7				; proxy.NAME: a PROXY header's TLV (pptlv.inc)
 	jb	.not_ppt
 	cmp	dword [rsi],'prox'
@@ -909,7 +930,7 @@ match_entries:
 
 plan_bad_match:
 	call	log_begin
-	out_lit 'match needs conditions: method=, header:NAME[=VALUE], query:NAME[=VALUE], cookie:NAME[=VALUE], client.ip=CIDR, client.country=CC (with geoip), client.asn=N,N (with geoip_asn), tls.ja4=FINGERPRINT, tls.sni=NAME, jwt.CLAIM=VALUE[,VALUE] (on a route with auth jwt), proxy.NAME[=VALUE] (a PROXY header: authority, unique_id, alpn, ssl_version, aws_vpce, azure_linkid, gcp_psc), path=~REGEX (and NAME=~REGEX), any of them negated with ! (!header:x-a); pools that exist; no `match` or `use` inside; at most 1024 in a route'
+	out_lit 'match needs conditions: method=, header:NAME[=VALUE], query:NAME[=VALUE], cookie:NAME[=VALUE], client.ip=CIDR, client.country=CC (with geoip), client.asn=N,N (with geoip_asn), tls.ja4=FINGERPRINT, tls.sni=NAME, tls.version=, tls.cipher=, tls.client.subject= (and the other ${tls.client.*}), jwt.CLAIM=VALUE[,VALUE] (on a route with auth jwt), proxy.NAME[=VALUE] (a PROXY header: authority, unique_id, alpn, ssl_version, aws_vpce, azure_linkid, gcp_psc), path=~REGEX (and NAME=~REGEX), any of them negated with ! (!header:x-a); pools that exist; no `match` or `use` inside; at most 1024 in a route'
 	call	log_end
 	mov	edi,EXIT_CONFIG
 	jmp	exit_process

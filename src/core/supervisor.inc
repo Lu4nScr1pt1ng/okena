@@ -96,6 +96,7 @@ supervisor_main:
 	call	fleet_seed			; (fleet_limits: the keys' seed from its key)
 	call	fleet_rings_init
 	call	bc_init				; (bcrypt: the shared table, before workers fork)
+	call	ccs_init			; (client certificates for resumptions: ccinfo.inc)
 	call	tr_init				; (tunnels: okena-resolve's table, tunnel.inc)
 	call	mod_init_all			; (handler modules: their data, before workers fork)
 	call	stats_table_init

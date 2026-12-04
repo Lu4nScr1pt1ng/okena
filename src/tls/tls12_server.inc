@@ -44,8 +44,9 @@ TK12P_MASTER	:= 16				; 48
 TK12P_CCA	:= 64				; d: the listener's client_ca (TKP_CCA's), 0 none
 TK12P_PEERL	:= 68				; d: who the client's certificate said
 TK12P_PEER	:= 72				; (MTLS_NAME_MAX)
-TK12_PT		:= 136
-TK12_SIZE	:= TK_SEALED + TK12_PT + 16	; 168
+TK12P_FP	:= 136				; its certificate's SHA-256 (32), 0 none (ccinfo.inc)
+TK12_PT		:= 168
+TK12_SIZE	:= TK_SEALED + TK12_PT + 16	; 200
 
 T12_HS_MAX	:= 20480			; the client's second flight, its handshake messages
 
@@ -1458,8 +1459,14 @@ tls12_ticket_new:
 	mov	[rbx+TK_SEALED+TK12P_CCA],eax
 	mov	ecx,[rsi+TS_PEERL]
 	mov	[rbx+TK_SEALED+TK12P_PEERL],ecx
+	push	rsi
 	add	rsi,TS_PEER
 	lea	rdi,[rbx+TK_SEALED+TK12P_PEER]
+	rep	movsb
+	pop	rsi
+	add	rsi,TS_CFP
+	lea	rdi,[rbx+TK_SEALED+TK12P_FP]
+	mov	ecx,32
 	rep	movsb
 @@:
 	lea	rdi,[rbx+TK_NONCE]
@@ -1565,6 +1572,13 @@ tls12_resume_try:
 	jne	.no
 	test	eax,eax
 	jz	@f
+	push	rbx				; its certificate, when it is read
+	mov	rbx,rdi				; (ccinfo.inc): from the store, or a
+	lea	rsi,[r8+TK12P_FP]		; full handshake
+	mov	ecx,[r8+TK12P_PEERL]
+	call	cci_resume
+	pop	rbx
+	jc	.no
 	mov	ecx,[r8+TK12P_PEERL]		; who the client is, as it was
 	cmp	ecx,MTLS_NAME_MAX
 	jbe	.peer

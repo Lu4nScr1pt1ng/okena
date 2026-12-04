@@ -35,6 +35,7 @@ AFK_SNI		:= 7
 AFK_CACHE	:= 8
 AFK_COUNTRY	:= 9
 AFK_ASN		:= 10
+AFK_TLS		:= 16				; tls.version .. tls.client.xfcc: AFK_TLS + CCV_* (ccinfo.inc)
 ALF_MAX		:= 16				; a listener's fields
 MAX_ALF		:= 4096				; all of them
 ALF_SHIFT	:= 12				; a session's record: lengths, then values
@@ -71,6 +72,22 @@ rodata
 		db 5,'cache',AFK_CACHE,0
 		db 7,'country',AFK_COUNTRY,0
 		db 3,'asn',AFK_ASN,0
+		db 11,'tls.version',AFK_TLS + CCV_VER,0
+		db 10,'tls.cipher',AFK_TLS + CCV_CIPHER,0
+		db 17,'tls.client.verify',AFK_TLS + CCV_VERIFY,0
+		db 18,'tls.client.subject',AFK_TLS + CCV_SUBJECT,0
+		db 17,'tls.client.issuer',AFK_TLS + CCV_ISSUER,0
+		db 13,'tls.client.cn',AFK_TLS + CCV_CN,0
+		db 17,'tls.client.serial',AFK_TLS + CCV_SERIAL,0
+		db 22,'tls.client.fingerprint',AFK_TLS + CCV_FP,0
+		db 21,'tls.client.not_before',AFK_TLS + CCV_NB,0
+		db 20,'tls.client.not_after',AFK_TLS + CCV_NA,0
+		db 14,'tls.client.san',AFK_TLS + CCV_SAN,0
+		db 14,'tls.client.dns',AFK_TLS + CCV_DNS,0
+		db 14,'tls.client.uri',AFK_TLS + CCV_URI,0
+		db 16,'tls.client.email',AFK_TLS + CCV_EMAIL,0
+		db 15,'tls.client.cert',AFK_TLS + CCV_CERT,0
+		db 15,'tls.client.xfcc',AFK_TLS + CCV_XFCC,0
 		db 0
 	alf_months	db 'JanFebMarAprMayJunJulAugSepOctNovDec'
 end rodata
@@ -157,6 +174,13 @@ alf_compile:
 	jne	@f
 	mov	dword [g_plan_sni],1
 @@:
+	cmp	eax,AFK_TLS
+	jb	@f
+	push	rax
+	add	eax,HV_TLS - AFK_TLS
+	call	hvar_need			; (the TLS kept: ccinfo.inc)
+	pop	rax
+@@:
 	add	r12,r8				; past it and its comma
 	sub	r13d,r8d
 	jz	.listed
@@ -229,8 +253,8 @@ alf_item:
 	clc
 	ret
 .plain:
-	xor	edx,edx
-	xor	ecx,ecx
+	mov	rdx,rdi				; (its own name, for the line)
+	mov	ecx,esi
 	clc
 	ret
 .next:
@@ -243,7 +267,7 @@ alf_item:
 
 alf_bad:
 	call	log_begin
-	out_lit 'access_log: fields= is a comma-separated list of header:NAME, response_header:NAME, cookie:NAME, query:NAME, user, protocol, sni, cache, country, asn (16 at most); format= is json, combined or common'
+	out_lit 'access_log: fields= is a comma-separated list of header:NAME, response_header:NAME, cookie:NAME, query:NAME, user, protocol, sni, cache, country, asn, tls.version, tls.cipher, tls.client.* (16 at most); format= is json, combined or common'
 	call	log_end
 	mov	edi,EXIT_CONFIG
 	jmp	exit_process
@@ -535,6 +559,8 @@ alf_fields:
 	je	.cache
 	cmp	eax,AFK_COUNTRY
 	je	.country
+	cmp	eax,AFK_TLS
+	jae	.tls
 	; asn
 	memit ',"asn":'
 	call	.geo_client
@@ -574,6 +600,22 @@ alf_fields:
 	test	ecx,ecx
 	jz	.null
 	mov	rsi,rax
+	mov	edx,ecx
+	jmp	.string
+.tls:						; ,"tls.client.cn":"..."
+	sub	eax,AFK_TLS
+	push	rax
+	mov	word [rdi],',"'
+	add	rdi,2
+	mov	rsi,[r13+AF_NAME]
+	mov	ecx,[r13+AF_NLEN]
+	rep	movsb
+	mov	word [rdi],'":'
+	add	rdi,2
+	pop	rax
+	call	cci_value
+	test	ecx,ecx
+	jz	.null
 	mov	edx,ecx
 	jmp	.string
 .cache:

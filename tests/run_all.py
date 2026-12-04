@@ -405,6 +405,8 @@ SUITES = [
     ("forward epoll", ["tests/gateway/forward.py", "epoll"]),
     ("mtls io_uring", ["tests/gateway/mtls.py", "io_uring"]),
     ("mtls epoll", ["tests/gateway/mtls.py", "epoll"]),
+    ("mtlsvars io_uring", ["tests/gateway/mtlsvars.py", "io_uring"]),
+    ("mtlsvars epoll", ["tests/gateway/mtlsvars.py", "epoll"]),
     ("chain io_uring", ["tests/gateway/chain.py", "io_uring"]),
     ("chain epoll", ["tests/gateway/chain.py", "epoll"]),
     ("policy io_uring", ["tests/gateway/policy.py", "io_uring"]),

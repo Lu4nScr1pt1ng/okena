@@ -674,8 +674,7 @@ sni_worker_init:
 	ja	.none
 	mov	[g_sni_base],rax
 .none:
-	xor	eax,eax
-	ret
+	jmp	cci_worker_init			; (${tls.version}, ${tls.client.*}: ccinfo.inc)
 
 ; rsi = the name a hello asked for, edx = its length (0: none): g_sni, when
 ; names are kept. Keeps all.

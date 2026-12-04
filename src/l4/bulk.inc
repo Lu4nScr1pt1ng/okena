@@ -604,7 +604,13 @@ bulk_pump_#sfx:
 	; the source is done: pass the FIN on, keep the other way open
 	or	dword [r13+S_FLAGS],eof
 	test	dword [r13+S_FLAGS],oeof
+	if dir
+	jnz	.both_cn
+	mov	edx,1
+	call	l4_close_notify			; (a TLS client is told first: pptls.inc)
+	else
 	jnz	.both
+	end if
 	mov	edi,OP_S_SHUT
 	mov	esi,ebx
 	call	sess_sqe
@@ -612,6 +618,11 @@ bulk_pump_#sfx:
 	dst_sock
 	mov	dword [rax+SQE_LEN],SHUT_WR
 	ret
+	if dir
+.both_cn:
+	xor	edx,edx
+	call	l4_close_notify
+	end if
 .both:
 	mov	edi,ebx
 	jmp	session_close

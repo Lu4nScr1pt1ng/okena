@@ -83,7 +83,8 @@ TS_FNACCN	:= TS_FNSEQ + 4			; d
 TS_FNCCS	:= TS_FNACCN + 4		; d
 TS_FNSKIP	:= TS_FNCCS + 4			; d
 TS_FNACC	:= TS_FNSKIP + 4		; 64
-TS_SIZE		:= TS_FNACC + 64
+TS_CFP		:= TS_FNACC + 64		; the client's certificate's SHA-256, 0 none (its tickets: ccinfo.inc)
+TS_SIZE		:= TS_CFP + 32
 
 ; QUIC (RFC 9001): the handshake without records. The caller sets TF_QUIC
 ; and TS_QT; tls_hello then takes the ClientHello message itself (from
@@ -162,8 +163,9 @@ TKP_CCA		:= 56				; d: the listener's `client_ca` (first | count << 16), 0 none:
 						; a ticket resumes only where the same CAs are asked
 TKP_PEERL	:= 60				; d: who the client's certificate said, 0 none
 TKP_PEER	:= 64				; (MTLS_NAME_MAX)
-TK_PT		:= 128
-TK_SIZE		:= TK_SEALED + TK_PT + 16	; 160
+TKP_FP		:= 128				; its certificate's SHA-256 (32), 0 none (ccinfo.inc)
+TK_PT		:= 160
+TK_SIZE		:= TK_SEALED + TK_PT + 16	; 192
 ; NewSessionTicket: lifetime (4), age_add (4), an empty nonce (1), the ticket
 ; (2 + TK_SIZE), no extensions (2)
 NST_BODY	:= 13 + TK_SIZE
@@ -350,6 +352,7 @@ end macro
 tls_hello:
 	mov	dword [g_ja4_ok],0
 	mov	dword [g_sni_ok],0
+	call	cci_hello_reset			; (nothing staged: ccinfo.inc)
 	call	thx_sha256			; (until the suite says otherwise)
 	push	rbx
 	push	rbp
@@ -1201,6 +1204,13 @@ tls_hello:
 	mov	eax,[rbx+TS_TKCCA]
 	cmp	eax,[rbp+HL_TICKET+TK_SEALED+TKP_CCA]
 	jne	.full				; another listener's CAs (or none, or some)
+	test	eax,eax
+	jz	@f
+	lea	rsi,[rbp+HL_TICKET+TK_SEALED+TKP_FP]	; its certificate, when it is read
+	mov	ecx,[rbp+HL_TICKET+TK_SEALED+TKP_PEERL]	; (ccinfo.inc): from the store, or
+	call	cci_resume			; a full handshake
+	jc	.full
+@@:
 	lea	rsi,[rbp+HL_TICKET+TK_SEALED+TKP_PSK]
 	lea	rdi,[rbp+HL_PSK]
 	mov	ecx,32
@@ -1928,6 +1938,10 @@ tls_hello:
 	mov	[rbp+HL_TICKET+TK_SEALED+TKP_PEERL],ecx
 	lea	rsi,[rbx+TS_PEER]
 	lea	rdi,[rbp+HL_TICKET+TK_SEALED+TKP_PEER]
+	rep	movsb
+	lea	rsi,[rbx+TS_CFP]
+	lea	rdi,[rbp+HL_TICKET+TK_SEALED+TKP_FP]
+	mov	ecx,32
 	rep	movsb
 	lea	rsi,[rbp+HL_RAND+64]
 	lea	rdi,[rbp+HL_TICKET+TK_NONCE]

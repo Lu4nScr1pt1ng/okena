@@ -449,6 +449,10 @@ cc_ticket:
 	lea	rsi,[rbx+TS_PEER]
 	lea	rdi,[rbx+TS_TKT+TK_SEALED+TKP_PEER]
 	rep	movsb
+	lea	rsi,[rbx+TS_CFP]
+	lea	rdi,[rbx+TS_TKT+TK_SEALED+TKP_FP]
+	mov	ecx,32
+	rep	movsb
 	lea	rdi,[rbx+TS_TKAGE]		; age_add, then the nonce
 	mov	esi,4
 	xor	edx,edx
@@ -553,6 +557,9 @@ cc_check_cert:
 	mov	[rbx+TS_PEERL],ecx
 	lea	rdi,[rbx+TS_PEER]
 	rep	movsb
+	mov	rsi,r12				; the leaf, for ${tls.client.*} (ccinfo.inc)
+	mov	edx,r13d
+	call	cci_stage
 	mov	eax,1
 	jmp	.out
 .no:

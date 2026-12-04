@@ -1143,7 +1143,7 @@ ep_connected:
 	jz	.relay
 	mov	edi,[rax+S_UPFD]
 	call	px_ptr
-	lea	rsi,[rax+PX_HDR]
+	call	px_bytes			; (its own, or with TLS TLVs: pptls.inc)
 	mov	edx,[rax+PX_HLEN]
 	push	rdx
 	mov	eax,SYS_write
@@ -1658,6 +1658,10 @@ ep_pump:
 .eof:
 	; pass the FIN on and keep the other direction open
 	or	[r12+S_FLAGS],ebp
+	cmp	ebp,SF_U_EOF			; the backend's end: a TLS client is
+	jne	@f				; told first (pptls.inc)
+	call	l4_close_notify
+@@:
 	mov	eax,[r12+S_FLAGS]
 	and	eax,SF_C_EOF or SF_U_EOF
 	cmp	eax,SF_C_EOF or SF_U_EOF

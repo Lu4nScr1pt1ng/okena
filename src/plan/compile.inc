@@ -470,6 +470,8 @@ plan_compile:
 	mov	dword [g_plan_mq],0		; (routes with `tunnel udp`)
 	mov	byte [g_plan_keylog],0
 	mov	dword [g_plan_sni],0		; (set by what reads ${tls.sni} and the like)
+	mov	dword [g_plan_tlsv],0		; (and ${tls.version}, ${tls.client.*}: ccinfo.inc)
+	mov	dword [g_plan_ccert],0
 	mov	dword [g_plan_alf],0		; (access log fields=: alf.inc)
 	mov	dword [g_plan_tpxpool],0	; (transparent listeners: tproxy.inc)
 	mov	dword [g_tpx_sv],NIL

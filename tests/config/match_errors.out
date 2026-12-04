@@ -1,4 +1,4 @@
 exit: 2
 --- stdout
 --- stderr
-okena: match needs conditions: method=, header:NAME[=VALUE], query:NAME[=VALUE], cookie:NAME[=VALUE], client.ip=CIDR, client.country=CC (with geoip), client.asn=N,N (with geoip_asn), tls.ja4=FINGERPRINT, tls.sni=NAME, jwt.CLAIM=VALUE[,VALUE] (on a route with auth jwt), proxy.NAME[=VALUE] (a PROXY header: authority, unique_id, alpn, ssl_version, aws_vpce, azure_linkid, gcp_psc), path=~REGEX (and NAME=~REGEX), any of them negated with ! (!header:x-a); pools that exist; no `match` or `use` inside; at most 1024 in a route
+okena: match needs conditions: method=, header:NAME[=VALUE], query:NAME[=VALUE], cookie:NAME[=VALUE], client.ip=CIDR, client.country=CC (with geoip), client.asn=N,N (with geoip_asn), tls.ja4=FINGERPRINT, tls.sni=NAME, tls.version=, tls.cipher=, tls.client.subject= (and the other ${tls.client.*}), jwt.CLAIM=VALUE[,VALUE] (on a route with auth jwt), proxy.NAME[=VALUE] (a PROXY header: authority, unique_id, alpn, ssl_version, aws_vpce, azure_linkid, gcp_psc), path=~REGEX (and NAME=~REGEX), any of them negated with ! (!header:x-a); pools that exist; no `match` or `use` inside; at most 1024 in a route

@@ -446,6 +446,7 @@ sessions_init:
 	call	pace_worker_init
 	call	date_tick			; (the Date line of okena's heads, proxy.inc)
 	call	ppt_worker_init			; (PROXY TLVs, pptlv.inc)
+	call	pxt_worker_init			; (PROXY v2 TLS TLVs, pptls.inc: before the TLS tables)
 	call	ja4_worker_init			; (TLS fingerprints, ja4.inc)
 	call	tun_worker_init			; (CONNECT tunnels, tunnel.inc)
 	call	tpx_worker_init			; (transparent listeners, tproxy.inc)
@@ -2904,7 +2905,7 @@ post_send_pp:
 	mov	rdx,rax
 	call	px_ptr
 	mov	ecx,[rax+PX_HOFF]
-	lea	rsi,[rax+PX_HDR+rcx]
+	call	px_bytes			; (its own, or with TLS TLVs: pptls.inc)
 	mov	[rdx+SQE_ADDR],rsi
 	mov	esi,[rax+PX_HLEN]
 	sub	esi,ecx
@@ -3499,7 +3500,9 @@ on_s_recv_u:
 	jne	.both				; an HTTP body cut short: both go
 	or	dword [r13+S_FLAGS],SF_U_EOF
 	test	dword [r13+S_FLAGS],SF_C_EOF
-	jnz	.both
+	jnz	.both_cn
+	mov	edx,1
+	call	l4_close_notify			; (a TLS client is told first: pptls.inc)
 	mov	edi,OP_S_SHUT
 	mov	esi,ebx
 	call	sess_sqe
@@ -3510,6 +3513,9 @@ on_s_recv_u:
 	mov	[rax+SQE_FD],ecx
 	mov	dword [rax+SQE_LEN],SHUT_WR
 	ret
+.both_cn:
+	xor	edx,edx
+	call	l4_close_notify
 .both:
 	mov	edi,ebx
 	jmp	session_close

@@ -6,6 +6,8 @@
 ;   ${request.id} ${time.us} ${time.s}
 ;   ${tls.ja4} ${tls.sni}                          its TLS fingerprint, the
 ;                                                  name it asked for
+;   ${tls.version} ${tls.cipher} ${tls.client.*}  the TLS and the client's
+;                                                  certificate (ccinfo.inc)
 ;   ${proxy.NAME}                                  a PROXY v2 TLV
 ;   ${scheme} ${method} ${host} ${target} ${path} ${query}
 ;   ${query.NAME} ${header.NAME} ${cookie.NAME}    one parameter, field, cookie
@@ -37,7 +39,8 @@ HV_AUTH		:= 15
 HV_COUNTRY	:= 16
 HV_ASN		:= 17
 HV_SNI		:= 18
-HV_COUNT	:= 19
+HV_TLS		:= 19				; ${tls.version} .. ${tls.client.xfcc}: HV_TLS + CCV_* (ccinfo.inc)
+HV_COUNT	:= HV_TLS + CCV_XFCC + 1
 
 ; (each: its length, the name, its id, 1 when a NAME follows it)
 rodata
@@ -57,6 +60,22 @@ hv_names:
 	db 9,'auth.user',HV_AUTH,0
 	db 14,'client.country',HV_COUNTRY,0
 	db 10,'client.asn',HV_ASN,0
+	db 11,'tls.version',HV_TLS + CCV_VER,0
+	db 10,'tls.cipher',HV_TLS + CCV_CIPHER,0
+	db 17,'tls.client.verify',HV_TLS + CCV_VERIFY,0
+	db 18,'tls.client.subject',HV_TLS + CCV_SUBJECT,0
+	db 17,'tls.client.issuer',HV_TLS + CCV_ISSUER,0
+	db 13,'tls.client.cn',HV_TLS + CCV_CN,0
+	db 17,'tls.client.serial',HV_TLS + CCV_SERIAL,0
+	db 22,'tls.client.fingerprint',HV_TLS + CCV_FP,0
+	db 21,'tls.client.not_before',HV_TLS + CCV_NB,0
+	db 20,'tls.client.not_after',HV_TLS + CCV_NA,0
+	db 14,'tls.client.san',HV_TLS + CCV_SAN,0
+	db 14,'tls.client.dns',HV_TLS + CCV_DNS,0
+	db 14,'tls.client.uri',HV_TLS + CCV_URI,0
+	db 16,'tls.client.email',HV_TLS + CCV_EMAIL,0
+	db 15,'tls.client.cert',HV_TLS + CCV_CERT,0
+	db 15,'tls.client.xfcc',HV_TLS + CCV_XFCC,0
 	db 6,'proxy.',HV_PROXY,1
 	db 7,'header.',HV_HEADER,1
 	db 7,'cookie.',HV_COOKIE,1
@@ -68,6 +87,9 @@ hv_jump:
 	dq hv_value.path, hv_value.query, hv_value.target, hv_value.scheme
 	dq hv_value.header, hv_value.cookie, hv_value.qarg, hv_value.auth
 	dq hv_value.country, hv_value.asn, hv_value.sni
+	repeat CCV_XFCC + 1
+	dq hv_value.tls
+	end repeat
 end rodata
 
 bss
@@ -129,6 +151,56 @@ hvar_parse:
 	pop	rcx
 	pop	rdi
 	stc
+	ret
+
+; rsi/ecx = a whole name (`match tls.client.cn=`, fields=tls.version): eax
+; = its HV_*, CF none (or one that takes a NAME after it). Keeps all but rax.
+hvar_lookup:
+	push	rdi
+	push	rdx
+	lea	rdi,[hv_names]
+.entry:
+	movzx	eax,byte [rdi]
+	test	eax,eax
+	jz	.bad
+	cmp	eax,ecx
+	jne	.next
+	cmp	byte [rdi+rax+2],0
+	jne	.next
+	push	rsi
+	push	rdi
+	push	rcx
+	inc	rdi
+	repe	cmpsb
+	pop	rcx
+	pop	rdi
+	pop	rsi
+	jne	.next
+	movzx	eax,byte [rdi]
+	movzx	eax,byte [rdi+rax+1]
+	pop	rdx
+	pop	rdi
+	clc
+	ret
+.next:
+	movzx	eax,byte [rdi]
+	lea	rdi,[rdi+rax+3]
+	jmp	.entry
+.bad:
+	pop	rdx
+	pop	rdi
+	stc
+	ret
+
+; eax = an HV_* the plan reads: what it needs to keep noted. Keeps all.
+hvar_need:
+	cmp	eax,HV_TLS
+	jb	.out
+	mov	dword [g_plan_tlsv],1
+	cmp	eax,HV_TLS + CCV_CERTS
+	jb	.out
+	mov	dword [g_plan_ccert],1
+.out:
 	ret
 
 ; rdi/esi = a header value, edx = 1 for a response's: CF when a ${...} in it
@@ -197,6 +269,7 @@ hvar_check:
 	jne	@f
 	mov	dword [g_plan_sni],1
 @@:
+	call	hvar_need			; (${tls.*}: ccinfo.inc)
 	test	r14d,r14d			; a response's request text: kept for it
 	jz	.scan
 	cmp	eax,HV_HOST
@@ -364,6 +437,9 @@ hv_value:
 	call	sni_rec
 	mov	rsi,rax
 	ret
+.tls:
+	sub	eax,HV_TLS
+	jmp	cci_value
 .proxy:
 	mov	rsi,r8
 	mov	ecx,r9d

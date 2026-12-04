@@ -156,6 +156,7 @@ http_tls12_hello:
 	mov	ecx,[r15+H_INLEN]
 	lea	r8,[r14+HB_OUT]
 	call	tls12_hello
+	call	cci_take			; (a resumption's certificate: ccinfo.inc)
 	test	eax,eax
 	jz	http_tls_close
 	js	.refused

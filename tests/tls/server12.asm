@@ -60,10 +60,14 @@ MTLS_NAME_MAX	:= 64
 TS_TKCCA	:= 0
 TS_PEERL	:= 4
 TS_PEER		:= 8
+TS_CFP		:= 72
 CC_MSG_MAX	:= 16
 cc_check_cert:
 cc12_signature:
 	xor	eax,eax
+	ret
+cci_resume:
+	clc
 	ret
 
 SBUF	:= 1 shl 16
