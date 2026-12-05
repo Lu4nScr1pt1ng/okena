@@ -43,6 +43,7 @@ async def cases():
     t0 = time.time()
     ok = [await get(t.RELAY, 300_000 + i) for i in range(4)]
     t.check("a tenth of the datagrams lost: 4 downloads of 300 KB intact", all(ok), str(ok))
+    print(f"     4 downloads through the lossy relay: {time.time() - t0:.1f} s", flush=True)
     t.check("  and in good time", time.time() - t0 < 20, f"{time.time() - t0:.1f} s")
 
 

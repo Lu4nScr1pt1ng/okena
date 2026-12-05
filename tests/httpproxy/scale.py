@@ -162,9 +162,29 @@ def regions(pid, n=6):
     return sorted((tuple(r) for r in out), key=lambda r: -r[4])[:n]
 
 
+def clean_shared_kib(q):
+    """clean pages of one process's shared mappings that only it maps: pages
+    nobody wrote. On the CI's kernel (7.0-azure) each large shared table of the
+    supervisor (rate limits, bans, statistics) showed 8 MiB of them at once,
+    which okena never reads nor writes (here, on 7.3, none is even present):
+    the kernel's, not what okena's configuration uses."""
+    n, shared = 0, False
+    try:
+        for l in open(f"/proc/{q}/smaps"):
+            f = l.split()
+            if "-" in f[0] and len(f) >= 5 and f[0][0] in "0123456789abcdef" and ":" not in f[0]:
+                shared = "s" in f[1]
+            elif shared and f[0] == "Private_Clean:":
+                n += int(f[1])
+    except OSError:
+        pass
+    return n
+
+
 def pss_kib(pid):
     """Proportional set size of okena and every process under it (pages the
-    workers share with the supervisor counted once)."""
+    workers share with the supervisor counted once), less the clean pages of
+    shared mappings no other process maps (clean_shared_kib)."""
     total = 0
     pids = [pid]
     seen = set()
@@ -177,6 +197,7 @@ def pss_kib(pid):
             for line in open(f"/proc/{q}/smaps_rollup"):
                 if line.startswith("Pss:"):
                     total += int(line.split()[1])
+            total -= clean_shared_kib(q)
             for t in os.listdir(f"/proc/{q}/task"):
                 pids += [int(c) for c in open(f"/proc/{q}/task/{t}/children").read().split()]
         except OSError:

@@ -475,13 +475,19 @@ def netns_ok():
 # A suite whose backends bind port 0 keeps its fixed ports below 32768: the
 # kernel hands out ephemeral ones from 32768 up, and one landing on a fixed
 # port answers in okena's place (retry epoll, 2026-11-14).
-NETNS = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$0" "$@"']
+# Its ephemeral ports from 60000 up (the range is the namespace's own): many
+# suites keep fixed ports between 32768 and 59000, where the kernel would hand
+# one out to a connection of the suite's, and the suite's own bind then found
+# it taken (vrrp, "Address already in use", 2026-12-05). Fixed ports stay
+# below 60000.
+EPHEMERAL = 'echo "60000 65535" > /proc/sys/net/ipv4/ip_local_port_range'
+NETNS = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && ' + EPHEMERAL + ' && exec "$0" "$@"']
 # --check: the same, in a mount namespace too, with build/okena-check (the
 # check build, src/core/check.inc) mounted over build/okena; each suite's
 # failed checks go to a file of its own (OKENA_CHECK_LOG), and one that is
 # not empty fails the suite, even when a replaced worker let it pass
 NETNS_CHECK = ["unshare", "-rnm", "sh", "-c",
-               'ip link set lo up && mount --bind build/okena-check build/okena && exec "$0" "$@"']
+               'ip link set lo up && ' + EPHEMERAL + ' && mount --bind build/okena-check build/okena && exec "$0" "$@"']
 
 
 # a suite takes about a minute at most; past this it is stuck

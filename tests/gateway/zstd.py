@@ -37,7 +37,7 @@ def unzstd(b):
 HERE = pathlib.Path(__file__).resolve().parent
 BIN = HERE.parents[1] / "build" / "okena"
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else "io_uring"
-BASE = 63400 + os.getpid() % 90 * 20 + (10 if ENGINE == "epoll" else 0)
+BASE = 23400 + os.getpid() % 90 * 20 + (10 if ENGINE == "epoll" else 0)
 BACK, LST, TLS = BASE, BASE + 1, BASE + 2
 fails = 0
 R = random.Random(int(os.environ.get("ZSTD_SEED", "7")))
