@@ -65,14 +65,20 @@ def unary(req, ctx):
 
 
 def server_stream(req, ctx):
+    # the call's end, told by grpc: a call cancelled while the generator waits
+    # in a yield is closed there (GeneratorExit), and a check before each yield
+    # never runs again; the callback does
+    finished = [False]
+    ctx.add_callback(lambda: finished[0] or cancelled.__setitem__("stream", True))
     n = int(req)
     for i in range(n):
         if not ctx.is_active():
-            cancelled["stream"] = True
-            return
+            break
         yield b"%d" % i
         if n > 1000:
             time.sleep(0.005)
+    else:
+        finished[0] = True
 
 
 def client_stream(it, ctx):

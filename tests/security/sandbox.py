@@ -12,6 +12,7 @@ on a reload, the compiler."""
 import os
 import pathlib
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -81,6 +82,22 @@ def proc_checks():
               {"okena", "okena-worker", "okena-admin"} <= set(names.values()) and len(names) >= 4, sorted(names.values()))
 
 
+def free_port(port, timeout=10.0):
+    """until nothing listens on 127.0.0.1:port"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            time.sleep(0.05)
+        finally:
+            s.close()
+    return False
+
+
 def probe(filters, nr):
     """okena-check with OKENA_CHECK_SANDBOX for each of filters in turn, until
     one is installed by this configuration: True when a process died of nr,
@@ -91,8 +108,13 @@ def probe(filters, nr):
         conf = write_conf(d, mport)
         log = d / "log"
         env = dict(os.environ, OKENA_CHECK_SANDBOX=f"{f}:{nr}")
+        # each probe's okena alone in a process group, the ports free before it:
+        # the last one's workers (gone by PDEATHSIG, a moment later) held them,
+        # and a probe whose okena could not bind took that for "nobody died"
+        for port in (FRONT, mport):
+            free_port(port)
         p = subprocess.Popen([str(CHECK_BIN), "-c", str(conf)], env=env, stdout=open(log, "wb"),
-                             stderr=subprocess.STDOUT)
+                             stderr=subprocess.STDOUT, start_new_session=True)
         want = f"seccomp refused system call {nr}".encode()
         end = time.monotonic() + 15            # (a busy host starts its processes late)
         reloaded = False
@@ -107,8 +129,10 @@ def probe(filters, nr):
                 break
             time.sleep(0.05)
         got = want in log.read_bytes()
-        if p.poll() is None:
-            p.kill()
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
         p.wait()
         if got:
             return True
