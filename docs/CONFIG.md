@@ -296,9 +296,12 @@ head is at most 16 KiB (431 past that, 414 when the request line alone is too
 long).
 
 **Client addresses.** By default the client is the TCP peer, and any
-`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`,
-`X-Real-IP`, `True-Client-IP` and `CF-Connecting-IP` the client sent are
-dropped. okena writes its own `X-Forwarded-For`, `X-Forwarded-Proto` and
+`X-Forwarded-*` field (`-For`, `-Proto`, `-Host`, `-Port`, `-Prefix` and the
+rest of the family), `Forwarded`, `X-Real-IP`, `True-Client-IP`,
+`CF-Connecting-IP`, `X-Host`, `X-Original-Host`, `X-Original-URL` and
+`X-Rewrite-URL` the client sent are dropped: a backend that builds its links
+or picks its path from them would take the client's word, and a cache keyed
+on the target would keep that answer for everyone. okena writes its own `X-Forwarded-For`, `X-Forwarded-Proto` and
 `X-Request-Id`. With `trusted_proxies`, a peer in that list has its
 `X-Forwarded-For` kept and extended, and the client becomes the rightmost
 address in the chain that is not itself trusted. Logs, limits, `allow`/`deny`
@@ -1729,7 +1732,10 @@ http :443 {
 default). `cache_disk` adds a shared second tier that all workers and
 processes on the machine use, and that survives reloads, upgrades and clean
 restarts. In each worker, concurrent misses for the same object make one
-backend request; the others wait for it (5 s at most).
+backend request; the others wait for it (5 s at most). A request with a
+method override (`X-HTTP-Method-Override`, `X-Method-Override`,
+`X-HTTP-Method`) goes to the backend and is not kept: a backend that honours
+it answers another method than the GET the cache would file it under.
 
 | Option | Meaning |
 |---|---|

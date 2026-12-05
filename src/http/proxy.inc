@@ -653,6 +653,63 @@ http_start:
 	call	lend_unlend			; HTTPS: its own slot (the keys stay there),
 	jmp	http_tls_start			; the handshake first
 
+; r14 = a field whose name is not in hnames: CF when it is one a client may
+; not send (h_fields, .untrusted): x-forwarded-* (whatever follows), x-host,
+; x-original-host. Keeps all but rax, rcx, rdx, rsi, r8.
+h_fwd_family:
+	mov	ecx,[r14+HF_NLEN]
+	mov	rsi,[r14+HF_NAME]
+	cmp	ecx,6
+	jb	.no
+	movzx	eax,byte [rsi]
+	or	eax,0x20
+	cmp	eax,'x'				; (most names are not: one compare)
+	jne	.no
+	cmp	ecx,12
+	jb	.short
+	push	rdi
+	mov	rdi,rsi
+	lea	rsi,[.fwd]
+	mov	edx,12
+	call	mem_eq_nocase
+	pop	rdi
+	test	eax,eax
+	jnz	.yes
+	mov	ecx,[r14+HF_NLEN]
+	mov	rsi,[r14+HF_NAME]
+.short:
+	cmp	ecx,6
+	jne	@f
+	push	rdi
+	mov	rdi,rsi
+	lea	rsi,[.host]
+	mov	edx,6
+	call	mem_eq_nocase
+	pop	rdi
+	test	eax,eax
+	jnz	.yes
+	ret					; (NC: not)
+@@:
+	cmp	ecx,15
+	jne	.no
+	push	rdi
+	mov	rdi,rsi
+	lea	rsi,[.ohost]
+	mov	edx,15
+	call	mem_eq_nocase
+	pop	rdi
+	test	eax,eax
+	jnz	.yes
+.no:
+	clc
+	ret
+.yes:
+	stc
+	ret
+.fwd	db 'x-forwarded-'
+.host	db 'x-host'
+.ohost	db 'x-original-host'
+
 ; r15 = a new connection's or stream's record: what an earlier session of
 ; this slot left that this one reads before it writes (http_start,
 ; tcp_tls_start, h2_stream_new, h3's streams: one list, where each kept its
@@ -2447,6 +2504,10 @@ http_has_xfh:
 	pop	rdi
 	ret
 
+bss
+	g_hw_fwd	db ?		; http_write_request_head: an auth forward question's
+end bss
+
 ; OUT = the request head okena sends upstream. ebx = session, r15 =
 ; record, g_hm = the parsed request. CF when it does not fit.
 http_write_request_head:
@@ -2499,6 +2560,9 @@ http_write_request_head:
 	call	http_client_resolve
 	call	resp_rewrite_keep_host		; (response rewrite location auto)
 	pop	rdi
+	sess_ptr				; (ebx counts fields below: asked here)
+	test	dword [rax+S_FLAGS],SF_FWD
+	setnz	byte [g_hw_fwd]
 	; fields, except hop-by-hop ones and those okena writes itself
 	xor	ebx,ebx
 .field:
@@ -2580,6 +2644,10 @@ http_write_request_head:
 	pop	rdi
 	jc	.skip
 @@:
+	; auth forward's question (SF_FWD): okena wrote its head (fwd_head), its
+	; X-Forwarded-Host, -Method and -Uri are okena's, not a client's
+	cmp	byte [g_hw_fwd],0
+	jne	.copy
 	; from a trusted proxy, its X-Forwarded-Proto and -Host stand (its
 	; X-Forwarded-For is merged below)
 	test	dword [r15+H_FLAGS],HX_TRUSTED
@@ -2633,7 +2701,14 @@ http_write_request_head:
 	; from anyone else, nothing that claims to say who the client is (a backend
 	; that reads X-Real-IP would take the client's word for its own address)
 	cmp	byte [r14+HF_ID],HID_NONE	; (all the names below are in hnames)
-	je	.copy
+	jne	.known
+	; nor the rest of the X-Forwarded-* family, X-Host, X-Original-Host: a
+	; backend that builds its links from X-Forwarded-Prefix or -Port, and a
+	; cache keyed on the target, would keep the attacker's links for everyone
+	call	h_fwd_family
+	jc	.skip
+	jmp	.copy
+.known:
 	push	rdi
 	; nor what makes a server serve another path than the target (X-Original-URL,
 	; X-Rewrite-URL: a cache keyed on the target would keep that answer for it)

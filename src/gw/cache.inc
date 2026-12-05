@@ -883,6 +883,12 @@ cache_check:
 	cmp	eax,'GET'
 	jne	.o_method
 .method:
+	; a method override: a backend that honours it answers another method
+	; than this GET, which must not be kept for the next GET
+	irp f, 'x-http-method-override', 'x-method-override', 'x-http-method'
+		has_field f
+		jnz	.o_bypass
+	end irp
 	lea	r9,[r12+CA_NS]			; no_store=: not looked for, not kept
 	mov	edx,[r12+CA_NN]
 	call	cc_any

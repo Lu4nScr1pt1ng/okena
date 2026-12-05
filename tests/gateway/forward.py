@@ -171,7 +171,7 @@ def main():
         check("a yes: the request goes on, told who", r[:2] == (200, "alice") and got[-1][:3] == ("/app/x?y=2", "alice", "admin"), (r, got[-1:]))
         q, h = asked[-1]
         check("  the service is asked what it needs", q == "/verify?x=1" and h.get("x-forwarded-method") == "GET" and
-              h.get("x-forwarded-uri") == "/app/x?y=2" and h.get("cookie") == "s=alice", (q, h))
+              h.get("x-forwarded-uri") == "/app/x?y=2" and h.get("x-forwarded-host") and h.get("cookie") == "s=alice", (q, h))
         n = len(got)
         r = get("/app/x")
         check("no credentials: its redirect reaches the client", r[0] == 302 and r[2].get("location") == "https://login.test/?next=/app/x"

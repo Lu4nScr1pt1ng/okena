@@ -4,6 +4,36 @@ okena follows [semantic versioning](https://semver.org). Until 1.0 the
 configuration language may still change between minor versions; each change
 is listed here, with what to write instead.
 
+## Unreleased
+
+### Changed
+
+- **The X-Forwarded-* family from clients:** besides `X-Forwarded-For`,
+  `-Proto` and `-Host`, every other `X-Forwarded-*` field (`-Port`,
+  `-Prefix`, `-Server`, `-Scheme` ...) and `X-Host` and `X-Original-Host`
+  are dropped when the peer is not in `trusted_proxies`, as the others were:
+  a backend that built links from them took the client's word, and a cached
+  answer kept it for everyone. Behind a balancer, list it in
+  `trusted_proxies` and they pass as before.
+- **Method overrides and the cache:** a request with `X-HTTP-Method-Override`,
+  `X-Method-Override` or `X-HTTP-Method` is neither served from the cache
+  nor kept.
+
+### Fixed
+
+- Fields a reused connection or stream slot read from its earlier session
+  (found by the new check build): an HTTP/1 request could write its parse
+  into the HTTP/2 head memo of another connection; an answer okena gave
+  itself over HTTP/2 or HTTP/3 could carry the trailers of the slot's
+  earlier answer; the access log could name the slot's earlier client for
+  an answer given before the client was resolved; `limit_rate` paced a
+  stream by an earlier exchange's bytes; a pass left by an exchange skipped
+  the cache for the slot's next session.
+- Tunnels (CONNECT, CONNECT-UDP) judge IPv4-compatible (`::a.b.c.d`) and
+  NAT64 (`64:ff9b::/96`) addresses by the IPv4 they carry, and refuse
+  `64:ff9b:1::/48`: loopback and cloud metadata are no longer reachable that
+  way on a network with NAT64.
+
 ## 0.4.0 — 2026-12-03
 
 HTTP/3 to backends, MASQUE both ways, response priorities, request bodies
