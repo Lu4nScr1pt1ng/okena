@@ -14,6 +14,7 @@ gives its time. Exit status: 0 when every suite passed.
 
     tests/run_all.py            all suites
     tests/run_all.py l4 http    only the suites whose name contains a word
+    tests/run_all.py --sec      the slower suites of make test-sec instead
 """
 import json
 import os
@@ -433,6 +434,13 @@ SUITES = [
     ("jwt fuzz epoll", ["tests/gateway/jwtfuzz.py", "epoll", "8", "15000"]),
 ]
 
+# make test-sec (tests/run_all.py --sec): the slower tier of phase 20, minutes
+# rather than seconds, kept out of make test
+SEC_SUITES = [
+    ("leaks io_uring", ["tests/security/leaks.py", "io_uring"]),
+    ("leaks epoll", ["tests/security/leaks.py", "epoll"]),
+]
+
 
 def netns_ok():
     try:
@@ -449,7 +457,7 @@ NETNS = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$0" "$@"']
 
 
 # a suite takes about a minute at most; past this it is stuck
-SUITE_TIMEOUT = int(os.environ.get("OKENA_SUITE_TIMEOUT", "150"))
+SUITE_TIMEOUT = int(os.environ.get("OKENA_SUITE_TIMEOUT", "600" if "--sec" in sys.argv else "150"))
 running = []
 
 
@@ -461,7 +469,8 @@ def kill_group(p):
 
 
 def main():
-    words = sys.argv[1:]
+    sec = "--sec" in sys.argv
+    words = [w for w in sys.argv[1:] if w != "--sec"]
     # stopped (make's timeout, ^C): every suite with it, not orphans
     def stop(sig, frame):
         for p in list(running):
@@ -480,7 +489,7 @@ def main():
     isolate = netns_ok()
     if not isolate:
         print("note: no user namespaces here; the suites share the host network")
-    chosen = [s for s in SUITES if not words or any(w in s[0] for w in words)]
+    chosen = [s for s in (SEC_SUITES if sec else SUITES) if not words or any(w in s[0] for w in words)]
     # at most a few suites a CPU at once, the slowest of the last run first: all
     # at once, hundreds of okenas set up io_uring rings together, and the kernel
     # counts those against the user's locked memory (RLIMIT_MEMLOCK, 8 MiB by

@@ -9,7 +9,7 @@ TLSC      := build/tlsclient
 TLS12S    := build/tlsserver12
 TLSC12    := build/tlsclient12
 
-.PHONY: all toolchain test test-serial fuzz bench chaos soak image docker-test clean dist install
+.PHONY: all toolchain test test-sec test-serial fuzz bench chaos soak image docker-test clean dist install
 
 VERSION   := $(shell sed -n "s/^OKENA_VERSION equ '\(.*\)'/\1/p" src/cli.inc)
 DIST      := okena-$(VERSION)-linux-x86_64
@@ -167,6 +167,10 @@ test: $(BIN) build/okena-modtest $(HTTPH) $(KAT) $(TLSH) $(TLSC) $(TLS12S) $(TLS
 	build/ext-okena build/envoyext-test-server build/oidc-okena build/captcha-okena build/grpcjson-okena build/grpcjson-test-server \
 	build/openapi-okena build/llm-okena
 	python3 -I tests/run_all.py
+
+# the slower tier: leaks, attacks, real flows (tests/security, minutes)
+test-sec: $(BIN)
+	python3 -I tests/run_all.py --sec
 
 # one after the other, all output shown (slower; for reading a suite's log)
 test-serial: $(BIN) $(HTTPH) $(KAT) $(TLSH)
