@@ -289,6 +289,10 @@ cci_hello_reset:
 cci_resume:
 	clc
 	ret
+quic_client_flight:				; (nor client certificates over QUIC)
+	xor	edx,edx
+	mov	eax,TH_FAIL
+	ret
 
 ; edx = bytes from g_out: written, or CF.
 send_out:

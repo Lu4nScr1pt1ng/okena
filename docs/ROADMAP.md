@@ -1403,8 +1403,14 @@ engines, routes that do not use an item unchanged.
    bytes of the PSK in x-user-id (86d0bad); and a `tcp` listener that ends
    TLS closed with a bare FIN (kTLS sends no close_notify), so clients
    dropped their sessions: a close_notify alert record now goes first.
-   HTTP/3 with `client_ca` still refused (QUIC's handshake carries no
-   client certificate yet).
+   HTTP/3 with `client_ca`: **done 2026-12-05** (tests/h3/mtls.py with
+   aioquic): a QUIC connection takes the listener's client_ca as a TCP one
+   does, tls_hello's CertificateRequest goes in its flight, its client's
+   Handshake messages go through cc_flight as TCP's (quic_client_flight;
+   the Handshake CRYPTO buffer 8 KiB, from 2), the certificate and the
+   version kept with the connection's session (cci_quic_done) and its
+   streams read them (cci_owner, mtls_check: H_H3C). No ticket, no 0-RTT
+   on such a listener.
 2. Request buffering: `buffer request max=SIZE` on a route takes the whole
    body from the client before a backend is asked (nginx's
    `proxy_request_buffering`), for backends with a few synchronous workers

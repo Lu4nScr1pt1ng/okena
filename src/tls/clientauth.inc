@@ -177,6 +177,40 @@ tls_client_flight:
 	pop	rbx
 	ret
 
+; QUIC, a listener with client_ca: rdi = ts, rsi = the client's Handshake
+; messages so far (plaintext, from its CRYPTO frames), ecx = their length.
+; As quic_tls_finished: TH_MORE, TH_DONE (edx = what was taken), TH_FAIL
+; (edx = the alert). The same checks as over TCP (cc_flight).
+quic_client_flight:
+	cmp	ecx,CC_MSG_MAX
+	ja	.decode
+	push	rbx
+	mov	rbx,rdi
+	push	rcx
+	mov	[g_cc_n],ecx
+	lea	rdi,[g_cc_msg]
+	rep	movsb
+	call	cc_flight
+	pop	rdx				; (all of it, when done)
+	pop	rbx
+	cmp	eax,1
+	je	.done
+	ja	.fail
+	xor	edx,edx
+	mov	eax,TH_MORE
+	ret
+.done:
+	mov	eax,TH_DONE
+	ret
+.fail:
+	mov	edx,42				; bad_certificate
+	mov	eax,TH_FAIL
+	ret
+.decode:
+	mov	edx,50
+	mov	eax,TH_FAIL
+	ret
+
 ; rbx = ts; g_cc_msg has g_cc_n bytes. eax = 0 not all here yet, 1 good, 2 not.
 cc_flight:
 	push	r12

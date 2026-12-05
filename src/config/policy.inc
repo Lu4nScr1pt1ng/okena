@@ -297,20 +297,6 @@ check_client_ca:
 	call	cfg_error_limit
 	jmp	.out
 @@:
-	mov	rdi,r12
-	mov	ecx,DIR_HTTP3
-	call	find_child
-	test	rax,rax
-	jz	.out
-	mov	rax,[rax+N_ARGS]
-	mov	rax,[rax+A_VAL]
-	cmp	byte [rax+1],'f'		; `off`
-	je	.out
-	mov	rdi,rbx
-	call	policy_error
-	out_lit 'client_ca does not work with http3 yet: a client could go around it over QUIC'
-	call	cfg_diag_end
-	call	cfg_error_limit
 .out:
 	pop	r12
 	pop	rbx

@@ -2584,6 +2584,8 @@ tls_finished:
 ; from Handshake CRYPTO frames (QUIC). eax = TH_MORE, TH_DONE (edx = 36),
 ; or TH_FAIL.
 quic_tls_finished:
+	test	dword [rdi+TS_FLAGS],TF_CCA
+	jnz	quic_client_flight		; Certificate, CertificateVerify first (clientauth.inc)
 	test	ecx,ecx
 	jz	.more
 	cmp	byte [rsi],0x14			; another message than Finished (an

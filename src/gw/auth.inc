@@ -408,6 +408,8 @@ mtls_check:
 	push	r13
 	mov	r13,[r15+H_BUF]
 	sess_ptr
+	test	dword [rax+S_FLAGS],SF_H3S
+	jnz	.h3
 	test	dword [rax+S_FLAGS],SF_H2S
 	jz	@f
 	mov	r13d,[r15+H_H2C]		; a stream: its connection's
@@ -415,6 +417,13 @@ mtls_check:
 	add	r13,[g_hbuf_base]
 @@:
 	lea	r13,[r13+HB_TS]
+	jmp	.ts
+.h3:
+	mov	r13d,[r15+H_H3C]		; an HTTP/3 stream: its QUIC connection's TS
+	shl	r13,HB_SHIFT
+	add	r13,[g_hbuf_base]
+	lea	r13,[r13+QC_TS]
+.ts:
 	cmp	dword [r13+TS_PEERL],0
 	je	.none
 	mov	rdx,[r15+H_BUF]

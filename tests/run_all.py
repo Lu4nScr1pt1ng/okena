@@ -66,6 +66,8 @@ SUITES = [
     ("fdlimit io_uring", ["tests/httpproxy/fdlimit.py", "io_uring"]),
     ("fdlimit epoll", ["tests/httpproxy/fdlimit.py", "epoll"]),
     ("h3 edges io_uring", ["tests/h3/edges.py", "io_uring"]),
+    ("h3 mtls io_uring", ["tests/h3/mtls.py", "io_uring"]),
+    ("h3 mtls epoll", ["tests/h3/mtls.py", "epoll"]),
     ("h3 edges epoll", ["tests/h3/edges.py", "epoll"]),
     ("hello io_uring", ["tests/tls/hello.py", "io_uring"]),
     ("hello epoll", ["tests/tls/hello.py", "epoll"]),

@@ -280,8 +280,8 @@ QC_TS		:= QC_PS + 3 * PS_SIZE		; the TLS state (TS_SIZE)
 QC_QT		:= QC_TS + 2048			; QUIC's TLS block (QT_SIZE)
 QC_KEYS		:= QC_QT + 2048			; 6 * QK: rx, tx a level
 QC_CRX		:= 36864			; crypto received: Initial (CH_MAX)
-QC_CRX_HS	:= QC_CRX + CH_MAX		; Handshake (2048)
-QC_CRX_HSCAP	:= 2048
+QC_CRX_HS	:= QC_CRX + CH_MAX		; Handshake (a client's certificates, CertificateVerify, Finished)
+QC_CRX_HSCAP	:= 8192
 QC_CRBM		:= QC_CRX_HS + QC_CRX_HSCAP	; which bytes came: Initial
 QC_CRBM_HS	:= QC_CRBM + CH_MAX / 8
 QC_TLSOUT	:= 65536			; tls_hello's out: ServerHello | the flight
@@ -2132,6 +2132,24 @@ qc_new:
 	jz	@f
 	or	ecx,TF_0RTT
 @@:
+	test	dword [g_listeners+rax+LS_FLAGS],LSF_CCA	; `client_ca`: as http_tls_start asks
+	jz	.no_cca
+	and	ecx,not TF_0RTT			; (no tickets with it: no early data)
+	or	ecx,TF_CCA
+	test	dword [g_listeners+rax+LS_FLAGS],LSF_CCA_REQ
+	jz	@f
+	or	ecx,TF_CCA_REQ
+@@:
+	mov	edx,[g_listeners+rax+LS_CCA]
+	mov	[r15+QC_TS+TS_TKCCA],edx
+	mov	r8d,edx
+	shr	r8d,16
+	mov	[r15+QC_TS+TS_ANCHORN],r8d
+	movzx	edx,dx
+	imul	rdx,rdx,PK_SIZE
+	lea	rdx,[g_cca+rdx]
+	mov	[r15+QC_TS+TS_ANCHOR],rdx
+.no_cca:
 	mov	[r15+QC_TS+TS_FLAGS],ecx
 	call	qc_tp_build
 	; named by both IDs, listed
@@ -3877,6 +3895,8 @@ qc_crypto_in:
 	je	.ok
 	cmp	eax,TH_DONE
 	jne	.bad_finished
+	lea	rdi,[r15+QC_TS]			; (its version, suite and client certificate
+	call	cci_quic_done			; for ${tls.*}: ccinfo.inc)
 	; complete: HANDSHAKE_DONE goes, the handshake data needs no more sending;
 	; a session ticket goes at 1-RTT (it sits after the flight in TLSOUT)
 	mov	eax,[r15+QC_QT+QT_NSTLEN]

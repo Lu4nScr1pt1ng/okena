@@ -704,8 +704,9 @@ http :443 {
 `optional` lets it through, and routes with `auth mtls` answer 401. Chains
 are verified against the CAs in the file, with dates, key usage and the
 `crl=` revocation lists. The certificate's commonName goes to the backend in
-`x-user-id` (or `identity=`). TLS 1.3 and 1.2 both ask for one. Not available
-together with `http3` yet.
+`x-user-id` (or `identity=`). TLS 1.3 and 1.2 both ask for one, and so does
+HTTP/3's QUIC handshake (its connections are not resumed: a ticket would
+carry no certificate there, so each shows its own).
 
 **What the certificate says.** Header values, redirects, `match` and the
 access log read it through variables:

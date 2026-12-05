@@ -446,28 +446,76 @@ cci_done:
 	pop	rax
 	jmp	cci_take
 
+; QUIC: ebx = the connection's session, rdi = its TS, its handshake done:
+; its version (1.3) and suite kept, its client's certificate (staged by the
+; flight, cc_check_cert) taken. Its streams read them (cci_owner). Keeps all
+; but flags.
+cci_quic_done:
+	push	rax
+	push	rcx
+	push	rdx
+	push	rsi
+	push	rdi
+	mov	rdx,rdi
+	cmp	qword [g_cv_base],0
+	je	.cert
+	mov	rsi,[g_cv_base]
+	mov	eax,ebx
+	shl	rax,TV_SHIFT
+	add	rsi,rax
+	sess_ptr
+	mov	eax,[rax+S_GEN]
+	mov	[rsi+TV_GEN],eax
+	mov	dword [rsi+TV_VER],13
+	mov	eax,[rdx+TS_SUITE]
+	xor	ecx,ecx
+	cmp	eax,2
+	ja	@f
+	movzx	ecx,word [cci_suites13+rax*2]
+@@:
+	mov	[rsi+TV_SUITE],ecx
+.cert:
+	cmp	qword [g_ccl_ts],0
+	je	.out
+	cmp	rdx,[g_ccl_ts]
+	jne	.out
+	mov	qword [g_ccl_ts],0
+	mov	rdi,[g_ccd_base]
+	mov	eax,ebx
+	shl	rax,CR_SHIFT
+	add	rdi,rax
+	sess_ptr
+	mov	eax,[rax+S_GEN]
+	mov	[rdi+CR_GEN],eax
+	mov	ecx,[g_ccl+CR_LEN]
+	add	ecx,CR_DER - CR_LEN
+	lea	rsi,[g_ccl+CR_LEN]
+	add	rdi,CR_LEN
+	rep	movsb
+.out:
+	pop	rdi
+	pop	rsi
+	pop	rdx
+	pop	rcx
+	pop	rax
+	ret
+
 ; ----------------------------------------------------------- reading them
 
 ; ebx = session, r15 = record: edx = the session whose handshake it was (its
-; connection's, for an HTTP/2 stream). CF: an HTTP/3 stream (QUIC's own).
-; Keeps all but rdx, flags.
+; connection's, for an HTTP/2 or HTTP/3 stream: H_H3C is H_H2C). Keeps all
+; but rdx, flags (CF clear).
 cci_owner:
 	push	rax
 	sess_ptr
 	mov	eax,[rax+S_FLAGS]
 	mov	edx,ebx
-	test	eax,SF_H3S
-	jnz	.h3
-	test	eax,SF_H2S
+	test	eax,SF_H2S or SF_H3S
 	jz	@f
 	mov	edx,[r15+H_H2C]
 @@:
 	pop	rax
 	clc
-	ret
-.h3:
-	pop	rax
-	stc
 	ret
 
 ; ebx = session, r15 = record: rax = its CV record, 0 none. Keeps all but rax.
