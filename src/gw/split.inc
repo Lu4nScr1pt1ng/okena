@@ -119,8 +119,11 @@ split_pick:
 	pop	r12
 	ret
 .number:
-	rdtsc
-	imul	eax,eax,0x9E3779B1
+	; (rand64, not the TSC: requests that come at a steady pace read TSCs
+	; whose low bits make a pattern, and the shares went askew: 73 of 200
+	; for a quarter, once)
+	call	rand64
+	shr	rax,32
 	mov	ecx,SL_ALL
 	mul	ecx
 	mov	eax,edx

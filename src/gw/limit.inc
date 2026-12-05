@@ -18,7 +18,8 @@
 ; full, so it carries no information. If all are in use the key shares the
 ; limit's own bucket: a flood of new keys cannot get past the limit, and only
 ; what is in that flood pays for it. Keys are hashed with a random seed, so
-; clients cannot aim at collisions. The table outlives reloads.
+; clients cannot aim at collisions
+; (limit_mixk: a keyed folded multiply; the plain limit_mix is not enough). The table outlives reloads.
 
 LM_T		:= 0				; q: ns a token
 LM_TOL		:= 8				; q: ns ahead TAT may be
@@ -130,6 +131,52 @@ limit_mix:
 	rol	rax,29
 	pop	rbx
 .out:
+	ret
+
+; The keyed hash of limits and bans: as limit_mix, but each word through a
+; folded multiply (the 128-bit product's halves xored) by a secret odd
+; multiplier, and the length first. limit_mix's xor, multiply and rotate let
+; anyone make keys that collide whatever the seed (a word's top bit flipped
+; changes only the product's top bit, which the rotate always takes to bit 28:
+; flip that in the next word too), so a client could share the bucket or the
+; ban of a key it knows but may not send (a user name). Here a difference
+; carries into the high half by an amount that depends on the whole word and
+; the secret. rax = hash so far, rsi = bytes, ecx = how many. Keeps all but
+; rax, rcx, rdx, rsi.
+limit_mixk:
+	push	rbx
+	push	r8
+	mov	r8,[g_lim_seed+8]
+	or	r8,1
+	mov	ebx,ecx
+	xor	rax,rbx				; ("ab" and "\0ab" apart)
+	mul	r8
+	xor	rax,rdx
+.word:
+	cmp	ecx,8
+	jb	.tail
+	xor	rax,[rsi]
+	mul	r8
+	xor	rax,rdx
+	add	rsi,8
+	sub	ecx,8
+	jmp	.word
+.tail:
+	test	ecx,ecx
+	jz	.out
+	xor	ebx,ebx
+.byte:
+	shl	rbx,8
+	mov	bl,[rsi]
+	inc	rsi
+	dec	ecx
+	jnz	.byte
+	xor	rax,rbx
+	mul	r8
+	xor	rax,rdx
+.out:
+	pop	r8
+	pop	rbx
 	ret
 
 ; rsi = "a=1&b=2" (or "a=1; b=2"), rdx = its end, r8b = the separator, rdi =
@@ -267,7 +314,7 @@ limit_key:
 	call	limit_field
 .mix:
 	mov	rax,[rsp]
-	call	limit_mix
+	call	limit_mixk
 	mov	[rsp],rax
 .mixed:
 	pop	rax

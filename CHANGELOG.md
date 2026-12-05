@@ -34,6 +34,10 @@ is listed here, with what to write instead.
   against the limit (300 of 300 reached the backend, the connection stayed);
   such cancels count now, and the connection closes with H3_EXCESSIVE_LOAD
   as for any other.
+- **Rate limit and ban keys:** their hash let anyone make two values that
+  collide whatever the random seed (a word's top bit and its echo flipped),
+  so a client could share the bucket, or the ban, of a key it knows but may
+  not send (a user name). Keys go through a keyed folded multiply now.
 - HTTP/3 request trailers are decoded: a section that used the dynamic
   table is acknowledged (the client's encoder waited for it), and a
   pseudo-field in them is H3_MESSAGE_ERROR, as HTTP/2 resets such a stream.
