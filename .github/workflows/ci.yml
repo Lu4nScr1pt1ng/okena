@@ -38,3 +38,40 @@ jobs:
           docker logs okena
           docker stop -t 10 okena
           test "$(docker inspect -f '{{.State.ExitCode}}' okena)" = 0
+
+  # every suite (make test), then the slower tier: leaks and the check build
+  # (make test-sec). Suites whose tools are missing say so and are skipped.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kernel
+        run: |
+          # the suites run in user and network namespaces of their own
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo modprobe tls || true
+          uname -r
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q curl openssl iproute2 uidmap postgresql-client \
+            python3-h2 python3-cryptography python3-venv
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Go modules (the Makefile builds offline)
+        run: |
+          for d in sdk/go addons/* tests/envoyext tests/grpcjson tests/wasm/plugin; do
+            [ -f "$d/go.mod" ] && (cd "$d" && go mod download) || true
+          done
+      - name: QUIC and TLS test clients (build/qenv)
+        run: |
+          python3 -m venv build/qenv
+          build/qenv/bin/pip install -q aioquic h2 cryptography ecdsa \
+            git+https://github.com/tlsfuzzer/tlslite-ng git+https://github.com/tlsfuzzer/tlsfuzzer
+      - name: make test
+        run: make test
+      - name: make test-sec
+        run: make test-sec
