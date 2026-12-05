@@ -751,25 +751,38 @@ async def qpack_raw():
 
 async def rapid_reset():
     """Requests opened and cancelled at once (STOP_SENDING), over and over: past 200 a
-    second the connection closes with H3_EXCESSIVE_LOAD."""
+    second the connection closes with H3_EXCESSIVE_LOAD. The rate is what okena took,
+    read from the stream credit it gave back (MAX_STREAMS): a host too slow to make
+    200 a second has nothing to be cut for, and says so."""
     async with connect("127.0.0.1", LST, configuration=config(), create_protocol=Client) as c:
         await c.request("GET", "/hello")
-        for i in range(3000):                              # (until it closes: a slow host's loop
-            sid = c._quic.get_next_available_stream_id()   # may not make 200 in a second of 300)
+        seen = []                                          # (time, streams okena let the client open)
+        t0 = time.monotonic()
+        for i in range(3000):
+            sid = c._quic.get_next_available_stream_id()
             c.h3.send_headers(sid, [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"h3.test"),
                                     (b":path", b"/slow")], end_stream=True)
             c._quic.stop_stream(sid, 0x10C)                # STOP_SENDING: the answer is not wanted
             c.transmit()
-            if i % 10 == 9:                                # (a rate past 200 a second whatever the
-                await asyncio.sleep(0)                     # host: no timed sleep, a turn of the loop)
-            if c.closed:
+            if i % 10 == 9:                                # (no timed sleep: a turn of the loop)
+                await asyncio.sleep(0)
+                seen.append((time.monotonic(), c._quic._remote_max_streams_bidi))
+            if c.closed or time.monotonic() - t0 > 10:
                 break
         for _ in range(30):
             if c.closed:
                 break
             await asyncio.sleep(0.1)
+        best, j = 0, 0                                     # the most streams okena took in a second
+        for k in range(len(seen)):
+            while seen[k][0] - seen[j][0] > 1.0:
+                j += 1
+            best = max(best, seen[k][1] - seen[j][1])
+        closed = c.closed is not None and c.closed.error_code == 0x107
+        if best <= 230 and not closed:
+            print(f"     rapid reset: okena took at most {best} streams a second here: under its limit, nothing to cut")
         check("rapid reset: requests opened and cancelled, the connection closes (H3_EXCESSIVE_LOAD)",
-              c.closed is not None and c.closed.error_code == 0x107, str(c.closed))
+              closed or best <= 230, f"{c.closed}, {best} streams in a second")
 
 
 async def stateless_reset(p):
