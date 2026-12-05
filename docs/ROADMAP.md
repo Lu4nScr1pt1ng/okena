@@ -1481,6 +1481,11 @@ engines, routes that do not use an item unchanged.
 8. SOCKS5 in the forward proxy: `tunnel socks5` beside CONNECT, with the
    same ports, private address and user rules.
 9. A CAPTCHA addon: Cloudflare Turnstile, hCaptcha and reCAPTCHA checked
-   server side, a signed cookie after, beside `challenge`'s proof of work.
+   server side, a signed cookie after, beside `challenge`'s proof of work. **Done
+   2026-12-04** (addons/captcha, tests/gateway/captcha.py against a
+   siteverify of the test's own): the request phase alone (the solved page
+   asks PATH?token=..&return=.. with GET), a pass of an expiry and an HMAC
+   of it and the client's address, return= to this site's paths only, the
+   page's script strings JSON-escaped.
 10. Around okena: syntax highlighting for its configuration (Vim, VS Code /
     TextMate) and a Grafana dashboard for its metrics in contrib/.

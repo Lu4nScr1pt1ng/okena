@@ -139,6 +139,11 @@ build/grpcjson-test-server: $(wildcard tests/grpcjson/*.go tests/grpcjson/go.mod
 	@mkdir -p build
 	-command -v go >/dev/null && cd tests/grpcjson && GOFLAGS=-mod=mod GOPROXY=off go build -o ../../$@ .
 
+# CAPTCHA in front of routes (addons/captcha)
+build/captcha-okena: $(wildcard addons/captcha/*.go addons/captcha/go.mod sdk/go/*.go)
+	@mkdir -p build
+	-command -v go >/dev/null && cd addons/captcha && GOFLAGS=-mod=mod GOPROXY=off go build -o ../../$@ .
+
 # OpenID Connect login (addons/oidc)
 build/oidc-okena: $(wildcard addons/oidc/*.go addons/oidc/go.mod sdk/go/*.go)
 	@mkdir -p build
@@ -159,7 +164,7 @@ build/envoyext-test-server: $(wildcard tests/envoyext/*.go tests/envoyext/go.mod
 	-command -v go >/dev/null && cd tests/envoyext && GOFLAGS=-mod=mod GOPROXY=off go build -o ../../$@ .
 
 test: $(BIN) build/okena-modtest $(HTTPH) $(KAT) $(TLSH) $(TLSC) $(TLS12S) $(TLSC12) $(ADDON_EX) build/coraza-okena $(WASM_T) build/wasm-cache/.made \
-	build/ext-okena build/envoyext-test-server build/oidc-okena build/grpcjson-okena build/grpcjson-test-server \
+	build/ext-okena build/envoyext-test-server build/oidc-okena build/captcha-okena build/grpcjson-okena build/grpcjson-test-server \
 	build/openapi-okena build/llm-okena
 	python3 -I tests/run_all.py
 

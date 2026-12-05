@@ -164,6 +164,7 @@ always sees an HTTP/1.1 head.
 | `addons/grpcjson` | gRPC-JSON transcoding by `google.api.http` rules ([README](../addons/grpcjson/README.md)) |
 | `addons/oidc` | OpenID Connect login (code flow with PKCE, sealed session cookie, allow lists) ([README](../addons/oidc/README.md)) |
 | `addons/llm` | an LLM gateway: token budgets per key, model allow lists and routing, max_tokens bounds, usage from streamed answers too (`log_body`), Prometheus metrics ([README](../addons/llm/README.md)) |
+| `addons/captcha` | a CAPTCHA (Cloudflare Turnstile, hCaptcha, reCAPTCHA) checked server side, a signed pass cookie after ([README](../addons/captcha/README.md)) |
 | `addons/openapi` | requests held to an OpenAPI 3.0/3.1 document: paths, methods, parameters, JSON bodies; problem+json refusals or report-only ([README](../addons/openapi/README.md)) |
 
 Each SDK has a `hello` example that `tests/gateway/addon.py` runs against

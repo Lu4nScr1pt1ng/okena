@@ -250,6 +250,8 @@ SUITES = [
     ("env epoll", ["tests/config/env.py", "epoll"]),
     ("bcrypt io_uring", ["tests/gateway/htpasswd.py", "io_uring"]),
     ("bcrypt epoll", ["tests/gateway/htpasswd.py", "epoll"]),
+    ("captcha io_uring", ["tests/gateway/captcha.py", "io_uring"]),
+    ("captcha epoll", ["tests/gateway/captcha.py", "epoll"]),
     ("oidc io_uring", ["tests/gateway/oidc.py", "io_uring"]),
     ("oidc epoll", ["tests/gateway/oidc.py", "epoll"]),
     ("openapi io_uring", ["tests/gateway/openapi.py", "io_uring"]),

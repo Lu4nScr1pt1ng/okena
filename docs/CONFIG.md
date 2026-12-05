@@ -1688,6 +1688,9 @@ ASN, a country, a JA4, a missing header). Refusals count in
 `okena_http_refused_total{reason="challenge"}`. API clients can't solve it:
 keep it off the routes they use, or pick them out with `match`.
 
+For a CAPTCHA a person solves (Cloudflare Turnstile, hCaptcha, reCAPTCHA)
+in place of a proof of work, see the [captcha addon](../addons/captcha/README.md).
+
 ### Signed URLs
 
 ```nginx
