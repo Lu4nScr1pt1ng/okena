@@ -144,6 +144,23 @@ def pss_each(pid):
     return out
 
 
+def regions(pid, n=6):
+    """the regions of one process with the most Pss: (start, size KiB, perms, Rss, Pss, shared KiB)"""
+    out, cur = [], None
+    try:
+        for l in open(f"/proc/{pid}/smaps"):
+            f = l.split()
+            if "-" in f[0] and len(f) >= 5 and not l.startswith(tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")):
+                a, b = (int(x, 16) for x in f[0].split("-"))
+                cur = [f[0].split("-")[0], (b - a) >> 10, f[1], 0, 0, 0]
+                out.append(cur)
+            elif cur and f[0] in ("Rss:", "Pss:", "Shared_Dirty:"):
+                cur[{"Rss:": 3, "Pss:": 4, "Shared_Dirty:": 5}[f[0]]] = int(f[1])
+    except OSError:
+        pass
+    return sorted((tuple(r) for r in out), key=lambda r: -r[4])[:n]
+
+
 def pss_kib(pid):
     """Proportional set size of okena and every process under it (pages the
     workers share with the supervisor counted once)."""
@@ -281,6 +298,7 @@ def main():
         print(f"     memory: {kib} KiB at the start, {kib2} KiB after the reload; "
               f"processes {len(children(p.pid))} (before: {before}, the old generation gone: {gone}); "
               f"by process: {pss_each(p.pid)}", flush=True)
+        print(f"     the supervisor's largest regions (start size flags Rss Pss Shmem): {regions(p.pid)}", flush=True)
         check("  memory after the reload still what is used", kib2 < 64 * 1024, f"{kib2} KiB")
         check("okena still running", p.poll() is None, log.read_text()[-300:])
     finally:
