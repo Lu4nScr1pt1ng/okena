@@ -10,7 +10,8 @@
 ; is held 2 ms at a time until the answer is in a table shared with it (kept
 ; for the name's TTL, a failure 10 s), 5 s at most. Addresses that are the
 ; host's own or nobody's (loopback, link-local such as cloud metadata at
-; 169.254.169.254, unspecified, multicast) are always refused, private ones
+; 169.254.169.254, unspecified, multicast, and IPv6 forms that carry such an
+; IPv4: mapped, compatible, NAT64) are always refused, private ones
 ; (RFC 1918, ULA, CGNAT) unless `private=on`: a name cannot be pointed at
 ; them to reach inside.
 ;
@@ -570,13 +571,30 @@ tun_address_ok:
 	je	.no
 	mov	r8d,edx				; ::ffff:a.b.c.d: as IPv4
 	cmp	r8d,0xFFFF0000
-	jne	.not_low
+	je	.embedded
+	test	r8d,r8d				; ::a.b.c.d (IPv4-compatible, deprecated): as
+	jz	.embedded			; IPv4 too (::1 and :: were above)
+	jmp	.not_low
+.embedded:
 	mov	rax,rdx
 	shr	rax,32
 	mov	eax,eax
 	bswap	eax
 	jmp	.v4
 .not_low:
+	; NAT64 (RFC 6052, 8215): what 64:ff9b::/96 reaches is the IPv4 inside,
+	; and 64:ff9b:1::/48 translates to anything: never
+	mov	r8d,0x9BFF6400			; 64:ff9b:: (network order, as loaded)
+	cmp	rax,r8
+	jne	@f
+	test	edx,edx
+	jz	.embedded
+@@:
+	mov	r8,0xFFFFFFFFFFFF
+	and	r8,rax
+	mov	r10,0x01009BFF6400		; 64:ff9b:1::/48
+	cmp	r8,r10
+	je	.no
 	movzx	edx,byte [g_tun_ad+AD_IP]
 	cmp	edx,0xFF
 	je	.no				; multicast

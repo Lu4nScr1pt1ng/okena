@@ -236,6 +236,21 @@ http 127.0.0.1:{PROXY2} {{
         check("  a name pointing at one: 403", status(f"inside.test:{ECHO}") == "403")
         check("  at loopback: 403", status(f"sneaky.test:{ECHO}") == "403")
         check("  at the cloud's metadata: 403", status(f"meta.test:{ECHO}") == "403")
+        # loopback and the other private ranges in every spelling an address
+        # takes: none opens a tunnel (403, or 400/502 for what is no address)
+        for spelled in ("127.0.0.1", "127.1", "2130706433", "0x7f000001", "0x7f.0.0.1", "0177.0.0.1",
+                        "017700000001", "127.000.000.001", "0.0.0.0", "0", "[::1]", "[::]", "[::ffff:127.0.0.1]",
+                        "[0:0:0:0:0:ffff:7f00:1]", "[::ffff:7f00:1]", "[::127.0.0.1]", "[fe80::1]", "[fd00::1]",
+                        "100.64.0.1", "169.254.169.254", "[::ffff:169.254.169.254]", "sneaky.test.", "SNEAKY.TEST",
+                        "[64:ff9b::7f00:1]", "[64:ff9b::a9fe:a9fe]", "[64:ff9b:1::1]"):
+            port = PROXY if spelled.rstrip(".").lower() == "sneaky.test" else PROXY2
+            st = status(f"{spelled}:{ECHO}", port=port)
+            check(f"  {spelled}: no tunnel ({st})", st != "200")
+            if spelled.startswith("[") and ("." in spelled or "ff9b" in spelled):
+                # an IPv4 inside an IPv6 form (mapped, compatible, NAT64) is
+                # judged as that IPv4: refused by the rule, not by a connect
+                # that happens to fail
+                check(f"    refused as what it carries (403)", st == "403", st)
         check("  private=on lets a private one through", status(f"inside.test:{ECHO}", port=PROXY2) == "200")
         check("a name that does not exist: 502", status(f"nowhere.test:{ECHO}") == "502")
         check("Host not the target: 400", status(f"echo.test:{ECHO}", host="other.test") == "400")
