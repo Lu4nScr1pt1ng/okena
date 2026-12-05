@@ -448,6 +448,8 @@ SEC_SUITES = [
     ("inject epoll", ["tests/security/inject.py", "epoll"]),
     ("cachepoison io_uring", ["tests/security/cachepoison.py", "io_uring"]),
     ("cachepoison epoll", ["tests/security/cachepoison.py", "epoll"]),
+    ("sandbox io_uring", ["tests/security/sandbox.py", "io_uring"]),
+    ("sandbox epoll", ["tests/security/sandbox.py", "epoll"]),
 ]
 
 

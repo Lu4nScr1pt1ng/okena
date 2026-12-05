@@ -74,7 +74,7 @@ jobs:
           done
       - name: QUIC and TLS test clients (build/qenv)
         run: |
-          su tester -c "python3 -m venv build/qenv && build/qenv/bin/pip install -q aioquic h2 cryptography ecdsa \
+          su tester -c "python3 -m venv build/qenv && build/qenv/bin/pip install -q aioquic==1.7.0 pylsqpack==1.0.0 h2==4.4.1 cryptography==50.0.2 ecdsa==0.19.2 \
             git+https://github.com/tlsfuzzer/tlslite-ng git+https://github.com/tlsfuzzer/tlsfuzzer"
       - name: make test
         run: |

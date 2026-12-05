@@ -16,7 +16,10 @@
 ;   twice, or freed while in use, stops here.
 ; * a failed check writes "okena check failed: WHAT (pid N)" to stderr and to
 ;   OKENA_CHECK_LOG (opened when the worker starts, before its sandbox), then
-;   the worker dies on ud2. tests/run_all.py --check reads the log, so a
+;   the worker dies on ud2.
+; * OKENA_CHECK_SANDBOX=FILTER:NR makes the process that installs FILTER
+;   (seccomp_for) make system call NR at once: tests/security/sandbox.py
+;   checks that each kind of process dies of what its filter refuses. tests/run_all.py --check reads the log, so a
 ;   worker the supervisor replaced still fails the suite.
 ; * OKENA_CHECK_POISON=FROM,TO[,FROM,TO...] poisons only those bytes of the
 ;   HTTP record (up to 16 ranges, 4-aligned; 0,512 by default): halving them
@@ -42,6 +45,59 @@ end bss
 cstring env_chk_log, 'OKENA_CHECK_LOG='
 cstring env_chk_poison, 'OKENA_CHECK_POISON='
 cstring env_chk_hbuf, 'OKENA_CHECK_HBUF='
+cstring env_chk_sandbox, 'OKENA_CHECK_SANDBOX='
+
+; rsi = the filter just installed (its name, NUL-terminated): when
+; OKENA_CHECK_SANDBOX names it, make the system call it names. Keeps all
+; registers when it does not.
+chk_sandbox_probe:
+	push	rax
+	push	rcx
+	push	rdx
+	push	rdi
+	push	rsi
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	mov	r11,rsi			; (getenv takes r8, r9)
+	lea	rdi,[env_chk_sandbox]
+	mov	esi,env_chk_sandbox.len
+	call	getenv
+	test	rax,rax
+	jz	.out
+.cmp:
+	mov	cl,[r11]
+	test	cl,cl
+	jz	.end
+	cmp	cl,[rax]
+	jne	.out
+	inc	r11
+	inc	rax
+	jmp	.cmp
+.end:
+	cmp	byte [rax],':'
+	jne	.out
+	lea	rsi,[rax+1]
+	call	chk_num
+	xor	edi,edi				; (no arguments: what the filter does
+	xor	esi,esi				; with the number alone)
+	xor	edx,edx
+	xor	r10d,r10d
+	xor	r8d,r8d
+	xor	r9d,r9d
+	syscall
+.out:
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rsi
+	pop	rdi
+	pop	rdx
+	pop	rcx
+	pop	rax
+	ret
 
 ; rsi = decimal digits: eax = their value, rsi = past them
 chk_num:

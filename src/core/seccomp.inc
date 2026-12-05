@@ -667,6 +667,12 @@ macro seccomp_for name*
 	lea	rsi,[name]
 	mov	edx,name#.len
 	call	seccomp_install
+	if defined OKENA_CHECK			; (the check build: OKENA_CHECK_SANDBOX)
+		local s
+		cstring s, `name, 0
+		lea	rsi,[s]
+		call	chk_sandbox_probe
+	end if
 end macro
 
 ; Supervisor, before the first fork: the SIGSYS handler (inherited by
