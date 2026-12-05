@@ -1479,7 +1479,12 @@ engines, routes that do not use an item unchanged.
    EHLO or a command next, and a second greeting would answer it), and mail
    servers do STARTTLS themselves (okena passes them as plain tcp).
 8. SOCKS5 in the forward proxy: `tunnel socks5` beside CONNECT, with the
-   same ports, private address and user rules.
+   same ports, private address and user rules. **Not done yet**: it is a protocol of
+   its own on a tcp listener (a greeting, a method, an optional login, a
+   request naming an address or a name to resolve) before the relay, where
+   CONNECT runs on the http machinery that tunnels already have; HTTP
+   CONNECT covers the forward proxy's use, so it waits for someone who
+   needs SOCKS clients (browsers' and SSH's) specifically.
 9. A CAPTCHA addon: Cloudflare Turnstile, hCaptcha and reCAPTCHA checked
    server side, a signed cookie after, beside `challenge`'s proof of work. **Done
    2026-12-04** (addons/captcha, tests/gateway/captcha.py against a
