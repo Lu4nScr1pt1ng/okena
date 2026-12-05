@@ -40,38 +40,39 @@ jobs:
           test "$(docker inspect -f '{{.State.ExitCode}}' okena)" = 0
 
   # every suite (make test), then the slower tier: leaks and the check build
-  # (make test-sec). Suites whose tools are missing say so and are skipped.
+  # (make test-sec). In openSUSE Tumbleweed, as okena is developed on (the
+  # suites check openssl's output, which moves between versions), privileged
+  # so that user namespaces and io_uring work as on a host. Suites whose tools
+  # are missing say so and are skipped.
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
+    container:
+      image: opensuse/tumbleweed
+      options: --privileged
     steps:
-      - uses: actions/checkout@v4
-      - name: Kernel
-        run: |
-          # the suites run in user and network namespaces of their own
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo modprobe tls || true
-          uname -r
       - name: Tools
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q curl openssl iproute2 uidmap postgresql-client \
-            python3-h2 python3-cryptography python3-venv
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-          cache: false
+          zypper -n --gpg-auto-import-keys refresh
+          zypper -n install -y git make tar gzip xz curl openssl iproute2 util-linux shadow \
+            postgresql python3 python3-h2 python3-cryptography go cargo
+          modprobe tls 2>/dev/null || true
+          uname -r
+      - uses: actions/checkout@v4
+      - name: An unprivileged user (the suites run as one, in namespaces of their own)
+        run: |
+          useradd -m tester
+          chown -R tester .
       - name: Go modules (the Makefile builds offline)
         run: |
           for d in sdk/go addons/* tests/envoyext tests/grpcjson tests/wasm/plugin; do
-            [ -f "$d/go.mod" ] && (cd "$d" && go mod download) || true
+            [ -f "$d/go.mod" ] && su tester -c "cd '$d' && go mod download" || true
           done
       - name: QUIC and TLS test clients (build/qenv)
         run: |
-          python3 -m venv build/qenv
-          build/qenv/bin/pip install -q aioquic h2 cryptography ecdsa \
-            git+https://github.com/tlsfuzzer/tlslite-ng git+https://github.com/tlsfuzzer/tlsfuzzer
+          su tester -c "python3 -m venv build/qenv && build/qenv/bin/pip install -q aioquic h2 cryptography ecdsa \
+            git+https://github.com/tlsfuzzer/tlslite-ng git+https://github.com/tlsfuzzer/tlsfuzzer"
       - name: make test
-        run: make test
+        run: su tester -c "make test"
       - name: make test-sec
-        run: make test-sec
+        run: su tester -c "make test-sec"
