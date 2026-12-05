@@ -229,7 +229,7 @@ runner runs apart, from a Docker image ([tests/interop](tests/interop)).
 
 ## Status
 
-okena 0.4.0 is its fourth release. It is not yet used widely in production,
+okena 0.5.0 is its fifth release. It is not yet used widely in production,
 and until 1.0 the configuration language may still change between minor
 versions; [CHANGELOG.md](CHANGELOG.md) says what changes and what to write
 instead.

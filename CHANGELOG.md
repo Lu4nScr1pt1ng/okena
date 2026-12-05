@@ -4,7 +4,44 @@ okena follows [semantic versioning](https://semver.org). Until 1.0 the
 configuration language may still change between minor versions; each change
 is listed here, with what to write instead.
 
-## Unreleased
+## 0.5.0 — 2026-12-05
+
+A release of tests and of what they found: a check build that poisons freed
+state, a leak oracle, an attack catalog, real servers to run against, and
+constant-time checks, all in CI now; and the bugs they caught, among them
+cross-session state in reused slots, an HTTP/3 rapid-reset bypass, a
+tunnel bypass through NAT64 addresses, cache poisoning through forwarding
+fields, rate-limit keys that could be made to collide, and backends whose
+names were never verified. Two changes of behaviour, both toward safety:
+read **Changed** before upgrading.
+
+### Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Lu4nScr1pt1ng/okena/v0.5.0/scripts/install.sh | sh
+docker run -p 8080:8080 ghcr.io/lu4nscr1pt1ng/okena:0.5.0
+```
+
+Or download `okena-0.5.0-linux-x86_64.tar.gz` below and check it against its
+`.sha256`.
+
+### New
+
+- **`make test-sec`**, a slower tier beside `make test` (which stays under
+  40 s): leaks on the pool census, request smuggling and injection on the
+  way from HTTP/2 and HTTP/3 to HTTP/1.1, client values in heads and logs,
+  cache poisoning, rate-limit and ban floods, the sandbox (each kind of
+  process killed by what its seccomp filter refuses), certificates for
+  addresses, constant time of the crypto primitives (dudect), and
+  real servers: Pebble (ACME), grpcio both ends, an S3 server that checks
+  every SigV4 signature. **`make test-check`** runs every suite on a check
+  build that poisons freed sessions; `tests/security/poison_bisect.py` names
+  the field a failing suite read before writing it.
+- **`OKENA_DEBUG_POOLS=1`** puts every worker's pools in use on `/metrics`
+  (`okena_debug_pool_in_use`), and counts a free list longer than its pool.
+- **CI runs everything:** `make test`, `make test-sec` and `make test-check`
+  on every push, in openSUSE Tumbleweed.
+
 
 ### Changed
 
@@ -54,14 +91,17 @@ is listed here, with what to write instead.
   against the limit (300 of 300 reached the backend, the connection stayed);
   such cancels count now, and the connection closes with H3_EXCESSIVE_LOAD
   as for any other.
-- **Memory where shmem has huge pages:** the shared tables (rate limits,
-  bans, statistics) each held 8 MiB in the supervisor after a few touches.
-  okena turns transparent huge pages off for all its processes at the start.
+- **Transparent huge pages** are off for every okena process: the shared
+  tables (rate limits, bans, statistics) are large and touched sparsely, and
+  only the private pools were marked against huge pages before.
 - **Memory on reloads:** each reload left the previous generation's
   statistics table mapped in the supervisor, and in the processes forked
   after it, with the pages its workers had written: a table more for every
-  reload (about 48 MB with a large configuration on Linux 6.x). It is
-  unmapped once that generation is gone, and no child gets it.
+  reload. It is unmapped once that generation is gone, and no child gets it.
+- The split's random choice read the TSC, whose low bits make a pattern
+  when requests come at a steady pace (a 1:3 split once gave 73 of 200); it
+  takes the worker's random generator.
+- `auth forward` never gave the service its `X-Forwarded-Host`.
 - **Rate limit and ban keys:** their hash let anyone make two values that
   collide whatever the random seed (a word's top bit and its echo flipped),
   so a client could share the bucket, or the ban, of a key it knows but may
