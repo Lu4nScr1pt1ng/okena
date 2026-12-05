@@ -20,8 +20,32 @@ from concurrent.futures import ThreadPoolExecutor
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else "io_uring"
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BIN = ROOT / "build" / "okena"
-LIM, SHORT, FIRST, TCP, FAIR = 18670, 18671, 18672, 18673, 18674
+LIM, SHORT, FIRST, TCP, FAIR, METRICS = 18670, 18671, 18672, 18673, 18674, 18675
 fails = 0
+
+
+def idle_fst(timeout=3.0):
+    """until okena counts nothing active on the fst pool's servers: a request
+    answered is still counted a moment, and its worker's share of max= goes
+    back to the others then ("one at a time" is one after okena let go)"""
+    import urllib.request
+    ports = {str(x[1].split(":")[1]) for x in F_SERVERS}
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            text = urllib.request.urlopen(f"http://127.0.0.1:{METRICS}/metrics", timeout=2).read().decode()
+        except OSError:
+            time.sleep(0.02)
+            continue
+        busy = [l for l in text.splitlines() if l.startswith("okena_backend_active{")
+                and any(f':{p}"' in l for p in ports) and not l.endswith(" 0")]
+        if not busy:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+F_SERVERS = []
 
 
 def check(name, ok, detail=""):
@@ -87,12 +111,13 @@ def main():
     conf = tmp / "okena.conf"
     a, b = backend("a"), backend("b")
     f = [backend(f"f{i}") for i in range(3)]
+    F_SERVERS[:] = f
     t = socket.socket()
     t.bind(("127.0.0.1", 0))
     t.listen(16)
     held = []
     threading.Thread(target=lambda: [held.append(t.accept()) for _ in iter(int, 1)], daemon=True).start()
-    conf.write_text(f"""okena {{ overload off; drain delay=0s timeout=1s; workers 4; io_engine {ENGINE} }}
+    conf.write_text(f"""okena {{ overload off; drain delay=0s timeout=1s; workers 4; io_engine {ENGINE}; metrics 127.0.0.1:{METRICS} }}
 pool lim {{ queue timeout=30s; server {a[1]} max=2; server {b[1]} max=2 }}
 pool short {{ queue timeout=300ms; server {a[1]} max=1 }}
 pool fst {{ balance first; {''.join(f'server {x[1]} max=2; ' for x in f)}}}
@@ -151,6 +176,7 @@ http 127.0.0.1:{FAIR} {{ route /* {{ to pool fair }} }}
         for x in f:
             reset(x)
         for i in range(10):
+            idle_fst()
             get(FIRST)
         check("first: one at a time, all to the first", [x[0].seen for x in f] == [10, 0, 0], [x[0].seen for x in f])
         for x in f:

@@ -151,9 +151,18 @@ def openssl_backend(cert, key):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(cert, key)
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", OSSL), H)
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-    srv.serve_forever()
+
+    class S(http.server.ThreadingHTTPServer):
+        # each handshake in its connection's thread, not in accept() (one at
+        # a time: new=on outran it on a busy host)
+        def finish_request(self, request, client_address):
+            try:
+                request = ctx.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+            super().finish_request(request, client_address)
+
+    return S(("127.0.0.1", OSSL), H)            # listening once this returns
 
 
 def main():
@@ -270,8 +279,8 @@ def main():
         rc, kv, err = bench(f"http://127.0.0.1:{H2P}/unavailable", *short, "proto=h2")
         check("proto=h2: 503s counted as other", rc == 0 and kv["errors"] == 0 and kv["other"] == kv["requests"] > 0,
               str(kv))
-        threading.Thread(target=openssl_backend, args=(tmp / "c.pem", tmp / "k.pem"), daemon=True).start()
-        time.sleep(0.3)
+        osrv = openssl_backend(tmp / "c.pem", tmp / "k.pem")
+        threading.Thread(target=osrv.serve_forever, daemon=True).start()
         rc, kv, err = bench(f"https://127.0.0.1:{OSSL}/", *short)
         clean("OpenSSL server, keep-alive: its tickets after the Finished", kv, rc, err)
         rc, kv, err = bench(f"https://127.0.0.1:{OSSL}/", *short, "new=on")
