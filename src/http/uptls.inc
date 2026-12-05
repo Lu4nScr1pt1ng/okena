@@ -88,6 +88,51 @@ http_up_ready:
 	je	http_connected
 	jmp	http_uptls_start
 
+bss
+	g_tpo_server	dd ?		; tls_peer_ok: the server being verified (NIL none)
+end bss
+
+; ecx = a server: rdi/edx = its host as the pool writes it, the port left
+; out ("10.0.0.5:443" -> "10.0.0.5", "[::1]:443" -> "[::1]", a name as it
+; is), the name a backend with no sni and no host is verified for: before,
+; none was, and any certificate of the trusted CA passed for any server.
+; edx = 0 for none, or a unix socket. Keeps all but rax, rdx, rdi.
+uptls_server_host:
+	push	rcx
+	xor	edx,edx
+	cmp	ecx,NIL
+	je	.out
+	imul	rcx,rcx,SV_SIZE
+	cmp	dword [g_servers+rcx+SV_FAMILY],AF_UNIX
+	je	.out
+	mov	rdi,[g_servers+rcx+SV_TEXT]
+	mov	edx,[g_servers+rcx+SV_TLEN]
+	cmp	byte [rdi],'['
+	jne	.colon
+.bracket:					; "[v6]:port": through the ]
+	xor	ecx,ecx
+@@:
+	cmp	ecx,edx
+	jae	.out
+	cmp	byte [rdi+rcx],']'
+	je	@f
+	inc	ecx
+	jmp	@b
+@@:
+	lea	edx,[rcx+1]
+	jmp	.out
+.colon:						; "host:port": up to the last ':'
+	mov	ecx,edx
+@@:
+	dec	ecx
+	js	.out				; (no port: all of it)
+	cmp	byte [rdi+rcx],':'
+	jne	@b
+	mov	edx,ecx
+.out:
+	pop	rcx
+	ret
+
 ; the upstream is connected: build and send the ClientHello
 http_uptls_start:
 	h_rec
@@ -201,6 +246,14 @@ http_uptls_flight_in:
 	imul	rax,rax,PL_SIZE
 	lea	rcx,[g_pools]
 	add	rcx,rax
+	sess_ptr
+	mov	eax,[rax+S_SERVER]
+	mov	[g_tpo_server],eax
+	sess_ptr
+	mov	eax,[rax+S_POOL]
+	imul	rax,rax,PL_SIZE
+	lea	rcx,[g_pools]
+	add	rcx,rax
 	lea	rdi,[r14+HB_UTC]
 	lea	rsi,[r14+HB_UWORK]
 	call	tls_peer_ok
@@ -304,9 +357,15 @@ http_uptls_flight_in:
 	lea	rcx,[g_pools]
 	add	rcx,rax
 	mov	edx,[rcx+PL_TLS_SNILEN]
-	test	edx,edx
-	jz	.send12
 	mov	rdi,[rcx+PL_TLS_SNI]
+	test	edx,edx
+	jnz	@f
+	sess_ptr				; no sni: the server as written (an address)
+	mov	ecx,[rax+S_SERVER]
+	call	uptls_server_host
+	test	edx,edx
+	jz	.send12				; (a unix socket: no name to verify)
+@@:
 	mov	ecx,edx
 	mov	rsi,[r14+HB_UTC+TC_LEAF]
 	mov	edx,[r14+HB_UTC+TC_LEAFLEN]
@@ -675,10 +734,17 @@ tls_peer_ok:
 	call	cert_chain_times
 	test	eax,eax
 	jz	.no
-	mov	edx,[r12+PL_TLS_SNILEN]		; the host name, when an SNI is set
+	mov	edx,[r12+PL_TLS_SNILEN]		; the host name, when an SNI is set,
+	mov	rdi,[r12+PL_TLS_SNI]		; else the server as written (an address)
 	test	edx,edx
-	jz	.yes
-	mov	rdi,[r12+PL_TLS_SNI]
+	jnz	@f
+	push	rcx
+	mov	ecx,[g_tpo_server]
+	call	uptls_server_host
+	pop	rcx
+	test	edx,edx
+	jz	.yes				; (a unix socket: no name to verify)
+@@:
 	mov	ecx,edx
 	mov	rsi,[rbx+TC_LEAF]
 	mov	edx,[rbx+TC_LEAFLEN]

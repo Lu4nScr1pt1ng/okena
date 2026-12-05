@@ -609,6 +609,8 @@ qcc_crypto_in:
 	jz	.bad_cert
 	cmp	dword [r15+QCC_TC+TC_RESUMED],0	; resumed: no certificate (checked
 	jne	.peer_ok			; when its ticket came)
+	mov	eax,[r15+QCC_SRV]		; (with no sni, its address is verified)
+	mov	[g_tpo_server],eax
 	call	qcc_pool			; rcx = the pool: its anchors, times, SNI
 	lea	rdi,[r15+QCC_TC]
 	lea	rsi,[r15+QCC_SCR]

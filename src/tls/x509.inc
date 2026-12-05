@@ -647,10 +647,193 @@ x509_host_eq:
 	xor	eax,eax
 	ret
 
+bss
+	g_cmh_ip	rb 16		; cert_match_host: the host as an address
+	g_cmh_kind	dd ?		; 4, 6, or 0 (a name)
+end bss
+
+; rdi = text, ecx = its length, rdx = 16 bytes: an IPv4 (dotted, 4 bytes
+; out) or IPv6 address (hex groups, one "::" at most, brackets allowed; 16
+; bytes out). eax = 4, 6, or 0 when it is neither. Keeps rbx, r12-r15.
+x509_ip_text:
+	push	rbx
+	push	r12
+	push	r13
+	mov	r8,rdi
+	lea	r9,[rdi+rcx]
+	cmp	rdi,r9
+	jae	.no
+	cmp	byte [r8],'['
+	jne	@f
+	inc	r8
+	cmp	byte [r9-1],']'
+	jne	.no
+	dec	r9
+@@:
+	; a colon anywhere: IPv6
+	mov	rsi,r8
+.scan:
+	cmp	rsi,r9
+	jae	.v4
+	cmp	byte [rsi],':'
+	je	.v6
+	inc	rsi
+	jmp	.scan
+.v4:
+	xor	ebx,ebx				; octets done
+	mov	rsi,r8
+.oct:
+	xor	eax,eax
+	xor	ecx,ecx				; digits
+.dig:
+	cmp	rsi,r9
+	jae	.octend
+	movzx	r10d,byte [rsi]
+	cmp	r10b,'.'
+	je	.octend
+	sub	r10d,'0'
+	cmp	r10d,9
+	ja	.no
+	imul	eax,eax,10
+	add	eax,r10d
+	cmp	eax,255
+	ja	.no
+	inc	ecx
+	cmp	ecx,3
+	ja	.no
+	inc	rsi
+	jmp	.dig
+.octend:
+	test	ecx,ecx
+	jz	.no
+	mov	[rdx+rbx],al
+	inc	ebx
+	cmp	rsi,r9
+	jae	.v4end
+	inc	rsi				; past '.'
+	cmp	ebx,4
+	jb	.oct
+	jmp	.no
+.v4end:
+	cmp	ebx,4
+	jne	.no
+	mov	eax,4
+	jmp	.out
+.v6:
+	; groups before "::" from the front, after it from the back
+	xor	eax,eax
+	mov	[rdx],rax
+	mov	[rdx+8],rax
+	xor	ebx,ebx				; groups written at the front
+	mov	r12d,-1				; where "::" was (group index), -1 none
+	xor	r13d,r13d			; groups after "::"
+	mov	rsi,r8
+	cmp	word [rsi],'::'
+	jne	.grp
+	mov	r12d,0
+	add	rsi,2
+	cmp	rsi,r9
+	jae	.v6end
+.grp:
+	xor	eax,eax
+	xor	ecx,ecx
+.hex:
+	cmp	rsi,r9
+	jae	.grpend
+	movzx	r10d,byte [rsi]
+	cmp	r10b,':'
+	je	.grpend
+	or	r10d,0x20			; (letters to lower case; digits keep)
+	sub	r10d,'0'
+	cmp	r10d,9
+	jbe	@f
+	sub	r10d,'a' - '0' - 10
+	cmp	r10d,10
+	jb	.no
+	cmp	r10d,15
+	ja	.no
+@@:
+	shl	eax,4
+	or	eax,r10d
+	inc	ecx
+	cmp	ecx,4
+	ja	.no
+	inc	rsi
+	jmp	.hex
+.grpend:
+	test	ecx,ecx
+	jz	.no
+	lea	ecx,[rbx+r13]
+	cmp	ecx,8
+	jae	.no
+	xchg	al,ah				; network order
+	cmp	r12d,0
+	jge	.after_gap
+	mov	[rdx+rbx*2],ax
+	inc	ebx
+	jmp	@f
+.after_gap:
+	mov	[g_cmh_tail+r13*2],ax		; (placed at the end once all are read)
+	inc	r13d
+@@:
+	cmp	rsi,r9
+	jae	.v6end
+	inc	rsi				; past ':'
+	cmp	rsi,r9
+	jae	.no				; a trailing single ':'
+	cmp	byte [rsi],':'
+	jne	.grp
+	cmp	r12d,0
+	jge	.no				; a second "::"
+	mov	r12d,ebx
+	inc	rsi
+	cmp	rsi,r9
+	jb	.grp
+.v6end:
+	cmp	r12d,0
+	jge	.gap
+	cmp	ebx,8
+	jne	.no
+	mov	eax,6
+	jmp	.out
+.gap:
+	lea	ecx,[rbx+r13]
+	cmp	ecx,7
+	ja	.no				; "::" must stand for one group at least
+	; the groups after "::" go at the end
+	mov	ecx,8
+	sub	ecx,r13d			; first index of the tail
+	xor	r10d,r10d
+@@:
+	cmp	r10d,r13d
+	jae	@f
+	mov	ax,[g_cmh_tail+r10*2]
+	lea	r11d,[rcx+r10]
+	mov	[rdx+r11*2],ax
+	inc	r10d
+	jmp	@b
+@@:
+	mov	eax,6
+	jmp	.out
+.no:
+	xor	eax,eax
+.out:
+	pop	r13
+	pop	r12
+	pop	rbx
+	ret
+
+bss
+	g_cmh_tail	rw 8
+end bss
+
 ; rsi = certificate DER, edx = its length, rdi = host, ecx = host length:
 ; eax = 1 when the certificate identifies the host. A subjectAltName, when
 ; present, is authoritative (its dNSName entries are matched and the CN is
-; ignored); otherwise the subject commonName is matched. 0 otherwise.
+; ignored); otherwise the subject commonName is matched. A host that is an
+; address (a CA or a backend reached by IP) matches only an iPAddress entry
+; of the same address (RFC 6125 6.2.1, 1.7.2), never a name or the CN.
+; 0 otherwise.
 cert_match_host:
 	push	rbx
 	push	r12
@@ -659,6 +842,13 @@ cert_match_host:
 	push	r15
 	mov	r14,rdi				; host
 	mov	r15d,ecx			; host length
+	push	rsi
+	push	rdx
+	lea	rdx,[g_cmh_ip]
+	call	x509_ip_text
+	mov	[g_cmh_kind],eax
+	pop	rdx
+	pop	rsi
 	call	x509_locate
 	test	eax,eax
 	jz	.no
@@ -716,8 +906,12 @@ cert_match_host:
 	call	der_read
 	jc	.no
 	mov	rbx,r8
+	cmp	al,0x87				; iPAddress [7]
+	je	.ipsan
 	cmp	al,0x82				; dNSName [2]
 	jne	.gn
+	cmp	dword [g_cmh_kind],0
+	jne	.gn				; (an address is no name)
 	mov	r8d,ecx				; candidate length
 	mov	ecx,r15d
 	mov	rdi,r14
@@ -725,12 +919,36 @@ cert_match_host:
 	test	eax,eax
 	jnz	.yes
 	jmp	.gn
+.ipsan:
+	mov	eax,[g_cmh_kind]
+	cmp	eax,4
+	je	.ip4
+	cmp	eax,6
+	jne	.gn				; a name: iPAddress entries say nothing of it
+	cmp	ecx,16				; IPv6: 16 bytes, all equal
+	jne	.gn
+	mov	rax,[rsi]
+	cmp	rax,qword [g_cmh_ip]
+	jne	.gn
+	mov	rax,[rsi+8]
+	cmp	rax,qword [g_cmh_ip+8]
+	jne	.gn
+	jmp	.yes
+.ip4:
+	cmp	ecx,4				; IPv4: 4 bytes
+	jne	.gn
+	mov	eax,[rsi]
+	cmp	eax,dword [g_cmh_ip]
+	jne	.gn
+	jmp	.yes
 .nextext:
 	mov	r12,rbx
 	jmp	.ext
 .after:
 	test	r13b,r13b
 	jnz	.no				; a SAN existed but nothing matched
+	cmp	dword [g_cmh_kind],0
+	jne	.no				; an address: never by the CN
 .cn:
 	mov	rsi,[g_x509_subj]
 	mov	r12,[g_x509_subjend]

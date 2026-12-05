@@ -453,6 +453,10 @@ SEC_SUITES = [
     ("hashflood io_uring", ["tests/security/hashflood.py", "io_uring"]),
     ("hashflood epoll", ["tests/security/hashflood.py", "epoll"]),
     ("consttime", ["tests/security/consttime.py"]),
+    ("ipsan io_uring", ["tests/security/ipsan.py", "io_uring"]),
+    ("ipsan epoll", ["tests/security/ipsan.py", "epoll"]),
+    ("flow pebble io_uring", ["tests/flows/pebble.py", "io_uring"]),
+    ("flow pebble epoll", ["tests/flows/pebble.py", "epoll"]),
 ]
 
 

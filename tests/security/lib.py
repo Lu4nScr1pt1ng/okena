@@ -326,7 +326,7 @@ def cert(directory, name="localhost"):
     crt, key = d / "cert.pem", d / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                     "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "2", "-subj", f"/CN={name}",
-                    "-addext", f"subjectAltName=DNS:{name}"], check=True, capture_output=True)
+                    "-addext", f"subjectAltName=DNS:{name},IP:127.0.0.1"], check=True, capture_output=True)
     return crt, key
 
 
@@ -377,3 +377,22 @@ def rst(sock):
     import struct
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     sock.close()
+
+
+def ca_and_leaf(directory, name="localhost"):
+    """a CA and a leaf it signed for name and 127.0.0.1 (CA:FALSE, as a server
+    certificate must be): (ca pem, leaf pem, leaf key)"""
+    d = pathlib.Path(directory)
+    ca, cak, crt, key, csr = d / "ca.pem", d / "ca.key", d / "leaf.pem", d / "leaf.key", d / "leaf.csr"
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
+    subprocess.run(["openssl", "req", "-x509", *ec, "-keyout", str(cak), "-out", str(ca), "-days", "2",
+                    "-subj", "/CN=okena test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-addext", "keyUsage=critical,keyCertSign,cRLSign"], check=True, capture_output=True)
+    subprocess.run(["openssl", "req", *ec, "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={name}"],
+                   check=True, capture_output=True)
+    ext = d / "leaf.ext"
+    ext.write_text(f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                   f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{name},IP:127.0.0.1\n")
+    subprocess.run(["openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(cak), "-CAcreateserial",
+                    "-out", str(crt), "-days", "2", "-extfile", str(ext)], check=True, capture_output=True)
+    return ca, crt, key
