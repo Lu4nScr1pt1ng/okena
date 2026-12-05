@@ -190,6 +190,8 @@ okena reload               # apply changes without dropping a connection (with `
 * [Architecture](docs/ARCHITECTURE.md): how okena is built and why.
 * [Edge cases](docs/EDGE_CASES.md): what okena does where proxies often break.
 * [Roadmap](docs/ROADMAP.md): what is done and what comes next.
+* [contrib/](contrib): the Helm chart, systemd units, a Grafana dashboard,
+  syntax highlighting for Vim and VS Code.
 
 ## Development
 

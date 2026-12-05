@@ -1,0 +1,100 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "okena",
+  "scopeName": "source.okena",
+  "fileTypes": [
+    "okena.conf",
+    "okena"
+  ],
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#variable"
+    },
+    {
+      "include": "#directive"
+    },
+    {
+      "include": "#key"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#address"
+    },
+    {
+      "include": "#regex"
+    },
+    {
+      "include": "#path"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.okena"
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.okena",
+      "patterns": [
+        {
+          "match": "\\\\.",
+          "name": "constant.character.escape.okena"
+        },
+        {
+          "include": "#variable"
+        }
+      ]
+    },
+    "variable": {
+      "match": "\\$\\{[a-z0-9_.:-]+\\}",
+      "name": "variable.other.okena"
+    },
+    "directive": {
+      "match": "(?<=^|[{;]|\\s)(idempotency_store|preferred_address|handshake_budget|rate_limit_keys|trusted_proxies|proxy_protocol|quic_server_id|cache_memory|fleet_limits|metrics_push|retry_budget|concurrency|connections|early_hints|idempotency|maintenance|pin_workers|signed_urls|ticket_keys|transparent|access_log|cache_disk|early_data|limit_rate|per_source|slow_start|body_idle|body_size|busy_poll|canonical|challenge|client_ca|geoip_asn|io_engine|last_good|on_demand|redirects|responses|audience|cdn_loop|compress|discover|local_ca|log_body|on_error|overload|priority|protocol|redirect|response|starttls|syn_rate|telegram|versions|watchdog|balance|breaker|connect|default|gateway|handler|headers|metrics|outlier|profile|quic_cc|require|respond|rewrite|timeout|tracing|upgrade|webhook|workers|alerts|buffer|claims|errors|header|health|issuer|keylog|leeway|limits|masque|mirror|phases|policy|reload|routes|server|source|sticky|tunnel|addon|admin|allow|cache|drain|every|fault|files|fleet|geoip|hedge|http2|http3|limit|local|match|okena|queue|retry|route|slack|split|acme|alpn|auth|auto|bird|body|cert|cors|date|deny|drop|hold|host|http|idle|jwks|ktls|mode|name|ocsp|poll|pool|sign|user|vrrp|zone|ban|ech|ja4|key|log|map|mss|php|run|sni|tcp|tls|udp|use|xdp|on|to)(?=\\s|;|\\{|$)",
+      "name": "keyword.other.directive.okena"
+    },
+    "key": {
+      "match": "\\b([a-z_][a-z0-9_-]*)(=)",
+      "captures": {
+        "1": {
+          "name": "entity.other.attribute-name.okena"
+        },
+        "2": {
+          "name": "keyword.operator.assignment.okena"
+        }
+      }
+    },
+    "number": {
+      "match": "\\b\\d+(\\.\\d+)?(ms|us|s|m|h|d|B|KiB|MiB|GiB|TiB|%|/s|/m|/h|/d)?\\b",
+      "name": "constant.numeric.okena"
+    },
+    "address": {
+      "match": "\\b(\\d{1,3}\\.){3}\\d{1,3}(/\\d{1,2})?(:\\d+)?|\\[[0-9a-fA-F:]+\\](:\\d+)?|(?<=\\s):\\d+\\b",
+      "name": "constant.other.address.okena"
+    },
+    "regex": {
+      "match": "~[^\\s;{}]+",
+      "name": "string.regexp.okena"
+    },
+    "path": {
+      "match": "(?<=\\s)/[^\\s;{}]*",
+      "name": "string.unquoted.path.okena"
+    },
+    "punctuation": {
+      "match": "[{};]",
+      "name": "punctuation.separator.okena"
+    }
+  }
+}

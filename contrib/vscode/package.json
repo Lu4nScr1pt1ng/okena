@@ -1,0 +1,39 @@
+{
+  "name": "okena-config",
+  "displayName": "okena configuration",
+  "description": "Syntax highlighting for okena.conf",
+  "version": "0.1.0",
+  "publisher": "okena",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "okena",
+        "aliases": [
+          "okena",
+          "okena.conf"
+        ],
+        "filenames": [
+          "okena.conf"
+        ],
+        "extensions": [
+          ".okena"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "okena",
+        "scopeName": "source.okena",
+        "path": "./syntaxes/okena.tmLanguage.json"
+      }
+    ]
+  }
+}

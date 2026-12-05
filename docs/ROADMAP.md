@@ -1488,4 +1488,8 @@ engines, routes that do not use an item unchanged.
    of it and the client's address, return= to this site's paths only, the
    page's script strings JSON-escaped.
 10. Around okena: syntax highlighting for its configuration (Vim, VS Code /
-    TextMate) and a Grafana dashboard for its metrics in contrib/.
+    TextMate) and a Grafana dashboard for its metrics in contrib/. **Done
+    2026-12-04** (contrib/vim, contrib/vscode, contrib/grafana): the
+    directives listed from the schema itself (Vim's `syn keyword` takes
+    `transparent` for one of its own options: matched apart); the
+    dashboard's every metric and label checked against a scrape.
