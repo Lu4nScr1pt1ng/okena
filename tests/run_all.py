@@ -444,6 +444,8 @@ SEC_SUITES = [
     ("downgrade epoll", ["tests/security/downgrade.py", "epoll"]),
     ("downgrade h3 io_uring", ["tests/security/downgrade_h3.py", "io_uring"]),
     ("downgrade h3 epoll", ["tests/security/downgrade_h3.py", "epoll"]),
+    ("inject io_uring", ["tests/security/inject.py", "io_uring"]),
+    ("inject epoll", ["tests/security/inject.py", "epoll"]),
 ]
 
 
