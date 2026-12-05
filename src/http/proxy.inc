@@ -642,16 +642,7 @@ http_start:
 	mov	[r15+H_BUF],rax
 	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
 @@:
-	mov	dword [r15+H_PIPEN],0
-	xor	eax,eax
-	mov	[r15+H_INLEN],eax
-	mov	[r15+H_INOFF],eax
-	mov	[r15+H_FLAGS],eax
-	mov	[r15+H_RETRIES],eax
-	mov	[r15+H_UTLS],eax
-	mov	[r15+H_SNICERT],rax
-	mov	[r15+H_EPPEEK],eax		; (HEP_DRY: another connection's last read)
-	mov	[r15+H_EPOP],eax
+	call	h_conn_reset
 	mov	edi,ebx
 	mov	esi,PH_HEAD
 	call	ph_arm
@@ -661,6 +652,27 @@ http_start:
 	jz	http_next_request
 	call	lend_unlend			; HTTPS: its own slot (the keys stay there),
 	jmp	http_tls_start			; the handshake first
+
+; r15 = a new connection's or stream's record: what an earlier session of
+; this slot left that this one reads before it writes (http_start,
+; tcp_tls_start, h2_stream_new, h3's streams: one list, where each kept its
+; own and they drifted apart; the check build found the gaps). H_READY and
+; the ready queue's fields stay: the slot may still be queued (engine.inc).
+; Keeps all but eax.
+h_conn_reset:
+	xor	eax,eax
+	mov	[r15+H_XBYTES],rax		; (limit_rate paces by it; logs count it)
+	mov	[r15+H_LT0],rax
+	mov	[r15+H_PIPEN],eax
+	mov	[r15+H_INLEN],eax
+	mov	[r15+H_INOFF],eax
+	mov	[r15+H_FLAGS],eax
+	mov	[r15+H_RETRIES],eax
+	mov	[r15+H_UTLS],eax
+	mov	[r15+H_SNICERT],rax
+	mov	[r15+H_EPPEEK],eax		; (HEP_DRY: another connection's last read)
+	mov	[r15+H_EPOP],eax
+	ret
 
 ; ----------------------------------------------------------- requests
 
@@ -674,6 +686,12 @@ http_next_request:
 	mov	dword [r15+H_ACT],0
 	mov	dword [r15+H_LHLEN],0		; (the Host kept for `response rewrite`: this
 						; request's, not a slot's earlier one)
+	mov	dword [r15+H_LMLEN],0		; the access log's, and the client, this
+	mov	dword [r15+H_LTLEN],0		; exchange's: an answer okena gives before
+	mov	dword [r15+H_CKIND],0		; they are set logs the peer, not a slot's
+						; earlier client (found by the check build)
+	mov	dword [r15+H_RCK+CK_TLEN],0	; no trailers but this answer's (an answer of
+						; okena's own sent an earlier one's on h2/h3)
 	; the unconsumed bytes (a pipelined request) move to the front
 	mov	ecx,[r15+H_INLEN]
 	mov	eax,[r15+H_INOFF]

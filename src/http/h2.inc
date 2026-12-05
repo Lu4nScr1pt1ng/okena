@@ -2711,8 +2711,14 @@ h2_hb_add:
 ; text is the head the connection last had parsed (H2P), is given that
 ; parse, its pointers moved to this head; a successful parse of such a head
 ; is kept (an HTTP/3 stream likewise: H3F_TM, its connection's QM_H3P).
-; Anything else is parsed.
+; Anything else is parsed. H_H2F is a stream's only: an HTTP/1 session never
+; writes it, and a slot that was a stream before keeps its old value (found
+; by the check build, 2026-12-05: a reused slot took an HTTP/1 request into
+; the memo of the stream's old connection, and wrote its parse there).
 http_parse_head:
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
+	jz	http_parse_request
 	test	dword [r15+H_H2F],S2F_TM
 	jz	http_parse_request
 	push	rbx
@@ -3479,13 +3485,7 @@ h2_stream_new:
 	add	rax,[g_hbuf_base]
 	mov	[r15+H_BUF],rax
 	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
-	xor	eax,eax
-	mov	[r15+H_INLEN],eax
-	mov	[r15+H_INOFF],eax
-	mov	[r15+H_FLAGS],eax
-	mov	[r15+H_RETRIES],eax
-	mov	[r15+H_UTLS],eax
-	mov	[r15+H_EPOP],eax		; (H_READY stays: the slot may still be queued)
+	call	h_conn_reset			; (H_READY stays: the slot may still be queued)
 	mov	rax,[r10+H_SNICERT]
 	mov	[r15+H_SNICERT],rax
 	mov	[r15+H_H2C],ebx

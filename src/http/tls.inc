@@ -122,11 +122,7 @@ tcp_tls_start:
 	shl	rax,HB_SHIFT
 	add	rax,[g_hbuf_base]
 	mov	[r15+H_BUF],rax
-	xor	eax,eax
-	mov	[r15+H_INLEN],eax
-	mov	[r15+H_INOFF],eax
-	mov	[r15+H_FLAGS],eax
-	mov	[r15+H_UTLS],eax
+	call	h_conn_reset			; (as http_start: H_PIPEN and the rest)
 	mov	edi,ebx
 	mov	esi,PH_HEAD
 	call	ph_arm

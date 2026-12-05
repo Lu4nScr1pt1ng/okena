@@ -4007,14 +4007,10 @@ h3_request_new:
 	mov	[r14+H_BUF],rax
 	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
 	mov	rbp,rax				; its buffers
-	xor	eax,eax
-	mov	[r14+H_INLEN],eax
-	mov	[r14+H_INOFF],eax
-	mov	[r14+H_FLAGS],eax
-	mov	[r14+H_UTLS],eax
-	mov	[r14+H_EPOP],eax
-	mov	[r14+H_PIPEN],eax		; (an HTTP/2 stream's H_H2BL before: its
-						; waiting-list link read as held answers)
+	push	r15
+	mov	r15,r14
+	call	h_conn_reset			; (H_PIPEN too: an HTTP/2 stream's H_H2BL
+	pop	r15				; before, its waiting-list link read as held answers)
 	mov	rax,[r15+QC_TS+TS_CERT]		; the certificate the handshake chose
 	cmp	dword [r15+QC_HQ],0		; (HTTP/0.9 names no host to check it against)
 	je	@f

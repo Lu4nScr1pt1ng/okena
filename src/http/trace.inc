@@ -37,10 +37,10 @@ end bss
 ; r15 = record, rcx = its listener, g_hm = the request: its trace, or none.
 ; Keeps rbx and r12-r15.
 trace_begin:
+	mov	rdi,[r15+H_BUF]			; (cleared even with no tracing: a slot's
+	mov	dword [rdi+HB_TRC+TRC_FLAGS],0	; buffer is no proof of what it held)
 	cmp	dword [g_trace_any],0
-	je	.none				; (its flags never set: zero)
-	mov	rdi,[r15+H_BUF]
-	mov	dword [rdi+HB_TRC+TRC_FLAGS],0
+	je	.none
 	cmp	dword [rcx+LS_TRACE],0
 	je	.none
 	push	rbx
