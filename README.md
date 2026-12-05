@@ -1,7 +1,7 @@
 # okena
 
 **A load balancer, reverse proxy and API gateway for Linux, written in x86-64
-assembly.** One static binary of about 850 KB, no libc, no dependencies. It
+assembly.** One static binary of about 1.2 MB, no libc, no dependencies. It
 handles TCP, UDP, HTTP/1.1, HTTP/2, HTTP/3, gRPC and WebSocket, terminates TLS
 with its own TLS 1.3 and 1.2, and can balance packets in the kernel with XDP.
 
@@ -40,6 +40,7 @@ More of it, with the method and the cases where okena is *not* first:
 
 * **L4:** 102.1 Gbit/s of TCP bulk transfer on two cores, against Envoy's
   39.1 and HAProxy's 20.7.
+* **Cache hits:** 300,816 a second, against HAProxy's 183,485.
 * **Large responses:** 1 MB bodies at 93.8 Gbit/s, against Envoy's 34.0 and
   HAProxy's 26.3.
 * **XDP:** 2.30 M packets a second on one core, against Katran's 2.13 M.
@@ -57,31 +58,42 @@ the code.
 ## What it does
 
 **Load balancing.** Least-request (power of two choices, the default),
-peak-EWMA, round-robin, least-connections, random, Maglev, ring hash, and
-source hash, with weights, backups, slow start and bounded loads. Active
-health checks (TCP, HTTP, gRPC), passive outlier ejection, retry budgets,
-adaptive concurrency limits, sticky sessions.
+peak-EWMA, round-robin, least-connections, random, Maglev, ring hash, source
+hash and first-available, with weights, backups, slow start and bounded
+loads. Active health checks (TCP, HTTP, gRPC), passive outlier ejection,
+retry budgets, adaptive concurrency limits, sticky sessions.
 
 **Reverse proxy.** HTTP/1.1, HTTP/2 and HTTP/3 to clients; HTTP/1.1, HTTP/2,
 HTTP/3 and FastCGI to backends. Routing by host, path, regular expression, method,
 header, query, cookie, client address or country. Header and path rewrites,
 redirects, static files with zero-copy sendfile, PHP-FPM, WebSocket, gRPC and
-gRPC-Web, compression (gzip, Brotli), response priorities (RFC 9218), UDP
-over HTTP both ways (MASQUE, CONNECT-UDP).
+gRPC-Web, compression (gzip, Brotli, zstd), response priorities (RFC 9218),
+request buffering, a forward proxy (CONNECT), UDP over HTTP both ways
+(MASQUE, CONNECT-UDP).
 
-**API gateway.** JWT (ES256, RS256/384/512, PS256/384/512, EdDSA, HS256, keys from JWKS
-URLs), API keys, Basic, mTLS and forward auth; rate limits and quotas per
-client, key, user or token claim; CORS; idempotency keys; signed URLs;
-traffic splitting, mirroring, hedged requests and fault injection.
+**API gateway.** JWT (ES256/384, RS256/384/512, PS256/384/512, EdDSA, HS256,
+keys from JWKS URLs), API keys, Basic, mTLS and forward auth; rate limits and
+quotas per client, key, user or token claim; bans for clients that keep
+failing; CORS; idempotency keys; signed URLs; a proof-of-work challenge for
+bots; `map` tables; AWS Signature V4 to S3-compatible backends; traffic
+splitting, mirroring, hedged requests and fault injection.
 
 **TLS.** TLS 1.3 and 1.2 in okena itself, post-quantum key exchange
 (X25519MLKEM768), automatic certificates over ACME (HTTP-01, TLS-ALPN-01,
 DNS-01 with Cloudflare, Route 53 or RFC 2136), OCSP stapling, Encrypted
-Client Hello, SNI routing without decrypting, kTLS.
+Client Hello, client certificates over TCP, TLS 1.2 and HTTP/3, JA4
+fingerprints, SNI routing without decrypting, PostgreSQL's STARTTLS, kTLS.
 
-**Caching.** In memory and on disk, shared by every worker and process,
-stale-while-revalidate, stale-if-error, range slicing for video, purge by
-URL, prefix or tag across a fleet.
+**Caching.** In memory, in each worker with nothing locked, and on disk,
+shared by every worker and process; stale-while-revalidate, stale-if-error,
+range slicing for video, purge by URL, prefix or tag across a fleet.
+
+**Extensions.** Addons run as processes of their own, in any language, and
+can't stall a worker: SDKs for C, Go, Python and Rust, and ready-made addons
+for a WAF (Coraza with the OWASP rules), proxy-wasm plugins, Envoy's
+`ext_authz` and `ext_proc`, OpenID Connect login, gRPC-JSON transcoding,
+OpenAPI validation, CAPTCHAs and an LLM gateway. Handler modules are
+assembled into the binary instead.
 
 **L4 and the edge.** TCP and UDP proxying, PROXY protocol, XDP balancing with
 direct server return, an XDP packet filter (drop lists, SYN rate per
@@ -117,7 +129,7 @@ Add `-s -- --systemd` after `sh` to install and enable the systemd service
 too. Or download `okena-VERSION-linux-x86_64.tar.gz` from the release by hand:
 it holds the binary, the examples, the systemd units and the seccomp profile.
 
-**Or run the container.** The image is `FROM scratch`, about 1 MB, and runs as
+**Or run the container.** The image is `FROM scratch`, about 1.2 MB, and runs as
 a non-root user. With no configuration it serves a page on :8080 that says it
 runs:
 
@@ -186,6 +198,8 @@ okena reload               # apply changes without dropping a connection (with `
 ## Documentation
 
 * [Configuration](docs/CONFIG.md): the language, every directive, recipes.
+* [Addons](docs/ADDONS.md): configuring them, the ready-made ones, the
+  protocol for writing an SDK.
 * [Benchmarks](docs/BENCHMARK.md): every number, its method, how to rerun it.
 * [Architecture](docs/ARCHITECTURE.md): how okena is built and why.
 * [Edge cases](docs/EDGE_CASES.md): what okena does where proxies often break.
@@ -200,11 +214,15 @@ make                 # build/okena
 make test            # every test suite, each in its own network namespace (~40 s)
 make test-serial     # the same, one at a time, with all output
 make docker-test     # the image under both seccomp profiles
+make fuzz            # longer fuzzing runs
+make chaos           # faults injected under load, one at a time
+make soak            # under load with reloads and upgrades (10 min, SOAK_SECONDS)
 ```
 
-The tests include known-answer vectors for every cryptographic primitive
-(Wycheproof among them), h2spec, the QUIC interop runner, and a fuzzer for the
-configuration language.
+Most suites run twice, once on io_uring and once on epoll. The tests include
+known-answer vectors for every cryptographic primitive (Wycheproof among
+them), h2spec, tlsfuzzer, the QUIC interop runner, and fuzzers for HTTP/2,
+JWTs and the configuration language.
 
 ## Status
 
@@ -217,6 +235,4 @@ instead.
 
 [Apache License 2.0](LICENSE) (`Apache-2.0`): use, modify and ship okena
 anywhere, commercially too, with the license's patent grant. Releases before
-0.2.0 were published under AGPL-3.0-only.
-If you run a modified okena as a network service, you must offer its source to
-the users of that service.
+0.2.0 were published under AGPL-3.0-only and stay under it.
