@@ -2045,6 +2045,13 @@ pool grpc {
 }
 ```
 
+TLS to backends (a pool's `tls`) needs the kernel's TLS module: okena makes
+the handshake and hands the keys to the kernel. Without it (`modprobe tls`
+on the host; some containers and minimal kernels lack it) okena says so
+once at the start, and each connection to such a pool fails (502); a `tcp`
+listener with `tls { }` refuses to start. `ktls on` listeners seal their
+records in user space instead, and `protocol h3` pools need nothing.
+
 **The Host backends get.** By default a backend gets the client's `Host`.
 `host NAME` in a pool sends `NAME` instead (`:authority` to an HTTP/2 pool),
 which an origin behind its own virtual hosts needs: object storage, a PaaS, a
