@@ -19,7 +19,19 @@ is listed here, with what to write instead.
   `X-Method-Override` or `X-HTTP-Method` is neither served from the cache
   nor kept.
 
+- **TLS to a backend with no `sni` and no `host`:** its certificate is now
+  verified for the server's address as the pool writes it (an iPAddress
+  entry for an IP, a dNSName for a name). Before, only the chain was: any
+  certificate the trusted CA had signed passed for any such server. A
+  backend whose certificate names something else needs `sni NAME` (or
+  `verify off` on a network you trust).
+
 ### Fixed
+
+- **Certificates for an address:** an iPAddress entry of a certificate is
+  matched when okena reaches an ACME CA, a JWKS endpoint or a backend by its
+  IP (RFC 6125); before, only names were, and such a certificate never
+  verified.
 
 - Fields a reused connection or stream slot read from its earlier session
   (found by the new check build): an HTTP/1 request could write its parse

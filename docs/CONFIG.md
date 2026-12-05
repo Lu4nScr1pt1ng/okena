@@ -2114,7 +2114,8 @@ listener](#tls-on-a-tcp-listener)). A `udp` listener can't encrypt to a pool,
 and `okena check` refuses one that points at a pool with `tls`.
 
 `tls` verifies the backend's chain and its name (`sni`, else the pool's
-`host`). The chain must go up to one of the certificates in `trust FILE`: a
+`host`, else the server as written: an address matches only an iPAddress
+entry of the certificate, a name a dNSName one). The chain must go up to one of the certificates in `trust FILE`: a
 single private CA or a whole bundle (1024 anchors over all pools; the one
 that applies is found by name, so a bundle costs what one root does).
 `trust system` takes the system's roots (`$SSL_CERT_FILE`, else the
