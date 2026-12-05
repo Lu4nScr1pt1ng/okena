@@ -34,6 +34,9 @@ is listed here, with what to write instead.
   against the limit (300 of 300 reached the backend, the connection stayed);
   such cancels count now, and the connection closes with H3_EXCESSIVE_LOAD
   as for any other.
+- **Memory where shmem has huge pages:** the shared tables (rate limits,
+  bans, statistics) each held 8 MiB in the supervisor after a few touches.
+  okena turns transparent huge pages off for all its processes at the start.
 - **Memory on reloads:** each reload left the previous generation's
   statistics table mapped in the supervisor, and in the processes forked
   after it, with the pages its workers had written: a table more for every

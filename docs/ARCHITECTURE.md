@@ -600,7 +600,10 @@ headers, buffer classes, the cache index) are 2 MiB aligned and use
 transparent huge pages (`MADV_HUGEPAGE`) to cut TLB misses; small or
 short-lived ones stay on 4 KiB pages so trimming stays fine-grained.
 Explicit huge pages (`MAP_HUGETLB`) are used when the host provides them.
-**Today** every pool is marked `MADV_NOHUGEPAGE`: with THP on `always`,
+**Today** no okena process has transparent huge pages at all
+(`PR_SET_THP_DISABLE` at the start, inherited by every child): the shared
+tables (rate limits, bans, statistics) held 8 MiB each in the supervisor
+where shmem had huge pages. Before that every pool was marked `MADV_NOHUGEPAGE`: with THP on `always`,
 the first touch of a sparse pool committed a whole 2 MiB page and a
 worker at rest grew from 0.7 MB to 13 MB. Huge pages come back per pool,
 for pools dense enough to fill them, once measured. The same holds for the

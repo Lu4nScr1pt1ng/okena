@@ -239,6 +239,20 @@ rodata
 end rodata
 
 start:
+	; No transparent huge pages in any okena process (inherited by every
+	; child): its tables are large, reserved and touched sparsely, and a sparse
+	; touch of a huge page makes 2 MiB resident. The private pools say so one
+	; by one (MADV_NOHUGEPAGE); the shared ones (rate limits, bans, statistics,
+	; caches) did not, and where shmem has huge pages each held 8 MiB in the
+	; supervisor after a few touches (the CI's kernel: scale's 48 MB). Nothing
+	; asks for huge pages.
+	mov	edi,PR_SET_THP_DISABLE
+	mov	esi,1
+	xor	edx,edx
+	xor	r10d,r10d
+	xor	r8d,r8d
+	mov	eax,SYS_prctl
+	syscall
 	; The zero-initialised state is sized for the largest configuration, a
 	; few hundred MiB of it, and touched sparsely. As the executable's bss the
 	; kernel would account all of it at exec, and refuse to start on a host
