@@ -108,10 +108,24 @@ bss
 end bss
 
 ; Before forking a generation: a fresh table (old workers keep theirs).
+; The one before stays the supervisor's alone (the generation that goes:
+; a reload reads its SG_STOPPED): not given to processes forked from now on
+; (MADV_DONTFORK), and unmapped once that generation is gone (stats_prev_drop,
+; from reap_old) or when another reload comes first. It used to stay mapped
+; for good, a table more each reload, the pages the old workers wrote kept.
 stats_table_init:
 	push	rbx
+	call	stats_prev_drop			; (one still there: a reload before it went)
 	mov	rbx,[g_stats_tbl]
-	mov	[g_stats_prev],rbx		; (the generation that goes: a reload reads its SG_STOPPED)
+	mov	[g_stats_prev],rbx
+	test	rbx,rbx
+	jz	@f
+	mov	rdi,rbx
+	mov	rsi,STP_BASE + STP_SIZE * MAX_WORKERS
+	mov	edx,MADV_DONTFORK
+	mov	eax,SYS_madvise
+	syscall
+@@:
 	xor	edi,edi
 	mov	rsi,STP_BASE + STP_SIZE * MAX_WORKERS
 	mov	edx,PROT_READ or PROT_WRITE
@@ -149,6 +163,19 @@ stats_table_init:
 	mov	[rax+SG_OFF+SG_STARTED],rcx
 .out:
 	pop	rbx
+	ret
+
+; The previous generation's table, when there is one: unmapped. Keeps all
+; but rax, rdi, rsi, rcx, r11.
+stats_prev_drop:
+	mov	rdi,[g_stats_prev]
+	test	rdi,rdi
+	jz	@f
+	mov	qword [g_stats_prev],0
+	mov	rsi,STP_BASE + STP_SIZE * MAX_WORKERS
+	mov	eax,SYS_munmap_
+	syscall
+@@:
 	ret
 
 ; Supervisor counter: edi = SG_* offset.

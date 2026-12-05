@@ -9,6 +9,7 @@ SYS_mmap		= 9
 SYS_mprotect		= 10
 SYS_madvise		= 28
 SYS_mincore		= 27
+MADV_DONTFORK	:= 10
 SYS_rt_sigaction	= 13
 SYS_rt_sigprocmask	= 14
 SYS_rt_sigreturn	= 15

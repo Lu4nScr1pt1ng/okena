@@ -1104,6 +1104,7 @@ reap_old:
 	test	edx,edx
 	jnz	.yes
 	call	close_retired
+	call	stats_prev_drop			; (its table: nobody reads it now)
 .yes:
 	stc
 	ret

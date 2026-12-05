@@ -34,6 +34,11 @@ is listed here, with what to write instead.
   against the limit (300 of 300 reached the backend, the connection stayed);
   such cancels count now, and the connection closes with H3_EXCESSIVE_LOAD
   as for any other.
+- **Memory on reloads:** each reload left the previous generation's
+  statistics table mapped in the supervisor, and in the processes forked
+  after it, with the pages its workers had written: a table more for every
+  reload (about 48 MB with a large configuration on Linux 6.x). It is
+  unmapped once that generation is gone, and no child gets it.
 - **Rate limit and ban keys:** their hash let anyone make two values that
   collide whatever the random seed (a word's top bit and its echo flipped),
   so a client could share the bucket, or the ban, of a key it knows but may
