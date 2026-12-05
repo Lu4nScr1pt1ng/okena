@@ -440,6 +440,10 @@ SUITES = [
 SEC_SUITES = [
     ("leaks io_uring", ["tests/security/leaks.py", "io_uring"]),
     ("leaks epoll", ["tests/security/leaks.py", "epoll"]),
+    ("downgrade io_uring", ["tests/security/downgrade.py", "io_uring"]),
+    ("downgrade epoll", ["tests/security/downgrade.py", "epoll"]),
+    ("downgrade h3 io_uring", ["tests/security/downgrade_h3.py", "io_uring"]),
+    ("downgrade h3 epoll", ["tests/security/downgrade_h3.py", "epoll"]),
 ]
 
 
