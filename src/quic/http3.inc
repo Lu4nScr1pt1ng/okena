@@ -1278,11 +1278,19 @@ qc_app_frame:
 	jmp	.ok
 .stream_gone:
 	; the client gave up on the stream: its exchange stops
+	mov	[g_h3_goneid],rax
 	push	rsi
 	push	rdx
 	call	qst_find
 	test	r8,r8
-	jz	@f
+	jnz	.gone_known
+	; none yet: a request stream the cancel came before (a client may put
+	; it first in the packet that opens the stream, RFC 9000 3.2), whose
+	; HEADERS still make a backend request: counted as any other cancel
+	test	qword [g_h3_goneid],3		; (client-initiated, bidirectional)
+	jz	.rst_window
+	jmp	@f
+.gone_known:
 	cmp	dword [r8+QST_KIND],QSK_ENC	; its control or a QPACK stream reset:
 	jae	.critical			; H3_CLOSED_CRITICAL_STREAM
 	cmp	dword [r8+QST_KIND],QSK_REQ
@@ -1315,6 +1323,7 @@ qc_app_frame:
 	pop	rbx
 	; a request opened and cancelled costs a backend request each: past
 	; H3_RST_BUDGET a second, the connection goes (as HTTP/2's rapid reset)
+.rst_window:
 	mov	rax,[g_qnow]
 	sub	rax,[r15+QC_RSTWIN]
 	cmp	rax,1000000
@@ -1334,6 +1343,10 @@ qc_app_frame:
 .gone_unanswered:
 	inc	qword [r15+QC_SCRED]		; (no answer to count it done)
 	call	qc_maxs_check
+	; counted as well: its HEADERS and the cancel in one packet still made a
+	; backend request each, past any budget (found by tests/h3/run.py's
+	; rapid reset with no pause between the two: 300 of 300 went on)
+	jmp	.rst_window
 @@:
 	pop	rdx
 	pop	rsi
@@ -2738,6 +2751,11 @@ qd_written:
 ; fields are not passed on. CF (QC_ERR set) when it cannot be decoded, or
 ; is malformed: a pseudo-field in trailers (RFC 9114 4.1.2, 4.3). r15 = the
 ; connection. Keeps rbx, r12-r15.
+bss
+	align 8
+	g_h3_goneid	dq ?		; .stream_gone: the stream the client stopped or reset
+end bss
+
 h3_trailers_in:
 	push	rbx
 	push	r12

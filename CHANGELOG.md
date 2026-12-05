@@ -29,6 +29,14 @@ is listed here, with what to write instead.
   an answer given before the client was resolved; `limit_rate` paced a
   stream by an earlier exchange's bytes; a pass left by an exchange skipped
   the cache for the slot's next session.
+- **HTTP/3 rapid reset:** a client that put STOP_SENDING before the HEADERS
+  that open a request, in one packet, cancelled requests without counting
+  against the limit (300 of 300 reached the backend, the connection stayed);
+  such cancels count now, and the connection closes with H3_EXCESSIVE_LOAD
+  as for any other.
+- HTTP/3 request trailers are decoded: a section that used the dynamic
+  table is acknowledged (the client's encoder waited for it), and a
+  pseudo-field in them is H3_MESSAGE_ERROR, as HTTP/2 resets such a stream.
 - Tunnels (CONNECT, CONNECT-UDP) judge IPv4-compatible (`::a.b.c.d`) and
   NAT64 (`64:ff9b::/96`) addresses by the IPv4 they carry, and refuse
   `64:ff9b:1::/48`: loopback and cloud metadata are no longer reachable that

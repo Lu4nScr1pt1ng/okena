@@ -758,10 +758,10 @@ async def rapid_reset():
             sid = c._quic.get_next_available_stream_id()
             c.h3.send_headers(sid, [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"h3.test"),
                                     (b":path", b"/slow")], end_stream=True)
-            c.transmit()
-            await asyncio.sleep(0.001)
             c._quic.stop_stream(sid, 0x10C)                # STOP_SENDING: the answer is not wanted
             c.transmit()
+            if i % 10 == 9:                                # (a rate past 200 a second whatever the
+                await asyncio.sleep(0)                     # host: no timed sleep, a turn of the loop)
             if c.closed:
                 break
         for _ in range(30):

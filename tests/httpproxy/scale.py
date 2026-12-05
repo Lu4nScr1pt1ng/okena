@@ -261,8 +261,10 @@ def main():
         r = get(BASE + 1, "/", "h0.test")
         check("  a host block's new pool", pool_net(1).encode() in r.split(b"\r\n\r\n")[-1], r[-120:])
         # once the old workers are gone (theirs is the old configuration's)
-        until(lambda: len(children(p.pid)) <= before, 15)
+        gone = until(lambda: len(children(p.pid)) <= before, 15)
         kib2 = pss_kib(p.pid)
+        print(f"     memory: {kib} KiB at the start, {kib2} KiB after the reload; "
+              f"processes {len(children(p.pid))} (before: {before}, the old generation gone: {gone})", flush=True)
         check("  memory after the reload still what is used", kib2 < 64 * 1024, f"{kib2} KiB")
         check("okena still running", p.poll() is None, log.read_text()[-300:])
     finally:
