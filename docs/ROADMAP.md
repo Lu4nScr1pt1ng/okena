@@ -1506,3 +1506,73 @@ engines, routes that do not use an item unchanged.
     directives listed from the schema itself (Vim's `syn keyword` takes
     `transparent` for one of its own options: matched apart); the
     dashboard's every metric and label checked against a scrape.
+
+## Phase 20 — Proof of safety
+
+Tests that make memory errors, leaks and exploitable bugs hard to miss, on
+top of the ~40 s `make test`, which stays as it is (only the replay of
+corpora found by fuzzing joins it). Planned 2026-12-05; in this order, the
+long fuzzing runs last.
+
+| Tier | Command | Time | When |
+|---|---|---|---|
+| T0 | `make test` | ~40 s | every commit |
+| T1 | `make test-sec` | 5-10 min | every push, in CI |
+| T2 | `make fuzz-cov` | hours | nightly or on a machine of its own |
+| T3 | `make soak`, `make chaos` | minutes to days | nightly, before a release |
+
+**A. Seeing memory errors and leaks.**
+
+1. A check build (`build/okena-check`): a guard page after each pool slot
+   (sessions, buffers, h2/h3 streams, QUIC connections, spools), freed
+   blocks poisoned and checked when taken again (use after free, double
+   free), canaries at buffer ends checked on release, bound asserts in the
+   copies whose length comes from the wire. Nothing of it in the release
+   binary.
+2. A leak oracle: each worker's pools in use (sessions, buffers, streams,
+   QUIC connections, upstream slots, spools, timers, descriptors) on its
+   stats page, read by `okena debug pools`; after a scenario every pool is
+   back where it started.
+3. Growth checks: one flow run N times, RSS, descriptors and pools flat.
+4. CI runs `make test`, and T1 on every push.
+
+**B. An attack catalog (tests/security/).** Each case names its class or
+the CVE it comes from in another proxy, and runs against the check build
+with the leak oracle on: request smuggling (CL.TE, TE.CL, obfuscated TE,
+h2/h3 to h1 downgrades, Upgrade, Expect) against real backends; CRLF and
+header injection through `${...}` variables, log and metric label
+injection; path traversal in `files` and route bypass by normalisation;
+auth bypass (JWT alg none and HS/RS confusion, kid, signed URLs, forged
+X-Forwarded-For, IPv4-mapped addresses); cache poisoning and deception;
+SSRF through CONNECT and MASQUE, open redirects; h2 rapid reset,
+CONTINUATION flood, HPACK bomb, SETTINGS/PING floods, slowloris, QUIC
+amplification and ACK ranges, hash flooding of limit and ban tables;
+tlsfuzzer in full, X.509 path validation against x509-limbo; each process
+kind killed by its own seccomp filter, no W+X mapping, credentials after
+the privilege drop, Landlock refusals.
+
+**D. Real flows (tests/flows/).** ACME against Pebble (HTTP-01,
+TLS-ALPN-01, DNS-01, renewal), SigV4 against MinIO, php-fpm, gRPC
+(unary, streams, deadlines, gRPC-Web), WebSocket over h1/h2/h3, OIDC
+against Dex, psql through STARTTLS and mTLS, a caching edge, Kubernetes
+with kind (nightly), each with reloads in the middle; correct answers,
+leak oracle and check build.
+
+**E. Constant time and review.** dudect-style timing tests (HMAC, API
+key and Basic compares, P-256, X25519, RSA, ML-KEM); every copy whose
+length comes from the wire reviewed for its bound, guided by coverage.
+
+**C. Coverage-guided fuzzing (last).** A harness per wire parser in the
+way of tests/http/harness.asm (TLS records, ClientHello, X.509/DER, OCSP,
+QUIC packets, frames and transport parameters, HPACK, QPACK, h2 frames,
+HTTP/1 and chunked, JSON, JWT, JWKS, PROXY v1/v2, FastCGI, WebSocket,
+MASQUE capsules, DNS and ACME answers, the configuration) under AFL++ in
+QEMU or Frida mode on the check build; differential against hpack,
+pylsqpack, cryptography and json; compressed output decompressed and
+compared; corpora in tests/fuzz/corpus, replayed by T0; coverage per
+source file.
+
+**Done when** each harness has run its agreed CPU-hours without a crash,
+wire parsers reach the agreed coverage, every pool is back to its baseline
+after every flow and attack, RSS and descriptors are flat over a million
+requests per flow, and every bug found has a regression test in T0 or T1.
