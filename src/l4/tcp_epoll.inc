@@ -264,12 +264,8 @@ ep_main:
 	mov	rax,[g_now_ms]
 	cmp	rax,[g_next_tick_ms]
 	jb	.loop
-	add	qword [g_next_tick_ms],1000
-	cmp	rax,[g_next_tick_ms]
-	jb	@f
-	lea	rcx,[rax+1000]			; slept long: do not replay missed ticks
-	mov	[g_next_tick_ms],rcx
-@@:
+	lea	rcx,[rax+1000]			; a second after this one ran (as tick_due:
+	mov	[g_next_tick_ms],rcx		; never a short one, no replay of missed ticks)
 	call	tick_work
 	jmp	.loop
 .drained:
@@ -379,15 +375,18 @@ ep_wait_timeout:
 	inc	eax				; round up: never wake before a deadline
 	mov	rcx,[g_qpace_next]		; QUIC: data pacing holds
 	mov	rdx,[g_fd_next]			; or a request fault delay= holds
-	test	rdx,rdx
+	mov	r8,rcx
+	or	r8,rdx
 	jz	.one_clock
 	push	rax				; (µs from now: the clock read now, not
 	push	rcx				; when something last read it - held
-	push	rdx				; requests answered milliseconds late)
-	call	qs_clock
-	pop	rdx
-	pop	rcx
+	push	rdx				; requests answered milliseconds late, and
+	call	qs_clock			; a pacing gap waited as long as the clock
+	pop	rdx				; was old: QUIC through a lossy path took
+	pop	rcx				; 20 to 40 s instead of 1 on a busy host)
 	pop	rax
+	test	rdx,rdx
+	jz	.one_clock
 	test	rcx,rcx
 	jz	.fault_clock
 	cmp	rdx,rcx

@@ -28,6 +28,14 @@ is listed here, with what to write instead.
 
 ### Fixed
 
+- **QUIC on the epoll engine:** a pacing gap was waited as long as the
+  worker's clock was old, so on a busy host downloads over a lossy path took
+  20 to 40 seconds instead of one; the clock is read before such a wait.
+- **Timeouts in seconds are never early:** the one-second tick was due a
+  second after the previous one was due, so a late tick was followed by a
+  short second, and an idle timeout of 1 s could close a connection at
+  0.99 s. Each tick is a second after the last one ran.
+
 - **Certificates for an address:** an iPAddress entry of a certificate is
   matched when okena reaches an ACME CA, a JWKS endpoint or a backend by its
   IP (RFC 6125); before, only names were, and such a certificate never

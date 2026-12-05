@@ -533,12 +533,12 @@ tick_due:
 	or	rax,rdx
 	cmp	rax,rcx
 	jb	.no
-	add	rcx,[g_tick_len]		; the next one, a second on
-	cmp	rax,rcx
-	jb	@f
-	mov	rcx,rax				; far behind (a stopped worker): no
-	add	rcx,[g_tick_len]		; replay of the ticks it missed
-@@:
+	mov	rcx,rax				; the next one a second after this one ran,
+	add	rcx,[g_tick_len]		; not after when it was due: a late tick
+						; followed by a short second closed an idle
+						; connection of 1 s at 0.99 s (timeouts in
+						; seconds are never early); and no replay of
+						; ticks a stopped worker missed
 	mov	[g_tick_due],rcx
 	jmp	tick_work
 .no:
