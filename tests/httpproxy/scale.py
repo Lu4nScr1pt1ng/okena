@@ -129,6 +129,21 @@ def until(f, t=10):
     return f()
 
 
+def pss_each(pid):
+    """{name pid: (Pss, Pss_Anon, AnonHugePages) KiB} of okena and every process under it"""
+    out, pids = {}, [pid]
+    while pids:
+        q = pids.pop()
+        try:
+            name = open(f"/proc/{q}/comm").read().strip()
+            v = {l.split(":")[0]: int(l.split()[1]) for l in open(f"/proc/{q}/smaps_rollup") if l.split()[-1:] == ["kB"]}
+            out[f"{name} {q}"] = (v.get("Pss", 0), v.get("Pss_Anon", 0), v.get("AnonHugePages", 0))
+            pids += [int(c) for t in os.listdir(f"/proc/{q}/task") for c in open(f"/proc/{q}/task/{t}/children").read().split()]
+        except OSError:
+            pass
+    return out
+
+
 def pss_kib(pid):
     """Proportional set size of okena and every process under it (pages the
     workers share with the supervisor counted once)."""
@@ -264,7 +279,8 @@ def main():
         gone = until(lambda: len(children(p.pid)) <= before, 15)
         kib2 = pss_kib(p.pid)
         print(f"     memory: {kib} KiB at the start, {kib2} KiB after the reload; "
-              f"processes {len(children(p.pid))} (before: {before}, the old generation gone: {gone})", flush=True)
+              f"processes {len(children(p.pid))} (before: {before}, the old generation gone: {gone}); "
+              f"by process: {pss_each(p.pid)}", flush=True)
         check("  memory after the reload still what is used", kib2 < 64 * 1024, f"{kib2} KiB")
         check("okena still running", p.poll() is None, log.read_text()[-300:])
     finally:
