@@ -1146,6 +1146,7 @@ metrics_render:
 .l7_done:
 	call	metrics_more
 	call	metrics_obs			; refusals by why, servers' answers, routes'
+	call	metrics_census			; (OKENA_DEBUG_POOLS only)
 	call	addon_metrics
 	; backends
 	memit '# TYPE okena_backend_connects_total counter',10

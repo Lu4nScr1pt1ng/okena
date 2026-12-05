@@ -87,7 +87,8 @@ STP_LACTIVE	:= ST_BLOCK
 STP_SACTIVE	:= STP_LACTIVE + MAX_LISTENERS * 4
 STP_ENGINE	:= STP_SACTIVE + MAX_SERVERS * 4
 STP_ALIVE	:= STP_ENGINE + 4
-STP_SIZE	:= (STP_ALIVE + 4 + 4095) and not 4095
+STP_POOLS	:= (STP_ALIVE + 4 + 7) and not 7	; census.inc: CENSUS_N qwords
+STP_SIZE	:= (STP_POOLS + 8 * CENSUS_N + 4095) and not 4095
 
 ; The supervisor's own counters, at the start of the table, the workers'
 ; pages after them (STP_BASE): a thousand workers' pages are past what a
@@ -200,4 +201,8 @@ stats_publish:
 	mov	eax,[g_engine]
 	mov	[rdx+STP_ENGINE],eax
 	mov	dword [rdx+STP_ALIVE],1
+	cmp	dword [g_census],0
+	je	@f
+	call	pool_census
+@@:
 	ret

@@ -110,6 +110,8 @@ bulk_pipes_make:
 	cmp	ebx,[g_bkp_max]
 	jb	.make
 .out:
+	mov	eax,[g_bkp_nfree]
+	mov	[g_bkp_made],eax		; (census.inc)
 	pop	rbx
 bulk_pipes_none:
 	ret
