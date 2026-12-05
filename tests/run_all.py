@@ -15,6 +15,7 @@ gives its time. Exit status: 0 when every suite passed.
     tests/run_all.py            all suites
     tests/run_all.py l4 http    only the suites whose name contains a word
     tests/run_all.py --sec      the slower suites of make test-sec instead
+    tests/run_all.py --check    on the check build (make test-check)
 """
 import json
 import os
@@ -454,6 +455,12 @@ def netns_ok():
 # kernel hands out ephemeral ones from 32768 up, and one landing on a fixed
 # port answers in okena's place (retry epoll, 2026-11-14).
 NETNS = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$0" "$@"']
+# --check: the same, in a mount namespace too, with build/okena-check (the
+# check build, src/core/check.inc) mounted over build/okena; each suite's
+# failed checks go to a file of its own (OKENA_CHECK_LOG), and one that is
+# not empty fails the suite, even when a replaced worker let it pass
+NETNS_CHECK = ["unshare", "-rnm", "sh", "-c",
+               'ip link set lo up && mount --bind build/okena-check build/okena && exec "$0" "$@"']
 
 
 # a suite takes about a minute at most; past this it is stuck
@@ -470,7 +477,10 @@ def kill_group(p):
 
 def main():
     sec = "--sec" in sys.argv
-    words = [w for w in sys.argv[1:] if w != "--sec"]
+    checked = "--check" in sys.argv
+    words = [w for w in sys.argv[1:] if w not in ("--sec", "--check")]
+    if checked and not (ROOT / "build" / "okena-check").exists():
+        sys.exit("run_all: --check needs build/okena-check (make check-build)")
     # stopped (make's timeout, ^C): every suite with it, not orphans
     def stop(sig, frame):
         for p in list(running):
@@ -516,12 +526,17 @@ def main():
         # the DNS and tunnel suites make their own namespace (with /etc mounts); Wycheproof
         # fetches its vectors once and touches no network after that
         # (privdrop makes one with uids to spare, unshare --map-auto)
+        own_env = env
+        check_log = None
         if isolate and name not in ("dns", "wycheproof") and not name.startswith(("privdrop", "tunnel")):
-            argv = NETNS + argv
+            argv = (NETNS_CHECK if checked else NETNS) + argv
+            if checked:
+                check_log = pathlib.Path(tmp_root) / ("check." + name.replace(" ", "_"))
+                own_env = dict(env, OKENA_CHECK_LOG=str(check_log))
         # a session of its own: a suite that hangs is killed whole (its okena,
         # its backends), never left running
         p = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-                             env=env)
+                             env=own_env)
         with lock:
             running.append(p)
         try:
@@ -531,6 +546,9 @@ def main():
             kill_group(p)
             out, _ = p.communicate()
             out += f"\nrun_all: timed out after {SUITE_TIMEOUT} s, killed with all it started\n".encode()
+            ok = False
+        if check_log is not None and check_log.exists() and check_log.stat().st_size:
+            out += b"\nrun_all: the check build failed:\n" + check_log.read_bytes()
             ok = False
         with lock:
             running.remove(p)

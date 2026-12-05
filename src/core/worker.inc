@@ -55,6 +55,7 @@ worker_main:
 	mov	edi,ebx
 	call	pin_to_cpu
 	call	census_init
+	chk call chk_init
 	; sockets a reload is about to close are not ours to keep open
 	xor	ebx,ebx
 @@:

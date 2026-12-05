@@ -179,6 +179,7 @@ rodata
 	sc_check filter_supervisor, SYS_bpf, bpf_map	; (okena-xdp: the balancer's maps)
 	sc_check filter_supervisor, SYS_mmap, no_exec
 	sc_allow filter_supervisor, SYS_madvise
+	chk sc_allow filter_supervisor, SYS_mincore	; (the check build: its workers inherit this filter)
 	sc_allow filter_supervisor, SYS_fork
 	sc_allow filter_supervisor, SYS_waitid
 	sc_allow filter_supervisor, SYS_kill
@@ -267,6 +268,7 @@ rodata
 	sc_allow filter_worker_uring, SYS_futex		; (wakes the cache keeper)
 	sc_allow filter_worker_uring, SYS_io_uring_enter
 	sc_allow filter_worker_uring, SYS_madvise
+	chk sc_allow filter_worker_uring, SYS_mincore	; (the check build: chk_session_freed)
 	sc_allow filter_worker_uring, SYS_getsockname	; PROXY protocol, wildcard listeners
 	sc_allow filter_worker_uring, SYS_getsockopt	; `transparent`: SO_ORIGINAL_DST (tproxy.inc)
 	sc_allow filter_worker_uring, SYS_clock_gettime	; once a tick: access log time
@@ -294,6 +296,7 @@ rodata
 	sc_allow filter_worker_uring_u, SYS_futex		; (wakes the cache keeper)
 	sc_allow filter_worker_uring_u, SYS_io_uring_enter
 	sc_allow filter_worker_uring_u, SYS_madvise
+	chk sc_allow filter_worker_uring_u, SYS_mincore	; (the check build: chk_session_freed)
 	sc_allow filter_worker_uring_u, SYS_getsockname
 	sc_allow filter_worker_uring_u, SYS_getsockopt	; `transparent`: SO_ORIGINAL_DST (tproxy.inc)
 	sc_allow filter_worker_uring_u, SYS_clock_gettime
@@ -341,6 +344,7 @@ rodata
 	sc_allow filter_worker_epoll, SYS_shutdown
 	sc_allow filter_worker_epoll, SYS_clock_gettime
 	sc_allow filter_worker_epoll, SYS_madvise
+	chk sc_allow filter_worker_epoll, SYS_mincore	; (the check build: chk_session_freed)
 	sc_allow filter_worker_epoll, SYS_getsockname
 	sc_allow filter_worker_epoll, SYS_recvfrom	; peeks: pooled connections, TLS Finished
 	sc_allow filter_worker_epoll, SYS_getrandom	; TLS: server random, ephemeral keys
@@ -363,6 +367,7 @@ rodata
 	sc_allow filter_worker_uring_f, SYS_futex		; (wakes the cache keeper)
 	sc_allow filter_worker_uring_f, SYS_io_uring_enter
 	sc_allow filter_worker_uring_f, SYS_madvise
+	chk sc_allow filter_worker_uring_f, SYS_mincore	; (the check build: chk_session_freed)
 	sc_allow filter_worker_uring_f, SYS_getsockname
 	sc_allow filter_worker_uring_f, SYS_getsockopt	; `transparent`: SO_ORIGINAL_DST (tproxy.inc)
 	sc_allow filter_worker_uring_f, SYS_clock_gettime
@@ -405,6 +410,7 @@ rodata
 	sc_allow filter_worker_epoll_f, SYS_shutdown
 	sc_allow filter_worker_epoll_f, SYS_clock_gettime
 	sc_allow filter_worker_epoll_f, SYS_madvise
+	chk sc_allow filter_worker_epoll_f, SYS_mincore	; (the check build: chk_session_freed)
 	sc_allow filter_worker_epoll_f, SYS_getsockname
 	sc_allow filter_worker_epoll_f, SYS_recvfrom
 	sc_allow filter_worker_epoll_f, SYS_getrandom

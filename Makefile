@@ -9,7 +9,7 @@ TLSC      := build/tlsclient
 TLS12S    := build/tlsserver12
 TLSC12    := build/tlsclient12
 
-.PHONY: all toolchain test test-sec test-serial fuzz bench chaos soak image docker-test clean dist install
+.PHONY: all toolchain test test-sec test-check check-build test-serial fuzz bench chaos soak image docker-test clean dist install
 
 VERSION   := $(shell sed -n "s/^OKENA_VERSION equ '\(.*\)'/\1/p" src/cli.inc)
 DIST      := okena-$(VERSION)-linux-x86_64
@@ -28,6 +28,16 @@ MODINC    := build/modules.inc
 $(shell mkdir -p build; m='$(foreach f,$(MODULES),include '"'"'$(abspath $(f))'"'"'\n)'; \
 	printf "; generated: make MODULES=...\n$$m" > $(MODINC).new; \
 	cmp -s $(MODINC).new $(MODINC) && rm -f $(MODINC).new || mv -f $(MODINC).new $(MODINC))
+
+# the check build (src/core/check.inc): freed state poisoned, free lists
+# checked, failures logged to OKENA_CHECK_LOG; make test-check runs every
+# suite on it
+check-build: build/okena-check
+build/okena-check: $(SOURCES) $(MODINC) | $(FASMG)
+	@mkdir -p build
+	INCLUDE="$(TOOLCHAIN)/include" $(FASMG) -e100 -i "Include 'fasm2.inc'" -i "OKENA_CHECK = 1" src/main.asm $@.tmp
+	@chmod +x $@.tmp
+	@mv -f $@.tmp $@
 
 # a binary with tests/modules/test.inc in it (tests/modules/run.py)
 build/okena-modtest: $(SOURCES) tests/modules/test.inc | $(FASMG)
@@ -166,7 +176,11 @@ build/envoyext-test-server: $(wildcard tests/envoyext/*.go tests/envoyext/go.mod
 test: $(BIN) build/okena-modtest $(HTTPH) $(KAT) $(TLSH) $(TLSC) $(TLS12S) $(TLSC12) $(ADDON_EX) build/coraza-okena $(WASM_T) build/wasm-cache/.made \
 	build/ext-okena build/envoyext-test-server build/oidc-okena build/captcha-okena build/grpcjson-okena build/grpcjson-test-server \
 	build/openapi-okena build/llm-okena
-	python3 -I tests/run_all.py
+	python3 -I tests/run_all.py $(RUN_ALL_ARGS)
+
+# every suite of make test on the check build (run_all.py --check)
+test-check: build/okena-check
+	$(MAKE) test RUN_ALL_ARGS=--check
 
 # the slower tier: leaks, attacks, real flows (tests/security, minutes)
 test-sec: $(BIN)

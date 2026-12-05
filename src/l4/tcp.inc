@@ -1549,6 +1549,7 @@ session_alloc:
 	mov	eax,[g_sess_free]
 	cmp	eax,NIL
 	je	.fresh
+	chk call chk_session_taken
 	mov	ecx,eax
 	shl	rcx,S_SHIFT
 	add	rcx,[g_sess_base]
@@ -3961,6 +3962,7 @@ session_maybe_free:
 	call	load_publish
 @@:
 	call	hbuf_freed			; (its buffers go back in a while)
+	chk call chk_session_freed		; (the check build: poisoned)
 	mov	eax,[g_sess_free]
 	mov	[r12+S_NEXT],eax
 	mov	[g_sess_free],ebx
