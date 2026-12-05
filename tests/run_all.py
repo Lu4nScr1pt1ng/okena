@@ -15,6 +15,7 @@ gives its time. Exit status: 0 when every suite passed.
     tests/run_all.py            all suites
     tests/run_all.py l4 http    only the suites whose name contains a word
 """
+import json
 import os
 import pathlib
 import shutil
@@ -26,6 +27,7 @@ import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+TIMES = ROOT / "build" / "run_all.times"         # each suite's last time alone, the slowest started first
 
 SUITES = [
     ("httpproxy io_uring", ["tests/httpproxy/run.py", "io_uring"]),
@@ -54,6 +56,8 @@ SUITES = [
     ("streaming epoll", ["tests/httpproxy/streaming.py", "epoll"]),
     ("cachedge io_uring", ["tests/gateway/cachedge.py", "io_uring"]),
     ("cachedge epoll", ["tests/gateway/cachedge.py", "epoll"]),
+    ("pgssl io_uring", ["tests/l4/pgssl.py", "io_uring"]),
+    ("pgssl epoll", ["tests/l4/pgssl.py", "epoll"]),
     ("l4 edges io_uring", ["tests/l4/edges.py", "io_uring"]),
     ("l4 edges epoll", ["tests/l4/edges.py", "epoll"]),
     ("l4 bulk io_uring", ["tests/l4/bulk.py", "io_uring"]),
@@ -473,11 +477,28 @@ def main():
     if not isolate:
         print("note: no user namespaces here; the suites share the host network")
     chosen = [s for s in SUITES if not words or any(w in s[0] for w in words)]
+    # at most a few suites a CPU at once, the slowest of the last run first: all
+    # at once, hundreds of okenas set up io_uring rings together, and the kernel
+    # counts those against the user's locked memory (RLIMIT_MEMLOCK, 8 MiB by
+    # default, summed over every process of the user): past it a ring is
+    # refused (ENOMEM) and a suite that asks for io_uring fails
+    times = {}
+    try:
+        times = json.loads(TIMES.read_text())
+    except (OSError, ValueError):
+        pass
+    chosen.sort(key=lambda s: -times.get(s[0], 30.0))
+    gate = threading.Semaphore(max(32, 6 * (os.cpu_count() or 4)))
     start = time.time()
     results = []                    # in the order they finish
     lock = threading.Lock()
 
     def run(name, cmd):
+        with gate:
+            run_one(name, cmd)
+
+    def run_one(name, cmd):
+        t0 = time.time()
         argv = [sys.executable, "-I", *cmd]
         # the DNS and tunnel suites make their own namespace (with /etc mounts); Wycheproof
         # fetches its vectors once and touches no network after that
@@ -501,6 +522,7 @@ def main():
         with lock:
             running.remove(p)
             results.append((name, ok, time.time() - start, out.decode(errors="replace")))
+            times[name] = round(time.time() - t0, 1)
             print(f"{'ok  ' if ok else 'FAIL'} {name:<20} {time.time() - start:5.1f}s", flush=True)
 
     threads = [threading.Thread(target=run, args=suite) for suite in chosen]
@@ -508,6 +530,10 @@ def main():
         t.start()
     for t in threads:
         t.join()
+    try:
+        TIMES.write_text(json.dumps(times, indent=0, sort_keys=True))
+    except OSError:
+        pass
     failed = [(name, out) for name, ok, _, out in results if not ok]
     for name, out in failed:
         print(f"\n===== {name} =====\n{out}")
