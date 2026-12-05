@@ -499,25 +499,43 @@ async def cases():
               h.get(b":status") == b"302" and h.get(b"location") == b"/elsewhere"
               and (await c.request("GET", "/after-away"))["body"].startswith(b"hello /after-away"), str(r)[:100])
     # a small answer is one datagram: its ACK goes with it, MAX_STREAMS only
-    # when the client is running out
-    # (the best of up to three tries: a host that leaves the client or okena
-    # without a CPU for a while adds probes and lone ACKs that say nothing of
-    # how okena packs its answers)
-    counts = []
+    # when the client is running out. The packets are told apart by what they
+    # carry (aioquic's log): those with stream data show how okena packs its
+    # answers (two a request: this backend writes its head and its body
+    # apart). One with a PING is a probe (a client left without a CPU did not
+    # acknowledge in time): it says nothing of the packing. One with an ACK
+    # alone is fair when its answer came much later than the others (okena
+    # holds an ACK QUIC_ACK_HOLD, 5 ms, for the answer to go with it): two,
+    # and one for each answer past three times the median, are let be.
+    from aioquic.quic.logger import QuicLogger
+    tries = []
     for attempt in range(3):
-        async with connect("127.0.0.1", LST, configuration=config(), create_protocol=Client) as c:
+        cfg = config()
+        cfg.quic_logger = QuicLogger()
+        async with connect("127.0.0.1", LST, configuration=cfg, create_protocol=Client) as c:
             await c.request("GET", "/one")			# (its fields in QPACK's table: no more inserts)
             await asyncio.sleep(0.05)
-            got, took = [0], c.datagram_received
-            c.datagram_received = lambda d, a: (got.__setitem__(0, got[0] + 1), took(d, a))[1]
+            trace = c._quic._quic_logger
+            mark = len(trace._events)
+            took = []
             for i in range(10):
+                t0 = time.monotonic()
                 await c.request("GET", "/one")
+                took.append(time.monotonic() - t0)
                 await asyncio.sleep(0.01)
-        counts.append(got[0])
-        if got[0] <= 22:
+            evs = list(trace._events)[mark:]
+        med = sorted(took)[len(took) // 2]
+        slow = sum(1 for t in took if t > 3 * med)
+        kinds = [{f.get("frame_type") for f in e["data"].get("frames", [])} for e in evs
+                 if e["name"] == "transport:packet_received"]
+        data = sum(1 for k in kinds if "stream" in k)
+        bare = sum(1 for k in kinds if k and k <= {"ack", "padding"})
+        tries.append((data, bare, slow))
+        if 10 <= data <= 22 and bare <= slow + 2:
             break
-    # (two a request: this backend writes its head and its body apart)
-    check("10 small answers, in about as many datagrams", min(counts) <= 22, str(counts))
+    check("10 small answers, in about as many datagrams",
+          any(10 <= d <= 22 and b <= s + 2 for d, b, s in tries), f"(stream packets, ACK alone, slow answers): {tries}")
+    print(f"     (stream packets, ACK alone, slow answers): {tries}", flush=True)
     # HEADERS frames split across packets on several streams at once (quiche
     # in 0-RTT): each answered, in turn, none refused
     async with connect("127.0.0.1", LST, configuration=config(), create_protocol=Client) as c:

@@ -1913,8 +1913,9 @@ h3_req_bytes:
 	add	r13,rcx
 	jmp	.check_end
 .headers:
-	cmp	dword [r12+QST_PHASE],1
-	je	.skip				; trailers: their fields are not passed on
+	; (trailers too: gathered and decoded as a head is, for the section
+	; acknowledgment the client's encoder waits for and to find a malformed
+	; one; their fields are not passed on)
 	; whole in these bytes: into g_h3tmp, parsed right away; split
 	; across packets: gathered in the connection's QC_H3HB, one stream
 	; at a time (another waits its turn: h3_park)
@@ -1977,8 +1978,23 @@ h3_req_bytes:
 	cmp	dword [r12+QST_KIND],QSK_REQ
 	jne	.done				; refused: what follows is not read
 	mov	dword [r12+QST_PHASE],1
+	mov	dword [r12+QST_HBLEN],0		; (the trailers gather from nothing)
 	jmp	.next
 .trailers_done:
+	cmp	dword [r12+QST_PHASE],1
+	jne	.trailers_dup
+	cmp	[r15+QC_HBOWN],r12
+	jne	@f
+	mov	qword [r15+QC_HBOWN],0		; gathered: to g_h3tmp
+	lea	rsi,[r15+QC_H3HB]
+	lea	rdi,[g_h3tmp]
+	mov	ecx,[r12+QST_HBLEN]
+	rep	movsb
+@@:
+	mov	rdi,r12
+	call	h3_trailers_in
+	jc	.error
+.trailers_dup:
 	mov	dword [r12+QST_PHASE],2
 	jmp	.next
 .done:
@@ -2716,6 +2732,58 @@ qd_written:
 	add	[r15+QC_DSENT],rax
 	mov	[r15+QC_QD_END],rdi
 	jmp	qc_dirty
+
+; rdi = a request stream whose trailer section is in g_h3tmp (QST_HBLEN):
+; decoded, acknowledged when it used the dynamic table, and checked; its
+; fields are not passed on. CF (QC_ERR set) when it cannot be decoded, or
+; is malformed: a pseudo-field in trailers (RFC 9114 4.1.2, 4.3). r15 = the
+; connection. Keeps rbx, r12-r15.
+h3_trailers_in:
+	push	rbx
+	push	r12
+	mov	r12,rdi
+	lea	rsi,[g_h3tmp]
+	mov	edx,[r12+QST_HBLEN]
+	call	qpack_decode
+	cmp	eax,-1
+	je	.decompression
+	cmp	eax,-2
+	je	.ok				; more than we hold: dropped, as before
+	mov	ebx,eax
+	cmp	qword [g_qp_ric],0
+	je	@f
+	mov	rax,[r12+QST_ID]
+	call	qd_section_ack
+@@:
+	lea	rsi,[g_h3f]
+.field:
+	test	ebx,ebx
+	jz	.ok
+	cmp	dword [rsi+HP_NLEN],0
+	je	@f
+	mov	rax,[rsi+HP_NAME]
+	cmp	byte [rax],':'
+	je	.malformed
+@@:
+	add	rsi,HP_SIZE
+	dec	ebx
+	jmp	.field
+.ok:
+	clc
+	jmp	.out
+.decompression:
+	mov	qword [r15+QC_ERR],QPACK_DECOMPRESSION
+	or	dword [r15+QC_FLAGS],QF_APP_ERR
+	stc
+	jmp	.out
+.malformed:
+	mov	qword [r15+QC_ERR],H3E_MESSAGE
+	or	dword [r15+QC_FLAGS],QF_APP_ERR
+	stc
+.out:
+	pop	r12
+	pop	rbx
+	ret
 
 ; rax = a stream whose field section used the table: Section
 ; Acknowledgment, which also tells the client of the inserts it needed.
