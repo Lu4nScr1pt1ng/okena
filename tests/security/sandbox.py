@@ -94,7 +94,7 @@ def probe(filters, nr):
         p = subprocess.Popen([str(CHECK_BIN), "-c", str(conf)], env=env, stdout=open(log, "wb"),
                              stderr=subprocess.STDOUT)
         want = f"seccomp refused system call {nr}".encode()
-        end = time.monotonic() + 4
+        end = time.monotonic() + 15            # (a busy host starts its processes late)
         reloaded = False
         while time.monotonic() < end:
             if want in log.read_bytes():

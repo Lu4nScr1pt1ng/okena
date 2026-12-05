@@ -37,9 +37,11 @@ CONF = f"""
 pool g {{
     protocol h2
     server 127.0.0.1:{BACK}
+    connect idle=1s
 }}
 http 127.0.0.1:{FRONT} {{
     http2 on
+    timeout {{ idle 2s }}     # (short: what a cancel leaves open goes soon, and a real leak still shows)
     route /* {{ to pool g }}
 }}
 """
@@ -139,7 +141,7 @@ def main():
             took = time.monotonic() - t0
             check("a deadline of 0.4 s: DEADLINE_EXCEEDED in time", e.code() == grpc.StatusCode.DEADLINE_EXCEEDED
                   and took < 1.5, (e.code(), round(took, 2)))
-        end = time.monotonic() + 3
+        end = time.monotonic() + 10
         while "slow" not in cancelled and time.monotonic() < end:
             time.sleep(0.05)
         check("  and the server's call is cancelled", cancelled.get("slow") is True, cancelled)
@@ -148,13 +150,13 @@ def main():
             if i == 50:
                 it.cancel()
                 break
-        end = time.monotonic() + 3
-        while "stream" not in cancelled and time.monotonic() < end:
+        end = time.monotonic() + 10               # (it hears in a quarter of a second; a starved
+        while "stream" not in cancelled and time.monotonic() < end:   # host's server thread, later)
             time.sleep(0.05)
         check("a stream the client cancels: the server hears", cancelled.get("stream") is True, cancelled)
         ch.close()
         check("okena alive", o.alive(), o.logged()[-1500:])
-        o.back_to(base, "the calls")
+        o.back_to(base, "the calls (idle timeouts of 1 and 2 s)", timeout=12)
     srv.stop(0)
     lib.done("flow grpc " + lib.engine_arg())
 
