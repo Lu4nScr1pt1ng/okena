@@ -79,12 +79,20 @@ class Client(QuicConnectionProtocol):
             self.events.put_nowait(x)
 
 
-async def get(port, path, certfile=None):
+TICKETS = []
+RESUMED = []
+
+
+async def get(port, path, certfile=None, ticket=None):
     cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"], verify_mode=ssl.CERT_NONE, server_name="mtls.test")
     if certfile:
         cfg.load_cert_chain(certfile)
+    if ticket:
+        cfg.session_ticket = ticket
     try:
-        async with connect("127.0.0.1", port, configuration=cfg, create_protocol=Client, wait_connected=True) as c:
+        async with connect("127.0.0.1", port, configuration=cfg, create_protocol=Client, wait_connected=True,
+                           session_ticket_handler=TICKETS.append) as c:
+            RESUMED.append(c._quic.tls.session_resumed)
             sid = c._quic.get_next_available_stream_id()
             c.h3.send_headers(sid, [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"mtls.test"),
                                     (b":path", path.encode())], end_stream=True)
@@ -153,6 +161,31 @@ http 127.0.0.1:{OPT} {{
         check("  with one: who it is", r == (200, "alice"), r)
         res = [asyncio.run(get(REQ, f"/n{i}", alice)) for i in range(5)]
         check("again and again", all(x[0] == 200 for x in res), res)
+        TICKETS.clear()
+        r = asyncio.run(get(REQ, "/t", alice))
+        for i in range(40):
+            if TICKETS:
+                break
+            time.sleep(0.05)
+        check("a ticket after the client's flight", r[0] == 200 and len(TICKETS) >= 1, (r, len(TICKETS)))
+        if TICKETS:
+            tk = TICKETS[-1]
+            check("  no early data in it", not getattr(tk, "max_early_data_size", None), tk.max_early_data_size)
+            RESUMED.clear()
+            r = asyncio.run(get(REQ, "/r", alice, ticket=tk))
+            check("a resumption: the same client, its certificate from the store",
+                  RESUMED[-1:] == [True] and r == (200, "alice alice DNS:alice.example TLSv1.3 SUCCESS"), (RESUMED, r))
+            r = asyncio.run(get(REQ, "/r2", None, ticket=tk))
+            check("  even with no certificate at hand (none is asked)", r[0] == 200 and r[1].startswith("alice alice"), r)
+        TICKETS.clear()
+        asyncio.run(get(OPT, "/other"))
+        for i in range(40):
+            if TICKETS:
+                break
+            time.sleep(0.05)
+        if TICKETS:
+            r = asyncio.run(get(REQ, "/x", None, ticket=TICKETS[-1]))
+            check("an optional listener's ticket, no one in it: not in on a required one", r[0] != 200, r)
     finally:
         p.terminate()
         p.wait(10)

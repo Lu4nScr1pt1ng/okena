@@ -1409,8 +1409,10 @@ engines, routes that do not use an item unchanged.
    Handshake messages go through cc_flight as TCP's (quic_client_flight;
    the Handshake CRYPTO buffer 8 KiB, from 2), the certificate and the
    version kept with the connection's session (cci_quic_done) and its
-   streams read them (cci_owner, mtls_check: H_H3C). No ticket, no 0-RTT
-   on such a listener.
+   streams read them (cci_owner, mtls_check: H_H3C). Its tickets: cc_ticket
+   after the client's flight as over TCP, sent as the 1-RTT CRYPTO data
+   (qc_cca_ticket), the certificate kept in the store for them (ccs_keep)
+   and taken at the resuming hello; no early_data in them, no 0-RTT.
 2. Request buffering: `buffer request max=SIZE` on a route takes the whole
    body from the client before a backend is asked (nginx's
    `proxy_request_buffering`), for backends with a few synchronous workers

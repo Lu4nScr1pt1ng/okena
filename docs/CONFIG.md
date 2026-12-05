@@ -705,8 +705,8 @@ http :443 {
 are verified against the CAs in the file, with dates, key usage and the
 `crl=` revocation lists. The certificate's commonName goes to the backend in
 `x-user-id` (or `identity=`). TLS 1.3 and 1.2 both ask for one, and so does
-HTTP/3's QUIC handshake (its connections are not resumed: a ticket would
-carry no certificate there, so each shows its own).
+HTTP/3's QUIC handshake; a resumption on any of them is the same client
+again, without a certificate (none is asked). Such a listener takes no 0-RTT.
 
 **What the certificate says.** Header values, redirects, `match` and the
 access log read it through variables:

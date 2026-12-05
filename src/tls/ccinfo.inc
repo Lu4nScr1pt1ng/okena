@@ -352,6 +352,25 @@ cci_resume:
 	pop	rax
 	ret
 
+; what was staged, from a full handshake with tickets on: into the store, for
+; its resumptions. Keeps all but rcx, rdx, rsi, rdi, flags.
+ccs_keep:
+	cmp	dword [g_ccl_src],1
+	jne	.out
+	cmp	qword [g_tks],0
+	je	.out				; (no tickets: nothing to resume)
+	lea	rsi,[g_ccl+CR_FP]
+	call	ccs_slot
+	jc	.out
+	mov	ecx,[g_ccl+CR_LEN]
+	add	ecx,CR_DER - CR_LEN
+	lea	rsi,[g_ccl+CR_LEN]
+	lea	rdi,[rdx+CR_LEN]
+	rep	movsb
+	mov	dword [rdx+CR_GEN],0		; (unlocked)
+.out:
+	ret
+
 ; ebx = session, r15 = its record: what was staged for its TS, its own (and,
 ; from a full handshake with tickets on, the store's). Keeps all but flags.
 cci_take:
@@ -379,19 +398,7 @@ cci_take:
 	lea	rsi,[g_ccl+CR_LEN]
 	add	rdi,CR_LEN
 	rep	movsb
-	cmp	dword [g_ccl_src],1
-	jne	.done
-	cmp	qword [g_tks],0
-	je	.done				; (no tickets: nothing to resume)
-	lea	rsi,[g_ccl+CR_FP]
-	call	ccs_slot
-	jc	.done
-	mov	ecx,[g_ccl+CR_LEN]
-	add	ecx,CR_DER - CR_LEN
-	lea	rsi,[g_ccl+CR_LEN]
-	lea	rdi,[rdx+CR_LEN]
-	rep	movsb
-	mov	dword [rdx+CR_GEN],0		; (unlocked)
+	call	ccs_keep
 .done:
 	pop	rdi
 	pop	rsi
@@ -492,6 +499,7 @@ cci_quic_done:
 	lea	rsi,[g_ccl+CR_LEN]
 	add	rdi,CR_LEN
 	rep	movsb
+	call	ccs_keep			; (a full handshake's: for its resumptions)
 .out:
 	pop	rdi
 	pop	rsi

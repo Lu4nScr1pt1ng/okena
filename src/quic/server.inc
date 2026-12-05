@@ -2188,6 +2188,39 @@ qc_new:
 	pop	rbx
 	ret
 
+; r15 = connection, its client's flight just checked: a listener with
+; client_ca issues its ticket now (clientauth.inc's cc_ticket, TF_NST: it
+; covers the client's Finished, and names its certificate), as the 1-RTT
+; CRYPTO data after the Handshake's in TLSOUT, where the hello's ticket goes
+; otherwise. No early_data in it: such a listener takes none. Keeps all but
+; rax, rcx, rsi, rdi, flags.
+qc_cca_ticket:
+	test	dword [r15+QC_TS+TS_FLAGS],TF_NST
+	jz	.out
+	and	dword [r15+QC_TS+TS_FLAGS],not TF_NST
+	mov	eax,[r15+QC_CS_LEN+0]
+	add	eax,[r15+QC_CS_LEN+4]
+	lea	rdi,[r15+QC_TLSOUT+rax]
+	lea	eax,[rax+NST_MSG]
+	cmp	eax,QC_TLSROOM
+	ja	.out
+	mov	dword [rdi],NST_HDR		; new_session_ticket
+	mov	eax,[g_tk_life]
+	bswap	eax
+	mov	[rdi+4],eax
+	mov	eax,[r15+QC_TS+TS_TKAGE]
+	mov	[rdi+8],eax			; ticket_age_add
+	mov	byte [rdi+12],0			; no ticket_nonce
+	mov	word [rdi+13],NST_TKLEN
+	lea	rsi,[r15+QC_TS+TS_TKT]
+	add	rdi,15
+	mov	ecx,TK_SIZE
+	rep	movsb
+	mov	word [rdi],0			; no extensions: no early data
+	mov	dword [r15+QC_QT+QT_NSTLEN],NST_MSG
+.out:
+	ret
+
 ; r15 = connection: QT_TPS = our transport parameters
 qc_tp_build:
 	lea	rdi,[r15+QC_QT+QT_TPS]
@@ -3809,6 +3842,10 @@ qc_crypto_in:
 	mov	r9d,QC_TLSROOM
 	call	tls_hello
 	call	ja4_take			; (its fingerprint, when computed)
+	push	rdi
+	lea	rdi,[r15+QC_TS]			; (a resumption's certificate, from the
+	call	cci_quic_done			; store, now: ccinfo.inc)
+	pop	rdi
 	cmp	eax,TH_MORE
 	je	.ok
 	cmp	eax,TH_SEND
@@ -3897,6 +3934,7 @@ qc_crypto_in:
 	jne	.bad_finished
 	lea	rdi,[r15+QC_TS]			; (its version, suite and client certificate
 	call	cci_quic_done			; for ${tls.*}: ccinfo.inc)
+	call	qc_cca_ticket			; client_ca's ticket, at 1-RTT
 	; complete: HANDSHAKE_DONE goes, the handshake data needs no more sending;
 	; a session ticket goes at 1-RTT (it sits after the flight in TLSOUT)
 	mov	eax,[r15+QC_QT+QT_NSTLEN]
