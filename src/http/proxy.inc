@@ -331,7 +331,7 @@ lend_get:
 .got:
 	shl	rax,HB_SHIFT
 	add	rax,[g_lend_base]
-	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
+	mov	qword [rax+HB_CW],0		; (HB_CPASS too: no pass left by the slot's last)
 	ret
 
 ; rdi = a buffer: given back when it is a lent one (CF), else NC. Keeps
@@ -435,7 +435,7 @@ lend_unlend:
 	cmp	rdi,rax
 	je	.out
 	mov	[r15+H_BUF],rax
-	mov	dword [rax+HB_CW],0
+	mov	qword [rax+HB_CW],0		; (HB_CPASS too: no pass left by the slot's last)
 	test	rdi,rdi
 	jz	.out
 	push	rdi
@@ -640,7 +640,7 @@ http_start:
 	shl	rax,HB_SHIFT
 	add	rax,[g_hbuf_base]
 	mov	[r15+H_BUF],rax
-	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
+	mov	qword [rax+HB_CW],0		; (HB_CPASS too: no pass left by the slot's last)
 @@:
 	call	h_conn_reset
 	mov	edi,ebx

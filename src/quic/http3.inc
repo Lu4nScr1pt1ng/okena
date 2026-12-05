@@ -4005,7 +4005,7 @@ h3_request_new:
 	shl	rax,HB_SHIFT
 	add	rax,[g_hbuf_base]
 	mov	[r14+H_BUF],rax
-	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
+	mov	qword [rax+HB_CW],0		; (HB_CPASS too: no pass left by the slot's last)
 	mov	rbp,rax				; its buffers
 	push	r15
 	mov	r15,r14

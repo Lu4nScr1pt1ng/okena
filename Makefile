@@ -182,9 +182,11 @@ test: $(BIN) build/okena-modtest $(HTTPH) $(KAT) $(TLSH) $(TLSC) $(TLS12S) $(TLS
 test-check: build/okena-check
 	$(MAKE) test RUN_ALL_ARGS=--check
 
-# the slower tier: leaks, attacks, real flows (tests/security, minutes)
-test-sec: $(BIN)
+# the slower tier: leaks, attacks, real flows (tests/security, minutes), and
+# every suite again on the check build
+test-sec: $(BIN) build/okena-check
 	python3 -I tests/run_all.py --sec
+	$(MAKE) test-check
 
 # one after the other, all output shown (slower; for reading a suite's log)
 test-serial: $(BIN) $(HTTPH) $(KAT) $(TLSH)

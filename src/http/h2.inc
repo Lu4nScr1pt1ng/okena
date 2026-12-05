@@ -263,6 +263,7 @@ HB_CK		:= HB_FKEY		; `cache`: this request's key (one at a time)
 HB_CE		:= HB_CK + 32		; d: the entry it reads or fills
 HB_CW		:= HB_CE + 4		; d: times it looked
 HB_CPASS	:= HB_CW + 4		; d: on to the backend, no looking
+assert HB_CPASS = HB_CW + 4		; (cleared with it, one qword, when a session starts)
 HB_CPOSB	:= HB_CPASS + 4		; d: a hit: the block it reads
 HB_CPOS		:= HB_CPOSB + 4		; d: where in it
 HB_CLEFT	:= HB_CPOS + 4		; d: what is left of the body
@@ -3484,7 +3485,7 @@ h2_stream_new:
 	shl	rax,HB_SHIFT
 	add	rax,[g_hbuf_base]
 	mov	[r15+H_BUF],rax
-	mov	dword [rax+HB_CW],0		; (cache.inc: a stale copy kept, none)
+	mov	qword [rax+HB_CW],0		; (HB_CPASS too: no pass left by the slot's last)
 	call	h_conn_reset			; (H_READY stays: the slot may still be queued)
 	mov	rax,[r10+H_SNICERT]
 	mov	[r15+H_SNICERT],rax

@@ -214,6 +214,7 @@ make                 # build/okena
 make test            # every test suite, each in its own network namespace (~40 s)
 make test-serial     # the same, one at a time, with all output
 make test-sec        # leaks, attacks and real flows, the slower tier (minutes)
+make test-check      # every suite on the check build: freed state poisoned
 make docker-test     # the image under both seccomp profiles
 make fuzz            # longer fuzzing runs
 make chaos           # faults injected under load, one at a time
