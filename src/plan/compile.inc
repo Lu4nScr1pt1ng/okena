@@ -5514,6 +5514,21 @@ compile_listener:
 	jnz	@f
 	or	dword [g_cmp_flags],LSF_KTLS
 @@:
+	mov	rdi,r12				; `starttls postgres` (l4/pgssl.inc)
+	mov	ecx,DIR_TLS
+	call	find_child
+	test	rax,rax
+	jz	@f
+	mov	rdi,rax
+	mov	ecx,DIR_STARTTLS
+	call	find_child
+	test	rax,rax
+	jz	@f
+	lea	rax,[dir_table + D_SIZE*DIR_TCP]
+	cmp	[r12+N_DEF],rax
+	jne	plan_bad_starttls
+	or	dword [g_cmp_flags],LSF_PGSSL
+@@:
 	mov	rdi,r12				; `client_ca`
 	call	compile_client_ca
 	mov	rdi,r12				; `http2 on`

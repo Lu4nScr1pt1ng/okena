@@ -1468,7 +1468,16 @@ engines, routes that do not use an item unchanged.
    would add there.
 7. STARTTLS on `tcp` listeners: TLS terminated after PostgreSQL's
    SSLRequest and SMTP's, IMAP's and POP3's STARTTLS, so those servers get
-   okena's certificates and ACME like any other.
+   okena's certificates and ACME like any other. **Done for PostgreSQL 2026-12-04**
+   (src/l4/pgssl.inc, tests/l4/pgssl.py with psql and openssl s_client):
+   `tls { ... starttls postgres }` on a tcp listener reads the SSLRequest
+   (HS_PG_REQ), answers 'S' (a GSSENCRequest 'N'), then the handshake as any
+   tcp listener's; a ClientHello at once is direct TLS, with ALPN
+   postgresql answered (TF_ALPN_PG). SMTP, IMAP and POP3 left out: there the
+   server speaks first, so after the handshake the backend's own greeting
+   would have to be read and dropped before the relay (the client sends
+   EHLO or a command next, and a second greeting would answer it), and mail
+   servers do STARTTLS themselves (okena passes them as plain tcp).
 8. SOCKS5 in the forward proxy: `tunnel socks5` beside CONNECT, with the
    same ports, private address and user rules.
 9. A CAPTCHA addon: Cloudflare Turnstile, hCaptcha and reCAPTCHA checked

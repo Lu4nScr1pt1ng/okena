@@ -134,6 +134,8 @@ tcp_tls_start:
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
 	h_rec
+	test	dword [g_listeners+rax+LS_FLAGS],LSF_PGSSL
+	jnz	pg_start			; `starttls postgres` (l4/pgssl.inc)
 	cmp	dword [g_listeners+rax+LS_PT],0
 	je	http_tls_start
 	mov	dword [r15+H_STATE],HS_PT_HELLO	; passthrough: just its ClientHello
@@ -172,6 +174,11 @@ http_tls_start:
 	sess_ptr			; `versions 1.2`: 1.3 not taken
 	mov	eax,[rax+S_LST]
 	imul	rax,rax,LS_SIZE
+	test	dword [g_listeners+rax+LS_FLAGS],LSF_PGSSL
+	jz	@f
+	mov	rcx,[r15+H_BUF]			; (`starttls postgres`: ALPN postgresql)
+	or	dword [rcx+HB_TS+TS_FLAGS],TF_ALPN_PG
+@@:
 	test	dword [g_listeners+rax+LS_FLAGS],LSF_NO13
 	jz	@f
 	mov	rax,[r15+H_BUF]

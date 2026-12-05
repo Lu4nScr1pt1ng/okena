@@ -143,6 +143,7 @@ enumdef e_pzone, 'prefer', 'off'
 enumdef e_retry_mode, 'idempotent-only'
 enumdef e_buffer, 'request'
 enumdef e_sign, 'aws'
+enumdef e_starttls, 'postgres'
 enumdef e_cors_flags, 'credentials'
 enumdef e_auth, 'api_key', 'basic', 'jwt', 'mtls', 'forward'
 enumdef e_cca, 'required', 'optional'
@@ -381,6 +382,7 @@ dirdef DIR_SNI, 'sni',          M_TLS,     0,           0, 4, 64, T_ANY, T_ANY, 
 dirdef DIR_DEFAULT, 'default',  M_TLS,     0,           F_UNIQUE, 1, 3, T_ANY, T_ANY, 0
 dirdef DIR_CERT, 'cert',        M_TLS,     0,           0, 1, 1, T_ANY, T_NONE, k_cert
 dirdef DIR_KEY, 'key',          M_TLS,     0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
+dirdef DIR_STARTTLS, 'starttls', M_TLS,    0,           F_UNIQUE, 1, 1, e_starttls, T_NONE, 0
 dirdef DIR_TLSACME, 'acme',     M_TLS,     0,           0, 1, 15, T_ANY, T_ANY, 0
 dirdef DIR_TLSLOCAL, 'local',   M_TLS,     0,           0, 1, 15, T_ANY, T_ANY, 0
 dirdef DIR_TLSAUTO, 'auto',     M_TLS,     0,           F_UNIQUE, 0, 0, T_NONE, T_NONE, 0

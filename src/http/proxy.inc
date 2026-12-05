@@ -3006,6 +3006,8 @@ http_recv_plain:
 	je	http_tls_fin_in
 	cmp	edx,HS_PT_HELLO
 	je	http_pt_in
+	cmp	edx,HS_PG_REQ
+	je	pg_in				; PostgreSQL's SSLRequest (l4/pgssl.inc)
 	cmp	edx,HS_PP_IN
 	je	pp_in_recv			; a PROXY header (l4/ppin.inc)
 	jmp	.past_pt
@@ -3159,6 +3161,8 @@ http_send_plain:
 	je	.pipe_chained
 	cmp	edx,HS_SELF_TAIL
 	je	.self_tail
+	cmp	edx,HS_PG_ANS
+	je	pg_sent
 	cmp	edx,HS_TLS_FLIGHT
 	je	http_tls_flight_sent
 	cmp	edx,HS_TLS_RETRY
@@ -5852,6 +5856,10 @@ http_phase_expired:
 @@:
 	cmp	eax,HS_PP_IN
 	je	.silent				; its PROXY header never came whole
+	cmp	eax,HS_PG_REQ
+	je	.silent				; (PostgreSQL's SSLRequest never came)
+	cmp	eax,HS_PG_ANS
+	je	.silent
 	cmp	eax,HS_PACED
 	je	.out				; (limit_rate: waiting on its own clock)
 	cmp	eax,HS_LINGER

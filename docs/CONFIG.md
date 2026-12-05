@@ -783,6 +783,24 @@ tcp :5432 {
 }
 ```
 
+**PostgreSQL.** Its clients ask for TLS inside the protocol (an
+SSLRequest) rather than starting with a handshake; `starttls postgres` answers
+it, so a database gets okena's certificates (ACME included), TLS 1.3 and
+`client_ca` without configuring them on the server:
+
+```nginx
+tcp :5432 {
+    tls { auto; starttls postgres }
+    to pool postgres
+}
+```
+
+The backend gets the plaintext protocol from the StartupMessage on. A
+GSSENCRequest gets `N` (the client asks for TLS next); PostgreSQL 17's
+`sslnegotiation=direct` (a handshake at once, ALPN `postgresql`) works too.
+A client that asks for no TLS (or an old libpq's CancelRequest in the clear)
+is closed: such a listener speaks TLS only.
+
 When the backend is done, the client gets a `close_notify` before the end
 of the connection, so that it can tell the end from a cut (and keeps its
 session for a resumption).

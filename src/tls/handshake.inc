@@ -133,6 +133,8 @@ TF_NO13		:= 131072			; set by the caller: TLS 1.3 is not taken (`versions 1.2`)
 TF_H1FIRST	:= 262144			; set by the caller: http/1.1 before h2 (`alpn http/1.1 h2`)
 TF_EDSKIP	:= 1048576			; TCP: early data offered (never taken): skipped
 TF_HRRED	:= 2097152			; TCP: early data offered before a retry: skipped
+TF_ALPN_PG	:= 4194304			; set by the caller: ALPN postgresql may be chosen (l4/pgssl.inc)
+TF_GOT_PG	:= 8388608			; it was
 TF_KUSEND	:= 524288			; the client asked for our KeyUpdate: sent before the next data
 TF_NST		:= 16384			; TS_TKT: a ticket to send once the client's flight is good				; acme-tls/1 chosen: the challenge's certificate
 
@@ -275,7 +277,8 @@ HL_ECH		:= HL_SIV + 16			; d: ECH (ech.inc): 0 none, 1 opened, 2 not (retry_conf
 HL_ECHRND	:= HL_ECH + 16			; the ClientHelloInner's random (32)
 HL_HRRLEN	:= HL_ECHRND + 32		; d: a HelloRetryRequest's length
 HL_HQFIRST	:= HL_HRRLEN + 4		; d: ALPN lists hq-interop before h3
-HL_SIZE		:= ((HL_HQFIRST + 4 + 15) and not 15) + 8	; rsp 16-aligned at calls
+HL_PGALPN	:= HL_HQFIRST + 4		; d: ALPN offers postgresql
+HL_SIZE		:= ((HL_PGALPN + 4 + 15) and not 15) + 8	; rsp 16-aligned at calls
 
 G_TLS13		:= 1
 G_SUITE		:= 2
@@ -952,6 +955,14 @@ tls_hello:
 	or	dword [rbp+HL_GOT],G_ACME
 	jmp	.protocol_next
 .not_acme:
+	mov	rax,'postgres'
+	cmp	[rsi],rax
+	jne	.not_pg
+	cmp	word [rsi+8],'ql'
+	jne	.protocol_next
+	mov	dword [rbp+HL_PGALPN],1
+	jmp	.protocol_next
+.not_pg:
 	mov	rax,'hq-inter'
 	cmp	[rsi],rax
 	jne	.protocol_next
@@ -1134,6 +1145,14 @@ tls_hello:
 @@:
 	test	dword [rbx+TS_FLAGS],TF_GOT_ACME
 	jnz	.alpn_done
+	and	dword [rbx+TS_FLAGS],not TF_GOT_PG
+	test	dword [rbx+TS_FLAGS],TF_ALPN_PG	; PostgreSQL's direct TLS names itself
+	jz	@f
+	cmp	dword [rbp+HL_PGALPN],0
+	je	.alpn_done
+	or	dword [rbx+TS_FLAGS],TF_GOT_PG
+	jmp	.alpn_done
+@@:
 	test	dword [rbx+TS_FLAGS],TF_ALPN_H1 or TF_ALPN_H2
 	jz	.alpn_done
 	test	eax,G_ALPN
@@ -1620,6 +1639,18 @@ tls_hello:
 	add	r14,23
 	jmp	.ee_done
 .ee_h2:
+	test	dword [rbx+TS_FLAGS],TF_GOT_PG
+	jz	.ee_not_pg
+	mov	dword [r14],0x13000008		; 19 bytes: 17 of extensions: ALPN,
+	mov	dword [r14+4],0x10001100	; 13 bytes, an 11-byte list,
+	mov	dword [r14+8],0x0B000D00
+	mov	byte [r14+12],10
+	mov	rax,'postgres'
+	mov	[r14+13],rax
+	mov	word [r14+21],'ql'
+	add	r14,23
+	jmp	.ee_done
+.ee_not_pg:
 	test	dword [rbx+TS_FLAGS],TF_GOT_H2
 	jz	.ee_h1
 	mov	dword [r14],0x0B000008		; 11 bytes:
