@@ -131,7 +131,7 @@ it holds the binary, the examples, the systemd units and the seccomp profile.
 
 **Or run the container.** The image is `FROM scratch`, about 1.2 MB, and runs as
 a non-root user. With no configuration it serves a page on :8080 that says it
-runs:
+runs, and metrics and health on :9090:
 
 ```sh
 docker run -p 8080:8080 ghcr.io/lu4nscr1pt1ng/okena
@@ -221,8 +221,9 @@ make soak            # under load with reloads and upgrades (10 min, SOAK_SECOND
 
 Most suites run twice, once on io_uring and once on epoll. The tests include
 known-answer vectors for every cryptographic primitive (Wycheproof among
-them), h2spec, tlsfuzzer, the QUIC interop runner, and fuzzers for HTTP/2,
-JWTs and the configuration language.
+them), h2spec, tlsfuzzer, and fuzzers for HTTP/1 (against a reference
+parser), HTTP/2, JWTs and the configuration language. The QUIC interop
+runner runs apart, from a Docker image ([tests/interop](tests/interop)).
 
 ## Status
 

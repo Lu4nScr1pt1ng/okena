@@ -1150,7 +1150,8 @@ needs from okena:
   worker.
 * A WAF rule engine in the core; IP lists, limits and strict parsing cover
   protocol-level abuse, and rule engines plug in as addons.
-* Sharing caches between workers.
+* Sharing the memory cache between workers: it stays per worker so a hit
+  takes no lock. The disk cache is the shared tier.
 
 ## Risks
 
@@ -1192,9 +1193,12 @@ needs from okena:
   are wiped on generation release.
 * Trusted proxy lists decide whether `X-Forwarded-For` and PROXY protocol
   are believed.
-* Fuzzing (HTTP/1, HPACK, h2 frames, TLS records, config parser, DNS) and
-  conformance suites (h2spec, Autobahn for WebSocket, tlsfuzzer, QUIC
-  interop runner) are part of `make test`.
+* Fuzzing (HTTP/1 differentially against a reference parser, h2 frames
+  and HPACK blocks, JWTs, the config parser) and conformance suites
+  (h2spec, tlsfuzzer, Wycheproof) are part of `make test`; `make fuzz`
+  runs the fuzzers longer. The QUIC interop runner runs apart, from a
+  Docker image (tests/interop). Not yet: fuzzing of TLS records and DNS
+  answers, and Autobahn for WebSocket.
 
 ## Platform
 
