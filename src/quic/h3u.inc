@@ -42,7 +42,7 @@ U3_TXH		:= 40				; q: the entry's send ring header
 U3_SID		:= 48				; q: the stream's id
 HB_U3Q		:= HB_U3 + 64			; the response queue (Q_* layout of h2.inc)
 U3TX_CAP	:= 32768
-HB_U3TX		:= (1 shl HB_SHIFT) - U3TX_CAP	; the request's send ring
+HB_U3TX		:= HB_LOW - U3TX_CAP	; the request's send ring
 U3HB_CAP	:= 8192
 HB_U3HB		:= HB_U3TX - U3HB_CAP		; a header block: the request's encoded, a
 						; response's gathered

@@ -57,13 +57,13 @@ TX_XPTR		:= 216				; q: where stream offset TX_XLO is
 TX_XLO		:= 224				; q: the offsets it covers (TX_XLO = TX_XHI: none)
 TX_XHI		:= 232				; q
 assert TX_ACK + TX_ACKMAX * 16 <= TX_XPTR
-TX_CAPV		:= 248				; d: the ring's size (TX_CAP, or twice that)
+TX_CAPV		:= 248				; d: the ring's size (a power of two)
 TX_HDR		:= 256				; the header's size
-; the bytes: the downstream TLS area (a stream session has no TLS of its
-; own: the connection's QUIC carries it), 64 KiB, and the upstream TLS and
-; HTTP/2 area after it when its pool uses neither, 128 KiB (a power of two
-; either way): what a stream may have in flight, a window an RTT
-TX_DATA		:= HB_TLS - HB_H3TX		; (the ring in a stream's buffers)
+; the bytes: 128 KiB of the stream's buffers past all the rest (HB_H3RING),
+; what a stream may have in flight, a window an RTT. (They were its TLS
+; area and the upstream area after it; its request queue, HB_H2Q, lies
+; across that TLS area, and a WebSocket's or a body's answer, written into
+; the ring while the request's bytes waited in the queue, went over them.)
 ; The headers live with their connection, not in each stream's buffers: one
 ; for each entry of its stream table (QTH_OFF in its QFX area, qth_of), so
 ; that looking down the streams that may send reads lines near each other,
@@ -76,8 +76,9 @@ QTH_SIZE	:= 320
 H_H3TXH		:= H_TXP			; a stream's: its header (user-space TLS
 						; is its connection's, never its own)
 TX_CAP		:= 65536
-assert HB_TLS + TX_CAP <= HB_UPTLS
-assert HB_TLS + TX_CAP * 2 <= HB_H3TX
+HB_H3RING	:= HB_LOW			; a stream's ring, 2 * TX_CAP: past everything else in
+assert HB_H3RING + TX_CAP * 2 <= 1 shl HB_SHIFT	; its buffers (its request queue, HB_H2Q, lies
+						; across the TLS area: a ring there wrote over it)
 assert TX_HDR <= 256
 assert HB_U2Q + Q_DATA + Q_CAP <= HB_H3TX
 
@@ -166,10 +167,10 @@ RA_DCAP		:= 1472				; its bytes, at QC_RAD + slot * RA_DCAP: a
 						; the packet unacknowledged, so after a loss
 						; nothing more was taken until it came again)
 QC_RAD		:= QC_RA + RA_N * RA_ESIZE
-assert QC_RAD + RA_N * RA_DCAP <= 1 shl HB_SHIFT
+assert QC_RAD + RA_N * RA_DCAP <= HB_LOW
 QC_KU		:= QC_RAD + RA_N * RA_DCAP	; the client's next 1-RTT keys (server.inc)
 assert QC_KU and 15 = 0
-assert QC_KU + QK_SIZE <= 1 shl HB_SHIFT
+assert QC_KU + QK_SIZE <= HB_LOW
 ; QPACK's dynamic table (the client's inserts), its encoder stream's bytes
 ; not parsed yet, our decoder stream's not acknowledged yet
 QP_CAPACITY	:= 2048				; what we announce
@@ -185,10 +186,10 @@ QP_BCAP		:= 4096 - 512
 QC_H3X		:= QC_QPB + QP_BCAP		; 512: the client's control stream (below)
 QC_QDB		:= QC_H3X + 512
 QD_CAP		:= 512
-assert QC_QDB + QD_CAP <= 1 shl HB_SHIFT
+assert QC_QDB + QD_CAP <= HB_LOW
 QC_K0		:= QC_QDB + QD_CAP		; the client's 0-RTT keys (server.inc)
 assert QC_K0 and 15 = 0
-assert QC_K0 + QK_SIZE <= 1 shl HB_SHIFT
+assert QC_K0 + QK_SIZE <= HB_LOW
 ; a key update of our own (qc_ku_initiate): the receive keys of the phase
 ; before, for the peer's packets still in flight in it
 QC_KUOLD	:= (QC_K0 + QK_SIZE + 15) and not 15
@@ -220,8 +221,8 @@ DGQ_N		:= 4				; (past them, a capsule on the stream)
 DGQ_SZ		:= 1472				; (a frame's payload: the quarter stream ID,
 QC_DGLEN	:= QC_KUX_END			; the context, the datagram)
 QC_DGQ		:= QC_DGLEN + DGQ_N * 4
-assert QC_DGQ + DGQ_N * DGQ_SZ <= 1 shl HB_SHIFT
-assert QC_KUX_END <= 1 shl HB_SHIFT
+assert QC_DGQ + DGQ_N * DGQ_SZ <= HB_LOW
+assert QC_KUX_END <= HB_LOW
 QUIC_KU_LIMIT	:= 1 shl 22			; packets a phase, by default (AES-GCM's confidentiality
 						; limit is 2^23: RFC 9001 6.6)
 ; the client's control stream: which of its critical streams came (1 control,
@@ -4048,7 +4049,7 @@ h3_request_new:
 	mov	[rax+TX_OWN],edx
 	mov	[rax+TX_OWNG],ecx
 	mov	[r14+H_H3TXH],rax
-	lea	rdx,[rbp+HB_TLS]
+	lea	rdx,[rbp+HB_H3RING]
 	mov	[rax+TX_RING],rdx
 	mov	rdi,rax
 	xor	eax,eax
@@ -4057,7 +4058,7 @@ h3_request_new:
 	end repeat
 	mov	[rdi+TX_XLO],rax
 	mov	[rdi+TX_XHI],rax
-	mov	dword [rdi+TX_CAPV],TX_CAP
+	mov	dword [rdi+TX_CAPV],TX_CAP * 2
 	mov	rax,[r15+QC_PSD_BIDI]
 	mov	[rdi+TX_MAXSD],rax
 	; its queue: the request head
@@ -4508,20 +4509,6 @@ h3s_push:
 	je	.sent
 	test	dword [r12+H_H3F],H3F_HEAD
 	jnz	.body
-	; the first bytes: its route is known, so is the room its pool leaves
-	cmp	qword [r13+TX_END],0
-	jne	.ring_sized
-	sess_ptr
-	mov	eax,[rax+S_POOL]
-	cmp	eax,[g_plan_pools]		; (okena's own answer has no pool)
-	jae	.ring_sized
-	imul	rax,rax,PL_SIZE
-	lea	rcx,[g_pools]
-	mov	edx,[rcx+rax+PL_TLS]
-	or	edx,[rcx+rax+PL_H2]
-	jnz	.ring_sized
-	mov	dword [r13+TX_CAPV],TX_CAP * 2
-.ring_sized:
 	test	dword [r12+H_H3F],H3F_HQ
 	jnz	.hq_head
 	call	h3_head_out			; HEADERS from the HTTP/1.1 head; CF: no room

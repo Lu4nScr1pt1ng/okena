@@ -23,7 +23,7 @@ HS_TLS12_RTAKE	:= 47
 
 HB_T2		:= HB_TXC + UTLS_TX_CAP		; the 1.2 handshake state
 HB_C12		:= HB_T2 + T2_FULL		; the credentials block
-assert HB_C12 + C12_SIZE <= 1 shl HB_SHIFT
+assert HB_C12 + C12_SIZE <= HB_LOW
 
 ; from TH_TLS12 in http_tls_hello_in: build the credentials and the server
 ; flight (ServerHello..ServerHelloDone)

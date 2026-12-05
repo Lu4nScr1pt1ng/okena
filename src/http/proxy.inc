@@ -21,7 +21,9 @@
 ; space of their own, touched only as far as an exchange uses them, and
 ; given back whole when the connection is idle (PH_TRIM).
 H_SHIFT		:= 9		; state
-HB_SHIFT	:= 18		; buffers: 64 KiB for HTTP, the TLS area, the upstream TLS area
+HB_SHIFT	:= 19		; buffers: 64 KiB for HTTP, the TLS area, the upstream TLS area...
+HB_LOW		:= 1 shl 18	; (... all in the first 256 KiB; the rest is an HTTP/3 stream's send
+			; ring alone, HB_H3RING: address space, its pages touched as it is used)
 H_STATE		:= 0
 H_INLEN		:= 4		; bytes in IN
 H_INOFF		:= 8		; first unconsumed byte of IN
@@ -116,7 +118,7 @@ HS_PIPE_CHAIN	:= 58		; those held going out before a send that did not fit with 
 ; client session's: a stream's H_H2BL is never one of them).
 PIPE_CAP	:= 16384
 H_PIPEN		:= 508		; d
-HB_PIPE		:= (1 shl HB_SHIFT) - PIPE_CAP - 64
+HB_PIPE		:= HB_LOW - PIPE_CAP - 64
 HB_PIPECP	:= HB_PIPE		; q: the send that waits for those held: its bytes
 HB_PIPECL	:= HB_PIPE + 8		; d: how many
 HB_PIPECS	:= HB_PIPE + 12		; d: and its state

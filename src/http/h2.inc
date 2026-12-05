@@ -142,7 +142,7 @@ C2_OPTR		:= 4000				; q: where OUT is (HB_H2OUT, or an arena slot's
 						; tail on io_uring: h2_send)
 C2_OSLOT	:= 4008				; q: that slot, 0 none
 assert HPD_BYTES <= 8192
-assert HB_H2HB + H2_HBCAP <= 1 shl HB_SHIFT
+assert HB_H2HB + H2_HBCAP <= HB_LOW
 ; The last answer head h2_head_out encoded, and its block: the same head again
 ; (the same flags, the encoder's table as it was then, a block that changed
 ; nothing in it) is the same block, copied, not parsed and encoded again
@@ -160,7 +160,7 @@ H2RM_TCAP		:= 512
 H2RM_BLOCK	:= H2RM_TEXT + H2RM_TCAP
 H2RM_BCAP		:= 512
 H2RM_SIZE		:= H2RM_BLOCK + H2RM_BCAP
-assert HB_H2RM + H2RM_SIZE <= 1 shl HB_SHIFT
+assert HB_H2RM + H2RM_SIZE <= HB_LOW
 ; The last request header block decoded (a client's next is often the same
 ; bytes): when it changed nothing in the decoder's table (HPD_GEN) and the
 ; table has not changed since, the same bytes decode to the fields still in
@@ -173,7 +173,7 @@ H2Q_NF		:= 12				; d: its fields
 H2Q_BLOCK	:= 64
 H2Q_BCAP		:= 512
 H2Q_SIZE		:= H2Q_BLOCK + H2Q_BCAP
-assert HB_H2RQ + H2Q_SIZE <= 1 shl HB_SHIFT
+assert HB_H2RQ + H2Q_SIZE <= HB_LOW
 ; The HTTP/1.1 head h2_stream_new wrote from the fields of H2Q's block (their
 ; checks passed): the same block again is the same head, copied
 HB_H2T		:= HB_H2RQ + H2Q_SIZE
@@ -186,7 +186,7 @@ H2T_PRIO	:= 24				; d: its priority field's byte (prio.inc)
 H2T_TEXT	:= 64
 H2T_TCAP	:= 512
 H2T_SIZE	:= H2T_TEXT + H2T_TCAP
-assert HB_H2T + H2T_SIZE <= 1 shl HB_SHIFT
+assert HB_H2T + H2T_SIZE <= HB_LOW
 ; The last head a stream of the connection had parsed (http_parse_request: a
 ; function of the text alone) and what it gave, pointers as offsets into the
 ; text: the same text again is the same message
@@ -198,7 +198,7 @@ H2P_HM		:= 64				; HM_HDRS + H2P_HMAX fields
 H2P_TEXT	:= H2P_HM + HM_HDRS + H2P_HMAX * HF_SIZE
 H2P_TCAP	:= 512
 H2P_SIZE	:= H2P_TEXT + H2P_TCAP
-assert HB_H2P + H2P_SIZE <= 1 shl HB_SHIFT
+assert HB_H2P + H2P_SIZE <= HB_LOW
 
 C2F_RECV	:= 1				; a receive in flight
 C2F_SEND	:= 2				; a send in flight

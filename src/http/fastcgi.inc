@@ -68,7 +68,7 @@ FC_RX		:= FC_HEAD + FC_HEADMAX		; records from the backend
 FC_RXCAP	:= 16384
 FC_TX		:= FC_RX + FC_RXCAP		; records to it
 FC_TXCAP	:= 32768
-assert HB_FC + FC_TX + FC_TXCAP <= 1 shl HB_SHIFT
+assert HB_FC + FC_TX + FC_TXCAP <= HB_LOW
 
 HS_FC_END	:= 44				; the empty FCGI_STDIN going out, then the answer
 

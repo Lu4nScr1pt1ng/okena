@@ -51,7 +51,7 @@ UTLS_TX_RECS	:= 2
 UTLS_TX_CAP	:= UTLS_TX_RECS * (TLS_RECORD_MAX + 29)	; (a 1.2 AES-GCM record: 5 + 8 + 16 more)
 H_TLS_ROOM	:= HB_TLS - HB_OUT		; the flight is built in OUT and after it
 assert HB_KTLS + 2 * KTLS_SLOT <= HB_RXC
-assert HB_TXC + UTLS_TX_CAP <= 1 shl HB_SHIFT
+assert HB_TXC + UTLS_TX_CAP <= HB_LOW
 assert HB_TXC + UTLS_TX_CAP <= 1 shl 17		; (HTTP/2's area, HB_H2, follows)
 assert H_TLS_ROOM >= 2 * (TLS_CHAIN_MAX + 192) + 512
 

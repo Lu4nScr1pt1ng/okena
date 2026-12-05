@@ -261,7 +261,7 @@ GWT_SC		:= 12				; the answer's bytes kept (2 at most)
 GWT_DEC		:= 64				; a piece with what was kept before it
 GWT_ENC		:= GWT_DEC + H_IN_CAP + 64	; the answer's base64 (16 before it: a chunk's size)
 assert H_UP_CAP <= H_IN_CAP & CK_TRAIL_MAX + 8 <= H_IN_CAP
-assert HB_GWT + GWT_ENC + 16 + (H_IN_CAP + 64) * 4 / 3 + 1024 <= 1 shl HB_SHIFT
+assert HB_GWT + GWT_ENC + 16 + (H_IN_CAP + 64) * 4 / 3 + 1024 <= HB_LOW
 
 ; ebx = a requesting session whose body is not base64: its stream is reset
 ; (CANCEL, the backend is told) and fails; a receive waiting on it ends in an

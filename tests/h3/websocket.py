@@ -42,6 +42,8 @@ BACK, H3P = BASE, BASE + 1
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 failures = 0
 heads = []
+BOTH_DOWN = os.urandom(400000)
+BOTH_UP_LEN = 300000
 
 
 def check(what, ok, more=""):
@@ -77,6 +79,18 @@ def backend():
                       b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
             if lines[0].startswith(b"GET /close"):
                 c.sendall(b"bye")
+                return
+            if lines[0].startswith(b"GET /both"):
+                # 400 KB of its own first, not reading: the client's bytes wait in
+                # okena's queue while the answer fills the stream's send ring
+                c.sendall(BOTH_DOWN)
+                got = rest
+                while len(got) < BOTH_UP_LEN:
+                    d = c.recv(65536)
+                    if not d:
+                        return
+                    got += d
+                c.sendall(hashlib.sha256(got[:BOTH_UP_LEN]).hexdigest().encode())
                 return
             if rest:
                 c.sendall(rest)
@@ -170,6 +184,18 @@ async def run():
         c.transmit()
         await until(lambda: len(st_(sid)["data"]) >= len(big), 10)
         check("300 KB there and back, intact", st_(sid)["data"] == big, str(len(st_(sid)["data"])))
+        # both ways at once: the answer fills the ring while the upload waits
+        sid = open_ws("/both")
+        await until(lambda: st_(sid)["head"] is not None)
+        up = os.urandom(BOTH_UP_LEN)
+        c.h3.send_data(sid, up, False)
+        c.transmit()
+        want = len(BOTH_DOWN) + 64
+        await until(lambda: len(st_(sid)["data"]) >= want, 15)
+        d = st_(sid)["data"]
+        check("400 KB down while 300 KB go up, at once: both intact (the ring wrote over the queue)",
+              d[:len(BOTH_DOWN)] == BOTH_DOWN and d[len(BOTH_DOWN):] == hashlib.sha256(up).hexdigest().encode(),
+              f"{len(d)} down ok {d[:len(BOTH_DOWN)] == BOTH_DOWN}")
         # several at once
         sids = [open_ws(f"/echo{i}") for i in range(4)]
         await until(lambda: all(st_(x)["head"] is not None for x in sids))
