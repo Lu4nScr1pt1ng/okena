@@ -184,7 +184,7 @@ test-check: build/okena-check
 
 # the slower tier: leaks, attacks, real flows (tests/security, minutes), and
 # every suite again on the check build
-test-sec: $(BIN) build/okena-check
+test-sec: $(BIN) build/okena-check $(KAT)
 	python3 -I tests/run_all.py --sec
 	$(MAKE) test-check
 

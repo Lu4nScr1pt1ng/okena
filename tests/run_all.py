@@ -452,6 +452,7 @@ SEC_SUITES = [
     ("sandbox epoll", ["tests/security/sandbox.py", "epoll"]),
     ("hashflood io_uring", ["tests/security/hashflood.py", "io_uring"]),
     ("hashflood epoll", ["tests/security/hashflood.py", "epoll"]),
+    ("consttime", ["tests/security/consttime.py"]),
 ]
 
 
