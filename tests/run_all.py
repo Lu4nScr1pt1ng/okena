@@ -459,6 +459,8 @@ SEC_SUITES = [
     ("flow pebble epoll", ["tests/flows/pebble.py", "epoll"]),
     ("flow grpc io_uring", ["tests/flows/grpcflow.py", "io_uring"]),
     ("flow grpc epoll", ["tests/flows/grpcflow.py", "epoll"]),
+    ("flow s3 io_uring", ["tests/flows/s3.py", "io_uring"]),
+    ("flow s3 epoll", ["tests/flows/s3.py", "epoll"]),
 ]
 
 

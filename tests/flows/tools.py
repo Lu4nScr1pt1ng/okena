@@ -14,8 +14,8 @@ sys.path.insert(0, str(ROOT / "tests" / "security"))
 
 GO_TOOLS = {
     "pebble": "github.com/letsencrypt/pebble/v2/cmd/pebble@v2.7.0",
-    "minio": "github.com/minio/minio@RELEASE.2025-04-22T22-12-26Z",
     "dex": "github.com/dexidp/dex/cmd/dex@v2.43.1",
+    "versitygw": "github.com/versity/versitygw/cmd/versitygw@v1.0.14",
 }
 
 
