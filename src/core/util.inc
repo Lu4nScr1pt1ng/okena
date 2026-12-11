@@ -339,6 +339,24 @@ copy_small:
 	rep	movsb
 	ret
 
+; rcx bytes from rsi down to rdi (rdi < rsi, the ranges may overlap): 32 a
+; round, front to back. A round's load is past every byte stored before it,
+; so overlap is safe; the last round stores up to 31 bytes past rdi + rcx
+; (what rsi held there, or bytes past it): the caller has that room. ymm15
+; clobbered.
+move_down:
+	test	rcx,rcx
+	jz	.out
+@@:
+	vmovdqu	ymm15,[rsi]
+	vmovdqu	[rdi],ymm15
+	add	rsi,32
+	add	rdi,32
+	sub	rcx,32
+	ja	@b
+.out:
+	ret
+
 ; rdi, rsi = buffers, edx = length. eax = 1 when equal.
 mem_eq:
 	; eight bytes at a time, then the rest (repe cmpsb is microcode: a few

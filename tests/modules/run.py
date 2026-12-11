@@ -5,6 +5,7 @@ given (method, target, the route's ARG, the body by Content-Length or chunked,
 in pieces too), what its init read, its status and Content-Type, a status that
 is none (500); keep-alive and pipelined requests after a body; HTTP/2 and
 HTTP/3; and `handler` refused by a binary without that module."""
+import re
 import os
 import pathlib
 import socket
@@ -209,23 +210,25 @@ http 127.0.0.1:{TLS} {{
         s3 = socket.create_connection(("127.0.0.1", LST), 5)
         buf, seen = b"", []
         def one_zip(target, enc):
+            # a whole body compressed goes with its Content-Length (no chunks)
             nonlocal buf
             s3.sendall(f"GET {target} HTTP/1.1\r\nHost: t\r\nAccept-Encoding: {enc}\r\n\r\n".encode())
-            while b"\r\n0\r\n\r\n" not in buf:
+            while b"\r\n\r\n" not in buf:
                 d = s3.recv(65536)
                 if not d:
                     return None, b""
                 buf += d
-            msg, _, buf = buf.partition(b"\r\n0\r\n\r\n")
-            head, _, rest = (msg + b"\r\n0\r\n\r\n").partition(b"\r\n\r\n")
-            out = b""
-            while True:
-                n, _, rest = rest.partition(b"\r\n")
-                n = int(n, 16)
-                if n == 0:
-                    break
-                out += rest[:n]
-                rest = rest[n + 2:]
+            head, _, buf = buf.partition(b"\r\n\r\n")
+            m = re.search(rb"(?im)^content-length: *(\d+)", head)
+            if not m or b"transfer-encoding" in head.lower():
+                return None, b""
+            n = int(m.group(1))
+            while len(buf) < n:
+                d = s3.recv(65536)
+                if not d:
+                    return None, b""
+                buf += d
+            out, buf = buf[:n], buf[n:]
             return head.lower(), out
         a, b = "/zm/" + "abc" * 600, "/zm/" + "abc" * 599 + "abd"
         good = True

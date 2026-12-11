@@ -762,7 +762,13 @@ http_next_request:
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_IN]
 	mov	[r15+H_INLEN],ecx
+	cmp	ecx,H_IN_CAP - 32		; (move_down writes up to 31 past the end)
+	ja	.rep
+	call	move_down			; (a pipelined batch: no rep movsb start-up
+	jmp	@f				; for every request of it)
+.rep:
 	rep	movsb
+@@:
 	mov	dword [r15+H_INOFF],0
 	; a pipelined request whose head is all here goes on at once: its
 	; header clock would be stopped (http_request) before it could run
@@ -3977,6 +3983,10 @@ http_resp_head:
 	call	cache_tee
 	add	[r15+H_UPOFF],ecx
 	mov	qword [r15+H_RREMAIN],0
+	; all of it here: no chunks, its length said in the head once it is known
+	and	dword [r15+H_FLAGS],not HX_CHUNKOUT
+	mov	eax,[r15+H_OUTLEN]
+	mov	[g_zw_start],eax
 	call	zmemo_find			; compressed before: what went out then
 	jnc	.zip_memo
 	push	rax
@@ -4005,10 +4015,61 @@ http_resp_head:
 	mov	esi,[rax+ZM_OLEN]
 	call	.out_append
 .zipped:
+	call	.zip_length
 	mov	dword [r15+H_RBODY],BK_NONE	; (sent, the exchange is over)
 	call	zip_done			; its context back now, not when the send
 	jmp	.send_head			; completes (io_uring): the next answer
 						; takes it while it is in the cache
+; the head written for chunks: its Transfer-Encoding line becomes the
+; Content-Length of what was appended since g_zw_start (never longer: what
+; follows moves back)
+.zip_length:
+	mov	r8,[r15+H_BUF]
+	lea	r8,[r8+HB_OUT]
+	mov	r9d,[g_zw_start]		; the head's end
+	xor	ecx,ecx
+.zl_find:
+	lea	eax,[rcx+28]
+	cmp	eax,r9d
+	ja	.zl_out				; (not there: as it was)
+	cmp	dword [r8+rcx],'Tran'
+	jne	.zl_next
+	push	rcx
+	lea	rdi,[r8+rcx]
+	lea	rsi,[.zl_te]
+	mov	edx,28
+	call	mem_eq
+	pop	rcx
+	test	eax,eax
+	jnz	.zl_found
+.zl_next:
+	inc	ecx
+	jmp	.zl_find
+.zl_found:
+	push	r8
+	push	rcx
+	mov	eax,[r15+H_OUTLEN]
+	sub	eax,r9d				; the body's length
+	push	rax
+	lea	rdi,[r8+rcx]
+	memit_hot 'Content-Length: '
+	pop	rax
+	call	fmt_u64
+	memit_hot 13,10
+	pop	r10
+	pop	r8
+	lea	rsi,[r8+r10+28]			; what followed the old line
+	mov	ecx,[r15+H_OUTLEN]
+	sub	ecx,r10d
+	sub	ecx,28
+	mov	eax,esi
+	sub	eax,edi				; how much shorter
+	sub	[r15+H_OUTLEN],eax
+	rep	movsb
+.zl_out:
+	ret
+.zl_te	db 'Transfer-Encoding: chunked',13,10
+
 ; rdi/esi: after what OUT holds
 .out_append:
 	mov	ecx,esi
@@ -4019,6 +4080,10 @@ http_resp_head:
 	add	[r15+H_OUTLEN],ecx
 	rep	movsb
 	ret
+
+bss
+	g_zw_start	dd ?		; .zip_whole: where its body starts in OUT
+end bss
 
 ; OUT = the response head okena sends the client. CF when it does not fit.
 http_write_response_head:

@@ -297,6 +297,7 @@ ep_clock:
 	rdtsc
 	shl	rdx,32
 	or	rax,rdx
+	mov	[g_turn_tsc],rax		; (when this turn's events came: alog_request)
 	sub	rax,[g_clk_tsc]
 	imul	rcx,rcx,1000			; TSC ticks a millisecond
 	xor	edx,edx
@@ -311,6 +312,7 @@ ep_clock_sys:
 	shl	rdx,32
 	or	rax,rdx
 	mov	[g_clk_tsc],rax
+	mov	[g_turn_tsc],rax
 	call	.read
 	mov	rax,[g_now_ms]
 	mov	[g_clk_ms],rax
@@ -335,6 +337,7 @@ ep_clock_sys:
 bss
 	g_clk_tsc	dq ?		; ep_clock: the TSC at the last reading of the clock
 	g_clk_ms	dq ?		; and the clock then
+	g_turn_tsc	dq ?		; the TSC as this turn of the loop began
 end bss
 
 ; edx = milliseconds until the next tick or connect deadline.

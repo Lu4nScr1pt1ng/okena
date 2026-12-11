@@ -454,10 +454,16 @@ alog_request:
 	push	r15
 	h_rec
 	lea	rcx,[g_listeners+rax]
-	; when it began: for its duration (latency), logged or not
+	; when it began: for its duration (latency), logged or not. Its bytes
+	; came with this turn's events: the turn's TSC (one read a turn, not
+	; one a request; a pipelined batch's requests all came then)
+	mov	rax,[g_turn_tsc]
+	test	rax,rax
+	jnz	@f
 	rdtsc
 	shl	rdx,32
 	or	rax,rdx
+@@:
 	mov	[r15+H_LT0],rax
 	push	rcx
 	call	trace_begin			; (and a trace from before is forgotten)

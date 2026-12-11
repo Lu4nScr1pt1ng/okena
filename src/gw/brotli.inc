@@ -20,6 +20,7 @@ BR_BBITS	:= 11				; the hash: 2048 buckets of 4 places (+ 1 each):
 						; 32 KiB, in the first-level cache
 BR_MAXLEN	:= 1024				; a copy, at most (as far as it is looked at)
 BR_MAXDIST	:= 65000			; WBITS 16: up to 65520 back
+BR_WAYS		:= 4				; the hash's candidates looked at
 BR_LAZY		:= 16				; a match this long is taken as it is
 BR_LAZY_GAIN	:= 3				; else one a byte later that saves this many
 						; more bits is taken there
@@ -205,25 +206,30 @@ br_block_in:
 	; the places it covers go in the hash: its first two and last two (the
 	; ones between rarely start what comes next, and each costs a store)
 	xor	r15d,r15d			; the place in it
-.cover:
-	cmp	r15d,2
-	jb	.put
-	mov	eax,r14d
-	sub	eax,r15d
-	cmp	eax,2
-	ja	.skip
-.put:
-	mov	edi,ebx
-	mov	esi,[r12+Z_ABS]
-	inc	esi
-	call	br_put
-.skip:
-	inc	ebx
-	inc	dword [r12+Z_ABS]
-	inc	r15d
-	cmp	r15d,r14d
-	jb	.cover
+	call	.put_at
+	cmp	r14d,2
+	jb	.covered
+	mov	r15d,1
+	call	.put_at
+	cmp	r14d,4
+	jb	@f
+	lea	r15d,[r14-2]
+	call	.put_at
+@@:
+	cmp	r14d,3
+	jb	.covered
+	lea	r15d,[r14-1]
+	call	.put_at
+.covered:
+	add	ebx,r14d			; past it, at once
+	add	[r12+Z_ABS],r14d
 	jmp	.next
+; r15d = a place in the copy at ebx: into the hash
+.put_at:
+	lea	edi,[rbx+r15]
+	mov	esi,[r12+Z_ABS]
+	lea	esi,[rsi+r15+1]
+	jmp	br_put
 .literal:
 	mov	edi,ebx
 	mov	esi,[r12+Z_ABS]
@@ -644,7 +650,7 @@ br_match:
 	mov	ecx,4
 .cand_next:
 	inc	ebx
-	cmp	ebx,4
+	cmp	ebx,BR_WAYS
 	jb	.cand
 .out:
 	test	r9d,r9d				; worth nothing: none

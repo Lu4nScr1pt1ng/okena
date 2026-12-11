@@ -1,5 +1,7 @@
 ; `compress gzip min=1KiB` on a listener or a route (`compress off` undoes it there):
-; gzip as the answer goes out, in pieces, its length unknown until it ends.
+; gzip as the answer goes out, in pieces, its length unknown until it ends; a
+; whole body here at once (a module's answer, a short one from a backend) goes
+; compressed with its Content-Length instead (proxy.inc .zip_whole).
 ;
 ; DEFLATE (RFC 1951), a block a piece: LZ77 over a 32 KiB window, a single
 ; candidate for each place from a hash of three bytes (it costs little), each block
