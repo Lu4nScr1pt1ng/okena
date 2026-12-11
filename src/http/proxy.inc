@@ -630,6 +630,7 @@ end macro
 
 ; A new client connection: wait for its first request.
 http_start:
+	call	mg_new_h1			; (memguard.inc: a look every so many)
 	call	alx_conn_start			; (access log: no TLS seen yet)
 	sess_ptr
 	mov	dword [rax+S_STATE],ST_OPEN	; no upstream yet: reading the request

@@ -9,14 +9,24 @@
 ;     room, or with no stream at all, are sent GOAWAY (ENHANCE_YOUR_CALM) and
 ;     closed: a client that asks and never takes the answers holds memory it
 ;     is not using (CVE-2019-9517, "window stall"), and an idle one may come
-;     back when there is room.
+;     back when there is room;
+;   - HTTP/1.1 connections in the middle of a request (a head not all here, a
+;     body being read, an error's linger) and WebSocket ones are reset: tens
+;     of thousands of clients that each send a large head or body, or never
+;     read their answers, hold a buffer of okena's and the kernel's socket
+;     queues each. A reset gives the kernel's back at once; a connection
+;     between two requests keeps nothing and stays.
+;
+; The cgroup is looked at once a tick, every MG_EVERY new connections, and
+; every MG_LOOK_MS on a turn of the loop; while tight, each look sweeps again.
 ;
 ; Without a limit (memory.max "max", or no cgroup v2) it does nothing and costs
 ; nothing.
 
 MG_HI		:= 70			; percent of memory.max: tight from here
 MG_LO		:= 60			; and until under this
-MG_EVERY	:= 64			; new streams (or HTTP/2 connections) between looks
+MG_EVERY	:= 64			; new streams (or connections) between looks
+MG_LOOK_MS	:= 100			; and at least this often
 
 bss
 	align 8
@@ -26,6 +36,8 @@ bss
 	g_mg_tight	dd ?
 	g_mg_count	dd ?
 	g_mg_sweep	dd ?		; tight since this turn began: the sweep at its end
+	align 8
+	g_mg_last	dq ?		; g_now_ms of the last look
 end bss
 
 cstring str_mem_max, '/sys/fs/cgroup/memory.max',0
@@ -150,11 +162,12 @@ mg_check:
 	call	log_end
 	jmp	.done
 .tight:
+	mov	dword [g_mg_sweep],1		; (now, not at the next tick: a burst of
+						; connections fills a second's worth;
+						; and again at each look while tight)
 	cmp	dword [g_mg_tight],0
 	jne	.done
 	mov	dword [g_mg_tight],1
-	mov	dword [g_mg_sweep],1		; (now, not at the next tick: a burst of
-						; connections fills a second's worth)
 	call	log_begin
 	out_lit 'memory: worker '
 	mov	eax,[g_worker_id]
@@ -166,10 +179,33 @@ mg_check:
 .out:
 	ret
 
-; the loop, each turn: just tight, the sweep (mg_tick's) now
+; the loop, each turn: a look every MG_LOOK_MS; just tight, the sweep now
 mg_turn:
+	cmp	qword [g_mg_hi],0
+	je	.out
+	mov	rax,[g_now_ms]
+	sub	rax,[g_mg_last]
+	cmp	rax,MG_LOOK_MS
+	jb	@f
+	mov	rax,[g_now_ms]
+	mov	[g_mg_last],rax
+	call	mg_check
+@@:
 	cmp	dword [g_mg_sweep],0
 	jne	mg_sweep
+.out:
+	ret
+
+; ebx = a new HTTP connection: every MG_EVERY of them, a look. Keeps all but
+; rax, rcx, rdx, rsi, rdi, r8-r11.
+mg_new_h1:
+	cmp	qword [g_mg_hi],0
+	je	.out
+	inc	dword [g_mg_count]
+	test	dword [g_mg_count],MG_EVERY - 1
+	jnz	.out
+	jmp	mg_check
+.out:
 	ret
 
 ; ebx = a session turning into an HTTP/2 connection: CF when memory is near
@@ -200,15 +236,17 @@ mg_sweep:
 	cmp	dword [g_mg_tight],0
 	je	.out
 	push	rbx
+	push	r15
 	xor	ebx,ebx
 .next:
 	cmp	ebx,[g_sess_hwm]
 	jae	.done
 	sess_ptr
-	test	dword [rax+S_FLAGS],SF_H2C
-	jz	.skip
 	cmp	dword [rax+S_STATE],ST_OPEN
 	jne	.skip
+	mov	ecx,[rax+S_FLAGS]
+	test	ecx,SF_H2C
+	jz	.h1
 	c2_regs
 	test	dword [r13+C2_FLAGS],C2F_CLOSING or C2F_CLIENT
 	jnz	.skip
@@ -223,7 +261,34 @@ mg_sweep:
 .skip:
 	inc	ebx
 	jmp	.next
+.h1:
+	; an HTTP/1.1 (or WebSocket) client connection of its own socket
+	test	ecx,SF_H2S or SF_H3S or SF_QC or SF_MIR or SF_H2U or SF_TUNNEL or SF_FDS_CLOSING
+	jnz	.skip
+	mov	edx,[rax+S_LST]
+	imul	rdx,rdx,LS_SIZE
+	cmp	dword [g_listeners+rdx+LS_KIND],LK_HTTP
+	jne	.skip
+	h_rec
+	mov	eax,[r15+H_STATE]
+	cmp	eax,HS_HEAD
+	jne	@f
+	cmp	dword [r15+H_INLEN],0		; between two requests: nothing held
+	je	.skip
+	jmp	.reset
+@@:
+	irp st, HS_REQ_READ, HS_MBODY, HS_RQBODY, HS_FCBODY, HS_ADBODY, HS_LINGER, HS_WS, HS_WS_SEND, HS_WS_BIG
+		cmp	eax,st
+		je	.reset
+	end irp
+	jmp	.skip
+.reset:
+	or	byte [g_sbig+rbx],SX_RST_C	; (its queues back to the kernel at once)
+	mov	edi,ebx
+	call	session_close
+	jmp	.skip
 .done:
+	pop	r15
 	pop	rbx
 .out:
 	ret
