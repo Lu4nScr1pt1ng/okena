@@ -38,7 +38,7 @@ files come from okena's own file server.
 | `/spec`, `/spec/headers` | `handler spec`: the compliance route on :8080, :8082 and :8443 (GET/HEAD text, OPTIONS with `Allow`, POST echo, the request's fields) |
 | `/ws` | `handler ws_echo`: okena takes the upgrade (RFC 6455) and the framing, and the module sends every message back as it came, text or binary |
 | `benchmark.BenchmarkService/GetSum` | `handler grpc_sum`: unary gRPC, the protobuf request decoded and the answer encoded by the module, `grpc-status` sent as an HTTP/2 trailer |
-| `/pipeline` | `handler pipeline`: `ok`, text/plain (one answer per request) |
+| `/pipeline` | `respond 200 "ok"` (one answer per request) |
 | `/static/*` | `files /data precompressed=br,gz`: okena's file server, files opened per request (so a changed file is served at once), the `.br` / `.gz` on disk chosen by `Accept-Encoding` |
 
 The configuration is [`okena.conf`](okena.conf).
