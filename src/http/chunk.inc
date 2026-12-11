@@ -12,7 +12,8 @@ CK_STATE	:= 0		; d
 CK_EXTRA	:= 4		; d: bytes of extensions or trailers so far
 CK_REMAIN	:= 8		; q: data bytes left in the current chunk
 CK_DIGITS	:= 16		; d
-CK_TLEN		:= 20		; d: trailer bytes copied to CK_TBUF
+CK_TLEN		:= 20		; d: trailer bytes copied to CK_TBUF; before the
+				; trailers, the chunks of under CK_TINY bytes so far
 CK_TBUF		:= 24		; q: where trailer lines go, 0 = dropped
 CK_SIZE		:= 32
 
@@ -30,6 +31,12 @@ CKS_END_LF	:= 10
 CKS_DONE	:= 11
 
 CK_EXT_MAX	:= 4096
+; A body of thousands of chunks of a byte or two is no upload: framing that
+; costs more than what it frames, read at the network's speed, holds the
+; kernel's queues of every such connection (tiny-chunk floods). Past
+; CK_TINY_MAX chunks under CK_TINY bytes in one body, it is an error.
+CK_TINY		:= 16
+CK_TINY_MAX	:= 1024		; (seen within a connection's first 16 KiB)
 
 ; where an extension stands (CK_DIGITS, while CKS_EXT)
 CKX_NAME1	:= 0		; after ';': a name's first character
@@ -45,6 +52,19 @@ CK_MORE		:= 0		; everything consumed, more bytes needed
 CK_DATAOUT	:= 1		; a data span is ready
 CK_END		:= 2		; the body is complete
 CK_ERROR	:= -1
+
+bss
+	g_ck_req	db ?		; chunk_step_req: the body is a client's request's
+	g_ck_tiny	db ?		; and CK_TINY_MAX was past: http_error resets it
+end bss
+
+; chunk_step for a request's body: CK_TINY_MAX applies. Same registers.
+chunk_step_req:
+	mov	byte [g_ck_tiny],0
+	mov	byte [g_ck_req],1
+	call	chunk_step
+	mov	byte [g_ck_req],0
+	ret
 
 ; rdi = decoder (zeroed to start), rsi = bytes, edx = how many.
 ; eax = CK_*, ecx = bytes consumed, r8 = data span, r9d = its length
@@ -200,9 +220,20 @@ chunk_step:
 	jne	.error
 	cmp	qword [rdi+CK_REMAIN],0
 	je	.last
+	cmp	byte [g_ck_req],0		; (a request's body only: a backend's
+	je	@f				; stream of small events is no attack)
+	cmp	qword [rdi+CK_REMAIN],CK_TINY
+	jae	@f
+	inc	dword [rdi+CK_TLEN]
+	cmp	dword [rdi+CK_TLEN],CK_TINY_MAX
+	jbe	@f
+	mov	byte [g_ck_tiny],1		; (its connection reset, http_error)
+	jmp	.error
+@@:
 	mov	dword [rdi+CK_STATE],CKS_DATA
 	jmp	.next
 .last:
+	mov	dword [rdi+CK_TLEN],0		; (the trailers' from here)
 	mov	dword [rdi+CK_EXTRA],0
 	mov	dword [rdi+CK_STATE],CKS_TRAIL
 	jmp	.next

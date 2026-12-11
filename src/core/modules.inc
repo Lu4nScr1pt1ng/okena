@@ -671,7 +671,7 @@ mod_unchunk:
 	lea	rdi,[g_mod_ck]			; chunk.inc's decoder, as the proxy's:
 	mov	rsi,r12				; CRLF only, tokens in extensions
 	mov	edx,r13d
-	call	chunk_step
+	call	chunk_step_req
 	add	r12,rcx
 	sub	r13d,ecx
 	cmp	eax,CK_DATAOUT

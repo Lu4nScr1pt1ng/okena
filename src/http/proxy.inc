@@ -3436,7 +3436,7 @@ http_req_pump:
 	lea	rsi,[rsi+HB_IN+rax]
 	mov	edx,[r15+H_INLEN]
 	sub	edx,eax
-	call	chunk_step
+	call	chunk_step_req
 	add	[r15+H_INOFF],ecx
 	cmp	eax,CK_DATAOUT
 	je	.chunk_data
@@ -3536,7 +3536,7 @@ http_duplex_pump:
 	lea	rsi,[rsi+HB_IN+rax]
 	mov	edx,[r15+H_INLEN]
 	sub	edx,eax
-	call	chunk_step
+	call	chunk_step_req
 	h_rec
 	add	[r15+H_INOFF],ecx
 	cmp	eax,CK_DATAOUT
@@ -6716,6 +6716,11 @@ h1_head_end:
 ; edi = status: answer it and close. Once the response has started there
 ; is nothing honest to send: just close.
 http_error:
+	cmp	byte [g_ck_tiny],0		; a tiny-chunk flood (chunk.inc): the 400,
+	je	@f				; then a reset, not a linger reading the
+	mov	byte [g_ck_tiny],0		; rest of it at the network's speed
+	or	byte [g_sbig+rbx],SX_RST_C
+@@:
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2U
 	jnz	h2u_failed			; (its TLS handshake failed: nobody to answer)

@@ -1498,6 +1498,8 @@ http_close_notify:
 	mov	edi,ebx
 	jmp	session_close
 .plain:
+	test	byte [g_sbig+rbx],SX_RST_C	; (to be reset: nothing more read)
+	jnz	@f
 	sess_ptr			; an error on HTTP/1.1 in the clear: lingers
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_MIR or SF_H2C or SF_TLS_HS or SF_TUNNEL
 	jnz	@f

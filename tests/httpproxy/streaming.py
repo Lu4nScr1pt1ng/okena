@@ -4,7 +4,10 @@ backend writes them (no buffering), with gaps longer than body_idle and the
 response timeout; a client that leaves an endless stream lets its backend go at
 once; a long poll answered within `response` is served; a WebSocket tunnel is not
 cut by body_idle, is cut by `idle` only when nothing moves either way, carries a
-half-close to the backend, and is closed within the drain timeout on a stop."""
+half-close to the backend, and is closed within the drain timeout on a stop. A
+backend's answer of thousands of one-byte chunks is relayed whole; a client's body
+of over a thousand chunks under 16 bytes is refused (400) and its connection reset,
+one of a few hundred goes through."""
 import os
 import pathlib
 import shutil
@@ -55,6 +58,16 @@ def serve(c):
                     time.sleep(0.1)
             except OSError:
                 ev["gone"] = time.time()
+        elif path == b"/many":
+            c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n" + b"1\r\nA\r\n" * 3000 + b"0\r\n\r\n")
+        elif path == b"/up":
+            c.settimeout(3)
+            while not d.endswith(b"\r\n0\r\n\r\n"):
+                x = c.recv(65536)
+                if not x:
+                    return
+                d += x
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         elif path == b"/poll":
             time.sleep(0.7)
             c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npoll")
@@ -169,6 +182,48 @@ def main():
             t.start()
         for t in ts:
             t.join()
+        # chunk counts: a backend's many small ones relayed, a client's refused
+        k = conn(b"/many")
+        buf = b""
+        while not buf.endswith(b"0\r\n\r\n"):
+            x = k.recv(65536)
+            if not x:
+                break
+            buf += x
+        k.close()
+        body = buf.partition(b"\r\n\r\n")[2]
+        data, rest = b"", body
+        while rest:
+            n, _, rest = rest.partition(b"\r\n")
+            if not n or int(n, 16) == 0:
+                break
+            data += rest[:int(n, 16)]
+            rest = rest[int(n, 16) + 2:]
+        check("a backend's 3000 one-byte chunks: relayed whole", data == b"A" * 3000, (len(data), buf[:80]))
+
+        def post_chunks(n):
+            k = socket.create_connection(("127.0.0.1", L))
+            k.settimeout(5)
+            try:
+                k.sendall(b"POST /up HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+                          + b"1\r\nA\r\n" * n + b"0\r\n\r\n")
+            except OSError:
+                pass
+            got = b""
+            try:
+                while b"\r\n\r\n" not in got:
+                    x = k.recv(65536)
+                    if not x:
+                        break
+                    got += x
+            except OSError:
+                pass
+            k.close()
+            return got
+        r = post_chunks(300)
+        check("a client's body of 300 one-byte chunks: through", r.startswith(b"HTTP/1.1 200"), r[:60])
+        r = post_chunks(5000)
+        check("one of 5000: 400", r.startswith(b"HTTP/1.1 400"), r[:60])
         lat, ended, head = res["sse"]
         check("Server-Sent Events: each one out as it is written, gaps past body_idle and response kept",
               len(lat) == 3 and max(lat) < 0.2 and ended, (lat, ended, head))

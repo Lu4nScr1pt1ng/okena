@@ -3026,6 +3026,7 @@ it leaves the pool just as fast.
 | `match` blocks per route | 1024 |
 | request head | 16 KiB |
 | request body | unlimited by default, `limits { body_size }` up to 4 GiB; per route or host with `body_size` |
+| chunks under 16 bytes in a request body | 1024 (past them: 400 and the connection reset; a backend's answer has no such limit) |
 | HTTP/2 streams per connection | 100 |
 | `split` pools | 2 to 256 per split (65536 in all), shares to 0.01% |
 | `retry` | 0 to 5 |
