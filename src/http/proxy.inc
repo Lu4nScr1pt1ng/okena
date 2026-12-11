@@ -194,6 +194,7 @@ end bss
 http_worker_init:
 	call	fcgi_worker_init
 	call	rqb_worker_init			; (`buffer request`'s spools: rqbuf.inc)
+	call	wsb_worker_init			; (WebSocket messages past IN: ws.inc)
 	call	ban_worker_init			; (`ban`: the sessions' keys, ban.inc)
 	call	txa_init			; (io_uring's send arena, tls.inc)
 	mov	ecx,H_SHIFT
@@ -3083,6 +3084,8 @@ http_recv_plain:
 	je	rqb_body_in			; (a body read whole first: rqbuf.inc)
 	cmp	edx,HS_WS
 	je	ws_in				; a WebSocket's frames (ws.inc)
+	cmp	edx,HS_WS_BIG
+	je	ws_big_in			; (a large message, into its spool)
 	cmp	edx,HS_MQ
 	je	mq_in				; a UDP tunnel's capsules (masque.inc)
 	cmp	edx,HS_ADRBODY

@@ -20,11 +20,18 @@
 ; answered with a close (its code) and the connection closed after it. What
 ; breaks the protocol (an unmasked frame, reserved bits, a bad opcode, a
 ; control frame too long or fragmented, fragments out of order, text that is
-; not UTF-8) is closed with 1002 or 1007; a message past WS_MSG_MAX with 1009.
+; not UTF-8) is closed with 1002 or 1007; a message past WS_BIG_MAX with 1009.
 ; Every frame that came whole in a read is answered in one send.
 ;
 ; While it waits for frames a connection holds no buffer (epoll: lent ones,
 ; proxy.inc), as one between requests.
+;
+; A message whose frames do not fit IN moves to a spool of the worker's
+; (WSB_N, address space taken at the worker's start): read there until it is whole,
+; answered there (the module's answer, when it lies in the message, gets its
+; head written in front of it and goes in a send of its own, after what OUT
+; holds), and what came after it goes back to IN. With no spool free it is
+; closed with 1009, as one past WS_BIG_MAX is.
 
 HS_WS_UP	:= 59		; the 101 going out
 HS_WS		:= 60		; reading frames
@@ -33,12 +40,42 @@ HS_WS_CLOSE	:= 62		; our close going out: then the connection is closed
 H_WSFN		:= H_RREMAIN	; q: the module's message function (no response body here)
 WS_MSG_MAX	:= H_IN_CAP - 14	; a message and its frames' heads fit IN
 WS_OUT_CAP	:= H_OUT_CAP - 16	; (HB_TAIL at OUT's end)
+HS_WS_BIG	:= 68		; reading a message's frames into its spool
+WS_BIG_MAX	:= 1 shl 20	; a message's bytes, at most
+WS_CTL_MAX	:= 8192		; control frames among one message's fragments (their pongs fit OUT)
+WSB_N		:= 32		; a worker's spools
+WSB_CAP		:= WS_BIG_MAX + (64 shl 10)	; a spool's frames: the message, heads, control frames
+WSB_GIVE	:= 256 shl 10	; past this, a spool's pages go back when it is free
+; a spool
+WB_SESS		:= 0		; d: whose, -1 free
+WB_GEN		:= 4		; d
+WB_LEN		:= 8		; d: frames' bytes in
+WB_DONE		:= 12		; d: the message answered, its bytes (dropped once its answer is out)
+WB_SENDN	:= 16		; d: its answer's bytes, to send; 0 none
+WB_HI		:= 20		; d: the most it held
+WB_SENDP	:= 24		; q: its answer
+WB_DATA		:= 64		; (32 bytes before it free: an answer's head goes in front of a message)
+WSB_SLOT	:= (WB_DATA + WSB_CAP + 4095) and not 4095
 
 bss
 	align 8
 	g_mod_wsfn	dq ?		; set by a handler that returns 101
 	g_ws_close	dd ?		; ws_frames: the close code to send, 0 none
 	g_ws_closing	dd ?		; and the connection ends after it
+	g_ws_mmax	dd ?		; ws_scan: a message's bytes, at most
+	g_ws_fmax	dd ?		; and its frames' (past either: 1009)
+	g_ws_need	dd ?		; ws_scan, 0 (not all here): the bytes it needs at least
+	g_ws_ctl	dd ?		; ws_scan: control frames' bytes among fragments
+	g_ws_big	dd ?		; ws_message: 1 for a message in a spool
+	align 8
+	g_ws_lo		dq ?		; and where an answer's head may start, at the lowest
+	g_ws_hi		dq ?		; and its frames' end
+	g_ws_bigp	dq ?		; ws_message: an answer in the spool, its head in front
+	g_ws_bign	dd ?		; and its bytes (0 none)
+	g_wsb_top	dd ?
+	g_wsb_base	dq ?		; the spools, 0 none (no handlers, or no memory)
+	g_wsb_free	rd WSB_N
+	g_wsb_of	rb 1 shl 20	; a session's spool + 1, 0 none
 end bss
 
 cstring ws_guid, '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -253,6 +290,7 @@ ws_sent:
 	jmp	ws_frames
 
 ws_closed:
+	call	wsb_drop
 	mov	edi,ebx
 	jmp	session_close
 
@@ -265,6 +303,8 @@ ws_in:
 ; ebx = session: the whole frames in IN answered, then a send, or a read.
 ws_frames:
 	h_rec
+	call	wsb_mine
+	jnc	ws_big				; a message in its spool
 	push	r12
 	push	r13
 	push	r14
@@ -272,6 +312,12 @@ ws_frames:
 	mov	dword [g_ws_closing],0
 	mov	r12,[r15+H_BUF]
 	lea	r13,[r12+HB_OUT]		; where answers go
+	mov	dword [g_ws_mmax],WS_BIG_MAX
+	mov	dword [g_ws_fmax],WSB_CAP
+	cmp	ebx,1 shl 20
+	jb	.next
+	mov	dword [g_ws_mmax],WS_MSG_MAX	; (no spool for it: IN is all)
+	mov	dword [g_ws_fmax],H_IN_CAP
 .next:
 	mov	eax,[r15+H_INOFF]
 	mov	ecx,[r15+H_INLEN]
@@ -310,11 +356,33 @@ ws_frames:
 	mov	[r15+H_INLEN],ecx
 	mov	dword [r15+H_INOFF],0
 	rep	movsb
-	jmp	.done
 .full:
-	cmp	dword [r15+H_INLEN],H_IN_CAP
-	jb	.done
-	mov	dword [g_ws_close],1009		; a message past what IN takes
+	cmp	dword [g_ws_need],H_IN_CAP
+	jbe	.done
+	; more than IN takes: to a spool
+	call	wsb_take
+	jc	.too_big
+	wsb_ptr
+	mov	ecx,[r15+H_INLEN]
+	mov	[rax+WB_LEN],ecx
+	mov	[rax+WB_HI],ecx
+	lea	rdi,[rax+WB_DATA]
+	lea	rsi,[r12+HB_IN]
+	rep	movsb
+	xor	eax,eax
+	mov	[r15+H_INLEN],eax
+	mov	[r15+H_INOFF],eax
+	lea	rax,[r12+HB_OUT]
+	cmp	r13,rax
+	jne	.send				; (the answers before it first)
+	movzx	eax,byte [g_wsb_of+rbx]
+	dec	eax
+	pop	r14
+	pop	r13
+	pop	r12
+	jmp	ws_big
+.too_big:
+	mov	dword [g_ws_close],1009		; a message past what okena takes
 	jmp	.close_now
 .proto:
 	neg	eax
@@ -377,9 +445,10 @@ ws_scan:
 	lea	r11,[rsi+rcx]			; the end
 	xor	r10d,r10d			; message bytes so far
 	xor	r9d,r9d				; 1 within a fragmented message
+	mov	dword [g_ws_ctl],0
 .frame:
-	lea	rax,[rsi+2]
-	cmp	rax,r11
+	lea	r8,[rsi+2]
+	cmp	r8,r11
 	ja	.short
 	movzx	eax,byte [rsi]
 	movzx	edx,byte [rsi+1]
@@ -399,7 +468,8 @@ ws_scan:
 	mov	rcx,[rsi+2]
 	bswap	rcx
 	mov	ebx,14
-	cmp	rcx,WS_MSG_MAX
+	mov	r8d,[g_ws_mmax]
+	cmp	rcx,r8
 	ja	.p1009
 	cmp	ecx,65536
 	jb	.p1002				; (minimal length: RFC 6455 5.2)
@@ -430,7 +500,7 @@ ws_scan:
 	jnz	.p1002
 .data_ok:
 	add	r10d,ecx
-	cmp	r10d,WS_MSG_MAX
+	cmp	r10d,[g_ws_mmax]
 	ja	.p1009
 	lea	r8,[rsi+rbx]
 	add	r8,rcx
@@ -454,6 +524,13 @@ ws_scan:
 	jz	.p1002				; never fragmented
 	cmp	ecx,125
 	ja	.p1002
+	test	r9d,r9d
+	jz	@f
+	lea	r8d,[rcx+2]			; among fragments: its pong goes in OUT
+	add	[g_ws_ctl],r8d
+	cmp	dword [g_ws_ctl],WS_CTL_MAX
+	ja	.p1008
+@@:
 	lea	r8,[rsi+rbx]
 	add	r8,rcx
 	cmp	r8,r11
@@ -467,17 +544,23 @@ ws_scan:
 	pop	rbx
 	ret
 .short:
-	mov	eax,esi
-	sub	eax,ebp
-	add	eax,14
-	cmp	eax,H_IN_CAP			; it could still fit: wait
+	; r8 = where what is known of it ends: it could still fit? wait
+	sub	r8,rbp
+	mov	eax,[g_ws_fmax]
+	cmp	r8,rax
 	ja	.p1009
+	mov	[g_ws_need],r8d
 	xor	eax,eax
 	pop	rbp
 	pop	rbx
 	ret
 .p1002:
 	mov	eax,-1002
+	pop	rbp
+	pop	rbx
+	ret
+.p1008:
+	mov	eax,-1008
 	pop	rbp
 	pop	rbx
 	ret
@@ -675,6 +758,54 @@ ws_message:
 	cmp	eax,2
 	ja	.c1011
 	mov	edx,edx
+	cmp	dword [g_ws_big],0
+	je	.room
+	; a message in a spool: an answer that lies in it is sent from there,
+	; its head written in front of it
+	test	rcx,rcx
+	jz	.room
+	cmp	rcx,[g_ws_lo]
+	jb	.room
+	lea	rdi,[rcx+rdx]
+	cmp	rdi,[g_ws_hi]
+	ja	.room
+	or	al,0x80
+	mov	r8d,2
+	cmp	edx,126
+	jb	@f
+	mov	r8d,4
+	cmp	edx,65536
+	jb	@f
+	mov	r8d,10
+@@:
+	mov	rdi,rcx
+	sub	rdi,r8
+	cmp	rdi,[g_ws_lo]
+	jb	.c1011
+	mov	[rdi],al
+	cmp	r8d,2
+	jne	@f
+	mov	[rdi+1],dl
+	jmp	.big_head
+@@:
+	cmp	r8d,4
+	jne	@f
+	mov	byte [rdi+1],126
+	mov	eax,edx
+	xchg	al,ah
+	mov	[rdi+2],ax
+	jmp	.big_head
+@@:
+	mov	byte [rdi+1],127
+	mov	rax,rdx
+	bswap	rax
+	mov	[rdi+2],rax
+.big_head:
+	mov	[g_ws_bigp],rdi
+	add	edx,r8d
+	mov	[g_ws_bign],edx
+	jmp	.out
+.room:
 	cmp	rdx,r14
 	ja	.c1011				; (a module that says more than room)
 	or	al,0x80
@@ -818,3 +949,297 @@ ws_utf8:
 .bad:
 	stc
 	ret
+
+; ------------------------------------------------------------ the spools
+
+macro wsb_ptr
+	imul	rax,rax,WSB_SLOT
+	add	rax,[g_wsb_base]
+end macro
+
+; CF unless session ebx has a spool (that names it still); eax = its index.
+; A spool left by a session gone is let go here. Keeps rbx, r12-r15.
+wsb_mine:
+	cmp	ebx,1 shl 20
+	jae	.no
+	movzx	eax,byte [g_wsb_of+rbx]
+	test	eax,eax
+	jz	.no
+	dec	eax
+	push	rax
+	wsb_ptr
+	mov	rdx,rax
+	sess_ptr
+	mov	ecx,[rax+S_GEN]
+	pop	rax
+	cmp	[rdx+WB_SESS],ebx
+	jne	.stale
+	cmp	[rdx+WB_GEN],ecx
+	jne	.stale
+	clc
+	ret
+.stale:
+	mov	byte [g_wsb_of+rbx],0		; (another session's, or one gone)
+	cmp	[rdx+WB_SESS],ebx
+	jne	.no
+	call	wsb_put
+.no:
+	stc
+	ret
+
+; Worker: the spools' address space, when the plan has handlers (a module's
+; WebSocket); pages come with use.
+wsb_worker_init:
+	cmp	dword [g_plan_mods],0
+	je	.out
+	xor	edi,edi
+	mov	esi,WSB_SLOT * WSB_N
+	mov	edx,PROT_READ or PROT_WRITE
+	mov	r10d,MAP_PRIVATE or MAP_ANONYMOUS or MAP_NORESERVE
+	mov	r8,-1
+	xor	r9d,r9d
+	mov	eax,SYS_mmap
+	syscall
+	cmp	rax,-4096
+	ja	.out				; (none: such messages get 1009)
+	mov	[g_wsb_base],rax
+	mov	ecx,WSB_N
+	mov	[g_wsb_top],ecx
+.each:
+	dec	ecx
+	js	.out
+	mov	[g_wsb_free+rcx*4],ecx
+	mov	eax,ecx
+	wsb_ptr
+	mov	dword [rax+WB_SESS],-1
+	jmp	.each
+.out:
+	ret
+
+; session ebx: a spool (eax its index, g_wsb_of set), CF none. When none is
+; free, those of sessions gone are let go. Keeps rbx, r12-r15.
+wsb_take:
+	cmp	ebx,1 shl 20
+	jae	.none
+	cmp	qword [g_wsb_base],0
+	je	.none
+.have:
+	cmp	dword [g_wsb_top],0
+	jne	.take
+	push	rbx
+	push	r12
+	xor	r12d,r12d
+.sweep:
+	cmp	r12d,WSB_N
+	jae	.swept
+	mov	eax,r12d
+	wsb_ptr
+	mov	r8,rax
+	mov	ebx,[r8+WB_SESS]
+	cmp	ebx,-1
+	je	.next
+	sess_ptr
+	mov	ecx,[rax+S_GEN]
+	cmp	ecx,[r8+WB_GEN]
+	jne	.gone
+	cmp	dword [rax+S_STATE],ST_OPEN
+	je	.next
+.gone:
+	mov	eax,r12d
+	call	wsb_put
+.next:
+	inc	r12d
+	jmp	.sweep
+.swept:
+	pop	r12
+	pop	rbx
+	cmp	dword [g_wsb_top],0
+	jne	.take
+.none:
+	stc
+	ret
+.take:
+	dec	dword [g_wsb_top]
+	mov	ecx,[g_wsb_top]
+	mov	ecx,[g_wsb_free+rcx*4]
+	lea	eax,[rcx+1]
+	mov	[g_wsb_of+rbx],al
+	mov	eax,ecx
+	wsb_ptr
+	mov	rdx,rax
+	mov	[rdx+WB_SESS],ebx
+	sess_ptr
+	mov	eax,[rax+S_GEN]
+	mov	[rdx+WB_GEN],eax
+	xor	eax,eax
+	mov	[rdx+WB_LEN],eax
+	mov	[rdx+WB_DONE],eax
+	mov	[rdx+WB_SENDN],eax
+	mov	[rdx+WB_HI],eax
+	mov	eax,ecx
+	clc
+	ret
+
+; eax = a spool: free again (its pages back when it held much). Keeps rbx,
+; r12-r15.
+wsb_put:
+	mov	ecx,eax
+	wsb_ptr
+	cmp	dword [rax+WB_SESS],-1
+	je	.out
+	mov	edx,[rax+WB_SESS]
+	mov	dword [rax+WB_SESS],-1
+	cmp	edx,1 shl 20
+	jae	@f
+	lea	r8d,[rcx+1]
+	cmp	[g_wsb_of+rdx],r8b		; (only when it still names this one)
+	jne	@f
+	mov	byte [g_wsb_of+rdx],0
+@@:
+	cmp	dword [rax+WB_HI],WSB_GIVE
+	jbe	.free
+	push	rcx
+	lea	rdi,[rax+4096]
+	mov	esi,WSB_SLOT - 4096
+	mov	edx,MADV_DONTNEED
+	mov	eax,SYS_madvise
+	syscall
+	pop	rcx
+.free:
+	mov	eax,[g_wsb_top]
+	mov	[g_wsb_free+rax*4],ecx
+	inc	dword [g_wsb_top]
+.out:
+	ret
+
+; session ebx: its spool, if any, let go. Keeps rbx, r12-r15.
+wsb_drop:
+	cmp	ebx,1 shl 20
+	jae	.out
+	movzx	eax,byte [g_wsb_of+rbx]
+	test	eax,eax
+	jz	.out
+	mov	byte [g_wsb_of+rbx],0
+	dec	eax
+	jmp	wsb_put
+.out:
+	ret
+
+; http_recv_plain, HS_WS_BIG: rax more bytes in the spool (0 at the end,
+; negative on an error)
+ws_big_in:
+	h_rec
+	test	rax,rax
+	jle	ws_closed
+	push	rax
+	call	wsb_mine
+	pop	rcx
+	jc	ws_closed
+	wsb_ptr
+	add	[rax+WB_LEN],ecx
+	mov	ecx,[rax+WB_LEN]
+	cmp	ecx,[rax+WB_HI]
+	jbe	ws_frames
+	mov	[rax+WB_HI],ecx
+	jmp	ws_frames
+
+; ws_frames, session ebx with a spool (eax its index): its message's answer
+; sent, what came after it back to IN; or the message read on, answered.
+ws_big:
+	push	r12
+	push	r13
+	push	r14
+	wsb_ptr
+	mov	r14,rax
+	mov	dword [g_ws_close],0
+	mov	dword [g_ws_closing],0
+	mov	r12,[r15+H_BUF]
+	lea	r13,[r12+HB_OUT]
+.again:
+	cmp	dword [r14+WB_SENDN],0
+	jne	.send_big
+	cmp	dword [r14+WB_DONE],0
+	jne	.consume
+	mov	ecx,[r14+WB_LEN]
+	test	ecx,ecx
+	jz	.read
+	mov	dword [g_ws_mmax],WS_BIG_MAX
+	mov	dword [g_ws_fmax],WSB_CAP
+	lea	rsi,[r14+WB_DATA]
+	call	ws_scan
+	test	eax,eax
+	jz	.read
+	js	.proto
+	; whole: answered where it lies
+	mov	[r14+WB_DONE],eax
+	lea	rsi,[r14+WB_DATA]
+	lea	rdx,[rsi-32]
+	mov	[g_ws_lo],rdx
+	lea	rdx,[rsi+rax]
+	mov	[g_ws_hi],rdx
+	mov	qword [g_ws_bigp],0
+	mov	dword [g_ws_bign],0
+	mov	dword [g_ws_big],1
+	mov	ecx,eax
+	call	ws_message			; r13 past what it put in OUT
+	mov	dword [g_ws_big],0
+	jc	ws_frames.close_now
+	mov	rax,[g_ws_bigp]
+	test	rax,rax
+	jz	@f
+	mov	[r14+WB_SENDP],rax
+	mov	eax,[g_ws_bign]
+	mov	[r14+WB_SENDN],eax
+@@:
+	lea	rax,[r12+HB_OUT]
+	cmp	r13,rax
+	jne	ws_frames.send			; OUT's (pongs) first, then its answer
+	jmp	.again
+.send_big:
+	mov	rdi,[r14+WB_SENDP]
+	mov	esi,[r14+WB_SENDN]
+	mov	dword [r14+WB_SENDN],0
+	mov	dword [r15+H_STATE],HS_WS_SEND
+	pop	r14
+	pop	r13
+	pop	r12
+	mov	ecx,SIDE_CLIENT
+	jmp	h_send
+.consume:
+	; the message is done with: what came after it
+	mov	eax,[r14+WB_DONE]
+	mov	ecx,[r14+WB_LEN]
+	sub	ecx,eax
+	mov	dword [r14+WB_DONE],0
+	lea	rsi,[r14+WB_DATA+rax]
+	cmp	ecx,H_IN_CAP
+	ja	.shift
+	mov	[r15+H_INLEN],ecx		; back to IN, the spool free
+	mov	dword [r15+H_INOFF],0
+	lea	rdi,[r12+HB_IN]
+	rep	movsb
+	call	wsb_drop
+	pop	r14
+	pop	r13
+	pop	r12
+	jmp	ws_frames
+.shift:
+	mov	[r14+WB_LEN],ecx		; another large one: to the spool's front
+	lea	rdi,[r14+WB_DATA]
+	rep	movsb				; (forwards: to lower addresses)
+	jmp	.again
+.read:
+	mov	dword [r15+H_STATE],HS_WS_BIG
+	mov	eax,[r14+WB_LEN]
+	lea	rdi,[r14+WB_DATA+rax]
+	mov	esi,WSB_CAP
+	sub	esi,eax
+	pop	r14
+	pop	r13
+	pop	r12
+	mov	ecx,SIDE_CLIENT
+	jmp	h_recv
+.proto:
+	neg	eax
+	mov	[g_ws_close],eax
+	jmp	ws_frames.close_now

@@ -4,9 +4,10 @@
 Sec-WebSocket-Accept; 426 or 400 for what is not one), messages in text and
 binary at each length form, fragments put together with a ping among them,
 frames split over reads and many in one read, answers written in place, pings,
-the close handshake, and what breaks the protocol (1002), text that is not
-UTF-8 (1007) and a message too large (1009); idle connections that keep
-working."""
+messages larger than a connection's buffer (read into a spool, answered from
+there, what came after them read on), the close handshake, and what breaks
+the protocol (1002), text that is not UTF-8 (1007) and a message too large
+(1009); idle connections that keep working."""
 import base64
 import hashlib
 import os
@@ -46,7 +47,10 @@ def frame(op, payload=b"", fin=True, mask=True, rsv=0):
     if not mask:
         return b + payload
     k = os.urandom(4)
-    return b + k + bytes(c ^ k[i % 4] for i, c in enumerate(payload))
+    if not n:
+        return b + k
+    kk = (k * (n // 4 + 1))[:n]
+    return b + k + (int.from_bytes(payload, "big") ^ int.from_bytes(kk, "big")).to_bytes(n, "big")
 
 
 def upgrade(path="/ws", extra="", version="13", key=None, method="GET", proto="HTTP/1.1"):
@@ -150,6 +154,27 @@ http 127.0.0.1:{LST} {{
             s.sendall(whole[i:i + 1])
             time.sleep(0.002)
         check("a frame a byte at a time", r.frame() == (0x80, 1, b"split over reads"))
+        for n in (16370, 65535, 65536, 300000, 1 << 20):
+            blob = os.urandom(n)
+            s.sendall(frame(2, blob))
+            got = r.frame()
+            check(f"binary, {n} bytes (past IN): back whole", got == (0x80, 2, blob), (got[:2], len(got[2])))
+        text = ("€a" * 30000).encode()[:65536]
+        parts = [text[i:i + 1300] for i in range(0, len(text), 1300)]
+        data = b"".join(frame(1 if i == 0 else 0, p, fin=i == len(parts) - 1) + (frame(9, b"mid") if i == 20 else b"")
+                        for i, p in enumerate(parts))
+        s.sendall(data)
+        a, b = r.frame(), r.frame()
+        check("65536 bytes of text in 1300-byte fragments, a ping among them: its pong, then the message",
+              a == (0x80, 10, b"mid") and b == (0x80, 1, text), (a, b[:2], len(b[2])))
+        big1, big2 = os.urandom(100000), os.urandom(70000)
+        data = frame(2, big1) + frame(1, b"between") + frame(2, big2) + frame(1, b"after")
+        for i in range(0, len(data), 4093):
+            s.sendall(data[i:i + 4093])
+        got = [r.frame() for _ in range(4)]
+        check("two large messages and small ones in one stream, split anyhow: each back, in order",
+              got == [(0x80, 2, big1), (0x80, 1, b"between"), (0x80, 2, big2), (0x80, 1, b"after")],
+              [(g[1], len(g[2])) for g in got])
         s.sendall(frame(10, b"unasked"))
         s.sendall(frame(1, "çã€😀".encode()))
         check("a pong: nothing; UTF-8 text with every length of sequence", r.frame() == (0x80, 1, "çã€😀".encode()))
@@ -201,7 +226,39 @@ http 127.0.0.1:{LST} {{
         broken("  UTF-8 split across fragments is fine, cut short is not: 1007",
                frame(1, b"\xe2\x82", fin=False) + frame(0, b"\xac") + frame(1, b"\xe2\x82"), 1007,
                first=(0x80, 1, "€".encode()))
-        broken("a message past what okena takes: 1009", frame(2, b"x" * 70000), 1009)
+        # (only what okena reads before it answers: the rest would meet a closed socket)
+        broken("a message past what okena takes (1 MiB): 1009", frame(2, b"x" * ((1 << 20) + 1))[:4096], 1009)
+        first = frame(2, b"x" * 600000, fin=False)
+        broken("  in fragments: 1009", first + frame(0, b"y" * 600000)[:4096], 1009)
+
+        s, st, h, _ = upgrade("/up")
+        r = Reader(s)
+        s.sendall(frame(1, b"a" * 50000) + frame(1, b"ok"))
+        a = r.frame()
+        check("an answer written in place past the room okena gave: the module leaves it", a == (0x80, 1, b"OK"),
+              (a[:2], len(a[2])))
+        s.close()
+
+        socks = []
+        for i in range(40):
+            s, st, h, _ = upgrade()
+            blob = os.urandom(70000 + i)
+            socks.append((s, Reader(s), blob, frame(2, blob)))
+        for s, r, blob, f in socks:
+            s.sendall(f[:50000])
+        for s, r, blob, f in socks:
+            s.sendall(f[50000:])
+        ok, seen = True, []
+        for s, r, blob, f in socks:
+            try:
+                got = r.frame()
+            except (EOFError, OSError) as e:
+                got = (None, None, repr(e).encode())
+            seen.append("ok" if got == (0x80, 2, blob) else (got[1], got[2][:40]))
+            ok &= got == (0x80, 2, blob) or got[1] == 8
+            s.close()
+        check("40 large messages at once on 2 workers' 32 spools each: answered (or 1009 when none is free)", ok,
+              [x for x in seen if x != "ok"])
 
         s, st, h, _ = upgrade(version="8")
         check("Sec-WebSocket-Version 8: 426, the version okena speaks", st == 426

@@ -1204,12 +1204,15 @@ upgrade (GET over HTTP/1.1, `Upgrade: websocket`, `Connection: upgrade`,
 speaks, or 400), answers 101 with its `Sec-WebSocket-Accept`, and from then
 on takes the framing: frames unmasked, fragments put together, pings answered,
 pongs dropped, the close handshake, text checked as UTF-8. The function gets
-each whole message (text or binary, up to 16 KiB) and returns the answer's
+each whole message (text or binary, up to 1 MiB) and returns the answer's
 opcode, length and bytes (written where okena said, or a pointer), or none.
-What breaks the protocol is closed with 1002, text that is not UTF-8 with
-1007, a larger message with 1009. Every frame that came whole in one read is
-answered in one write, and a WebSocket waiting for its next message holds no
-buffer. See [src/http/ws.inc](../src/http/ws.inc).
+A message larger than the connection's 16 KiB buffer is read into one of the
+worker's 32 spools and answered from there (an answer that points into the
+message is sent where it lies, with no copy). What breaks the protocol is
+closed with 1002, text that is not UTF-8 with 1007, a message past 1 MiB (or
+a large one when every spool is busy) with 1009. Every frame that came whole
+in one read is answered in one write, and a WebSocket waiting for its next
+message holds no buffer. See [src/http/ws.inc](../src/http/ws.inc).
 
 ### PHP and FastCGI
 

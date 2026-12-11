@@ -8,7 +8,7 @@
 ;   wait   /w/MS: held MS milliseconds, then "waited MS"
 ;   wsecho a WebSocket: each message back as it came (from where it is)
 ;   wsup   a WebSocket: text back in capitals, written where okena said
-;          (in place); binary not answered
+;          (in place); binary, and text past the room given, not answered
 
 okena_handler 'echo', mt_echo
 okena_handler 'json', mt_json
@@ -215,6 +215,8 @@ mt_wsup_msg:
 	xor	eax,eax
 	cmp	r8d,1
 	jne	.out				; binary: no answer
+	cmp	ecx,esi
+	ja	.out				; (past the room okena gave: none)
 	mov	r9d,ecx
 	mov	rsi,rdx
 @@:
