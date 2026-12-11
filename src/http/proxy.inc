@@ -778,7 +778,7 @@ http_next_request:
 	cmp	word [rdi],0x0A0D
 	je	.pipe_clock			; (empty lines first: the long way)
 	mov	esi,[r15+H_INLEN]
-	call	http_head_end
+	call	h1_head_end
 	test	eax,eax
 	jg	http_request
 .pipe_clock:
@@ -836,7 +836,7 @@ http_next_request:
 	test	esi,esi
 	jz	.read
 .lines_kept:
-	call	http_head_end
+	call	h1_head_end
 	cmp	eax,-1
 	je	.bad
 	test	eax,eax
@@ -6687,6 +6687,29 @@ http_grpc_mark:
 	pop	rbx
 	ret
 .grpc	db 'application/grpc'
+
+; http_head_end for a client's request (rdi = HB_IN, esi = its bytes, r15):
+; the head the session's buffer parsed last (http_parse_head's memo) when
+; the bytes start with it, whole: its length, with no looking for its end.
+; Clobbers what http_head_end does.
+h1_head_end:
+	mov	rax,[r15+H_BUF]
+	cmp	dword [rax+HB_H1P+H2P_VALID],0
+	je	http_head_end
+	mov	ecx,[rax+HB_H1P+H2P_TLEN]
+	cmp	ecx,esi
+	ja	http_head_end
+	push	rdi
+	push	rsi
+	push	rcx
+	mov	rsi,rdi
+	lea	rdi,[rax+HB_H1P+H2P_TEXT]
+	call	mem_same
+	pop	rax
+	pop	rsi
+	pop	rdi
+	jne	http_head_end
+	ret
 
 ; ------------------------------------------------------------- errors
 

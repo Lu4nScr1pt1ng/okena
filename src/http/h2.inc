@@ -199,6 +199,10 @@ H2P_TEXT	:= H2P_HM + HM_HDRS + H2P_HMAX * HF_SIZE
 H2P_TCAP	:= 512
 H2P_SIZE	:= H2P_TEXT + H2P_TCAP
 assert HB_H2P + H2P_SIZE <= HB_LOW
+; An HTTP/1.1 client's: the same, past HB_LOW (what only an HTTP/3 stream
+; uses there; HTTP/1.1 uses the HTTP/2 area for its own, HB_PIPE among them)
+HB_H1P		:= HB_LOW
+assert HB_H1P + H2P_SIZE <= 1 shl HB_SHIFT
 
 C2F_RECV	:= 1				; a receive in flight
 C2F_SEND	:= 2				; a send in flight
@@ -2719,7 +2723,23 @@ h2_hb_add:
 http_parse_head:
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
-	jz	http_parse_request
+	jnz	.stream
+	; HTTP/1.1: the last head parsed in the session's buffer (HB_H1P). A keep-alive or
+	; pipelining client sends the same head again and again; a buffer lent
+	; to several connections in turn is no matter: the same text is the
+	; same message, whoever parsed it
+	push	rbx
+	push	r12
+	push	r13
+	push	r14
+	push	rbp
+	mov	r12,rdi
+	mov	r13d,esi
+	mov	rbp,rdx
+	mov	r14,[r15+H_BUF]
+	add	r14,HB_H1P
+	jmp	.memo
+.stream:
 	test	dword [r15+H_H2F],S2F_TM
 	jz	http_parse_request
 	push	rbx
