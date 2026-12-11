@@ -22,10 +22,10 @@ files come from okena's own file server.
 
 | Port | Protocols | Profiles |
 |------|-----------|----------|
-| 8080 | HTTP/1.1 | baseline, pipelined, limited-conn, latency-10k, latency-1m, latency-500k-8cpu, async, json-comp |
-| 8081 | HTTP/1.1 + TLS (ALPN `http/1.1`) | json-tls, static-tls, 8gbit |
+| 8080 | HTTP/1.1, h2c (gRPC), WebSocket | baseline, pipelined, limited-conn, uneven-con, latency-10k, latency-1m, connections-1m, async, json-comp, unary-grpc, echo-ws, echo-ws-pipeline, echo-ws-limited |
+| 8081 | HTTP/1.1 + TLS (ALPN `http/1.1`) | json-tls, static-tls, 8gbit, connections-1m-tls |
 | 8082 | h2c (prior knowledge) | baseline-h2c, json-h2c |
-| 8443 | h2 (TCP) + h3 (QUIC) | baseline-h2, static-h2, baseline-h3, static-h3 |
+| 8443 | h2 (TCP) + h3 (QUIC) | baseline-h2, static-h2, baseline-h3, static-h3, unary-grpc-tls |
 
 ## Endpoints
 
@@ -36,6 +36,8 @@ files come from okena's own file server.
 | `POST /echo` | `handler echo`: the body okena read (Content-Length or chunked, decoded), returned from where it lies |
 | `/delay/{ms}` | `handler delay`: the request is held `ms` milliseconds on okena's timers, the worker serving others meanwhile, then answered with `ms` (`0` at once) |
 | `/spec`, `/spec/headers` | `handler spec`: the compliance route on :8080, :8082 and :8443 (GET/HEAD text, OPTIONS with `Allow`, POST echo, the request's fields) |
+| `/ws` | `handler ws_echo`: okena takes the upgrade (RFC 6455) and the framing, and the module sends every message back as it came, text or binary |
+| `benchmark.BenchmarkService/GetSum` | `handler grpc_sum`: unary gRPC, the protobuf request decoded and the answer encoded by the module, `grpc-status` sent as an HTTP/2 trailer |
 | `/pipeline` | `respond 200 "ok"` (one answer per request) |
 | `/static/*` | `files /data precompressed=br,gz`: okena's file server, files opened per request (so a changed file is served at once), the `.br` / `.gz` on disk chosen by `Accept-Encoding` |
 
