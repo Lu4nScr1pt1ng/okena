@@ -4416,6 +4416,11 @@ qc_build:
 	imul	eax,r12d,PS_SIZE
 	cmp	dword [r15+QC_PS+rax+PS_NR],0
 	je	@f
+	cmp	r12d,QL_APP			; 1-RTT: only with something new to
+	jne	.ack_it				; acknowledge. The same ACK again in each
+	cmp	dword [r15+QC_PS+rax+PS_ACKQ],0	; packet of a burst said nothing and
+	je	@f				; cost the peer its decoding, each one
+.ack_it:
 	mov	ecx,r12d
 	call	qc_ack_write			; rdi past it
 @@:
