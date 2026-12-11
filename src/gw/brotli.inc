@@ -1,5 +1,7 @@
 ; `compress br`: Brotli (RFC 7932) as the answer goes out, on compress.inc's context:
-; its window, its hash of three bytes, its LZ77 (one candidate a place).
+; its window, a hash of four bytes with one place each, its LZ77: at each place the
+; last distance and the hash's candidate, a short copy giving way to a better one a
+; byte later.
 ;
 ; Each piece is a meta-block of its own, with prefix codes made for it (Huffman
 ; from what the piece holds, at most 15 bits; described in the complex form, runs
@@ -10,17 +12,16 @@
 ; (WBITS 16), the distances at most 32 KiB, as the matcher finds them.
 ;
 ; One literal tree, one insert-and-copy tree, one distance tree a meta-block: no
-; block switches, no context modeling; NPOSTFIX and NDIRECT 0, every distance
-; given (no use of the last ones).
+; block switches, no context modeling; NPOSTFIX and NDIRECT 0; a distance that is
+; one of the last four is said by its code, the last one, with a short insert and
+; copy, by the command's symbol alone.
 
 Z_KIND		:= 44				; d: 0 gzip, 1 br, 2 zstd (compress.inc's context)
 Z_BRRING	:= 48				; 4 d: the last distances, the last first
 assert Z_BRRING + 16 <= Z_HASH
-BR_BBITS	:= 11				; the hash: 2048 buckets of 4 places (+ 1 each):
-						; 32 KiB, in the first-level cache
 BR_MAXLEN	:= 1024				; a copy, at most (as far as it is looked at)
 BR_MAXDIST	:= 65000			; WBITS 16: up to 65520 back
-BR_WAYS		:= 4				; the hash's candidates looked at
+BR_HBITS	:= 13				; the hash: 8192 places, one each (32 KiB)
 BR_LAZY		:= 16				; a match this long is taken as it is
 BR_LAZY_GAIN	:= 3				; else one a byte later that saves this many
 						; more bits is taken there
@@ -30,13 +31,13 @@ BR_HMUL		:= 0x1E35A7BD
 BR_LITBITS	:= 6				; what a literal takes, about
 BR_CMDBITS	:= 9				; an insert-and-copy symbol and its extras, about
 BR_DISTBITS	:= 3				; a given distance: its code past log2
-assert (4 shl BR_BBITS) * 4 <= 4 shl Z_HBITS
 BR_CMDS		:= H_UP_CAP / 3 + 16		; commands a piece (each copy covers 3 bytes)
 assert H_UP_CAP < 65536				; (an insert, a meta-block's MLEN: 16 bits)
 assert H_UP_CAP * 10 / 8 + 4096 <= Z_OUTCAP - Z_FRAME - 64
 
 bss
 	align 8
+	align 64
 	g_br_cmd	rq BR_CMDS		; insert | copy << 16 | distance << 32 | kind << 48
 						; (0-3 a last distance's code, 4 given) | implicit << 56
 	g_br_ncmd	dd ?
@@ -51,10 +52,12 @@ bss
 	align 16
 	g_br_ring0	rd 4			; the ring as the block found it
 	; the histograms, one after the other (cleared together)
+	align 64
 	g_br_hl		rd 256
 	g_br_hc		rd 704
 	g_br_hd		rd 64
 	; the codes, as z_put_code wants them: code reversed | bits << 16
+	align 64
 	g_br_lit	rd 256
 	g_br_cmdc	rd 704
 	g_br_dist	rd 64
@@ -65,10 +68,13 @@ bss
 	g_br_seq	rw 1024			; the lengths, as written: symbol | extra << 8
 	g_br_nseq	dd ?
 	g_bp_sym	rd 4			; the simple form: its symbols
+	align 64
 	g_bh_k		rd 704			; Huffman: counts, sorted, then depths
 	g_bh_s		rw 704			; and their symbols
 	g_bh_nc		rd 34			; how many codes of each length
 	g_bc_next	rd 16
+	align 64
+	g_br_csym	rd BR_CMDS		; each command's symbol | insert code << 10 | copy code << 16
 end bss
 
 rodata
@@ -132,7 +138,7 @@ br_block_in:
 	mov	edi,ebx
 	mov	esi,[r12+Z_ABS]
 	inc	esi
-	call	br_match			; eax = length, edx = distance, ecx = kind, r9d = score
+	call	br_fast				; eax = length, edx = distance, ecx = kind, r9d = score
 	test	eax,eax
 	jz	.literal
 	cmp	eax,BR_LAZY			; a longer one a byte later?
@@ -146,7 +152,7 @@ br_block_in:
 	push	r9
 	mov	esi,[r12+Z_ABS]
 	add	esi,2
-	call	br_match
+	call	br_fast
 	mov	r8d,r9d
 	pop	r9
 	pop	rcx
@@ -182,10 +188,12 @@ br_block_in:
 	cmp	edx,16
 	jae	.explicit
 	call	br_implicit
+	call	.keep_sym
 	inc	dword [g_br_hc+rax*4]
 	or	dword [g_br_cmd+rsi*8+4],BR_IMPLICIT
 	jmp	.counted
 .explicit:
+	call	.keep_sym
 	inc	dword [g_br_hc+rax*4]
 	mov	eax,r15d
 	cmp	eax,4
@@ -224,6 +232,20 @@ br_block_in:
 	add	ebx,r14d			; past it, at once
 	add	[r12+Z_ABS],r14d
 	jmp	.next
+; esi = a command, eax = its symbol, ecx = its insert code, edx = its copy
+; code: kept for the writing (g_br_csym). Keeps all.
+.keep_sym:
+	push	rax
+	push	rcx
+	shl	ecx,10
+	or	eax,ecx
+	mov	ecx,edx
+	shl	ecx,16
+	or	eax,ecx
+	mov	[g_br_csym+rsi*4],eax
+	pop	rcx
+	pop	rax
+	ret
 ; r15d = a place in the copy at ebx: into the hash
 .put_at:
 	lea	edi,[rbx+r15]
@@ -231,11 +253,7 @@ br_block_in:
 	lea	esi,[rsi+r15+1]
 	jmp	br_put
 .literal:
-	mov	edi,ebx
-	mov	esi,[r12+Z_ABS]
-	inc	esi
-	call	br_put
-	movzx	eax,byte [r12+Z_WIN+rbx]
+	movzx	eax,byte [r12+Z_WIN+rbx]	; (br_fast put its place in the hash)
 	inc	dword [g_br_hl+rax*4]
 	inc	dword [g_br_ins]
 	inc	ebx
@@ -253,7 +271,10 @@ br_block_in:
 	mov	dword [g_br_cmd+rsi*8+4],0
 	inc	dword [g_br_ncmd]
 	mov	edx,2				; (as written: the shortest copy)
+	push	rsi
 	call	br_cmdsym
+	pop	rsi
+	call	.keep_sym
 	inc	dword [g_br_hc+rax*4]
 @@:
 	; the stream's header, once: WBITS 16
@@ -301,19 +322,14 @@ br_block_in:
 	cmp	r13d,[g_br_ncmd]
 	jae	.cmds_done
 	mov	r8,[g_br_cmd+r13*8]
+	mov	eax,[g_br_csym+r13*4]		; its symbol, insert and copy codes (.keep_sym)
 	inc	r13d
-	movzx	eax,r8w				; the insert
-	mov	edx,r8d
-	shr	edx,16				; the copy
-	call	br_cmdsym			; eax = symbol, ecx = insert code, edx = copy code
-	bt	r8,32 + BR_IMPLICIT_BIT
-	jnc	@f
-	push	rcx
-	push	rdx
-	call	br_implicit
-	pop	rdx
-	pop	rcx
-@@:
+	mov	ecx,eax
+	shr	ecx,10
+	and	ecx,31
+	mov	edx,eax
+	shr	edx,16
+	and	eax,1023
 	push	rdx
 	push	rcx
 	mov	eax,[g_br_cmdc+rax*4]
@@ -553,167 +569,149 @@ br_implicit:
 	pop	rdx
 	ret
 
-; edi = a place in the window, esi = its absolute place + 1, r12 = the context,
-; r13d = the window's end: the best copy there, from the last distances (cheap
-; to say) and the hash's four candidates. eax = its length (0: none worth it),
-; edx = its distance, ecx = 0-3 a last distance's code or 4, r9d = the bits it
-; saves (an estimate). Changes nothing. Keeps rbx, r12-r15.
-br_match:
-	push	rbx
-	push	rbp
-	push	r12
-	push	r13
-	push	r14
-	push	r15
-	mov	r15d,r13d
-	sub	r15d,edi			; room
-	cmp	r15d,BR_MAXLEN
-	jbe	@f
-	mov	r15d,BR_MAXLEN
-@@:
-	xor	eax,eax				; the best: length, distance, kind, score
-	xor	edx,edx
-	mov	ecx,4
-	xor	r9d,r9d
-	cmp	r15d,2
-	jb	.out
-	lea	r13,[r12+Z_WIN+rdi]		; here
-	mov	ebp,esi				; absolute + 1
-	mov	r14d,edi			; how far back a copy may start
-	movzx	edi,word [r13]			; the first two bytes, to look for
-	; the last distances
-	xor	ebx,ebx
-.ring:
-	mov	r8d,[r12+Z_BRRING+rbx*4]
-	test	r8d,r8d
-	jz	.ring_next
-	cmp	r8d,r14d
-	ja	.ring_next
-	mov	rsi,r13
-	sub	rsi,r8
-	movzx	r10d,word [rsi]
-	cmp	r10d,edi
-	jne	.ring_next
-	call	.length				; r10d = the length
-	imul	r11d,r10d,BR_LITBITS
-	sub	r11d,BR_CMDBITS
-	test	ebx,ebx
-	jz	@f
-	sub	r11d,4				; (codes 1-3: a distance symbol to say)
-@@:
-	cmp	r11d,r9d
-	jle	.ring_next
-	mov	r9d,r11d
-	mov	eax,r10d
-	mov	edx,r8d
-	mov	ecx,ebx
-.ring_next:
-	inc	ebx
-	cmp	ebx,4
-	jb	.ring
-	; the hash's candidates (four bytes to hash, four alike to be one)
-	cmp	r15d,4
-	jb	.out
-	mov	r12d,[r13]			; (r12 is back from the stack at the end)
-	mov	edi,r12d
-	imul	edi,edi,BR_HMUL
-	shr	edi,32 - BR_BBITS
-	shl	edi,4
-	add	rdi,[rsp+24]			; the context (pushed r12)
-	add	rdi,Z_HASH			; the bucket
-	xor	ebx,ebx
-.cand:
-	mov	r8d,ebp
-	sub	r8d,[rdi+rbx*4]			; how far back (none: past the window)
-	jbe	.cand_next			; (a later place: not ours)
-	cmp	r8d,r14d
-	ja	.cand_next
-	cmp	r8d,BR_MAXDIST
-	ja	.cand_next
-	cmp	r8d,edx
-	je	.cand_next			; (the best already: as a last distance, cheaper)
-	mov	rsi,r13
-	sub	rsi,r8
-	cmp	r12d,[rsi]
-	jne	.cand_next
-	call	.length
-	bsr	r11d,r8d
-	add	r11d,BR_DISTBITS		; a distance code and its extra bits
-	imul	esi,r10d,BR_LITBITS
-	sub	esi,BR_CMDBITS
-	sub	esi,r11d
-	cmp	esi,r9d
-	jle	.cand_next
-	mov	r9d,esi
-	mov	eax,r10d
-	mov	edx,r8d
-	mov	ecx,4
-.cand_next:
-	inc	ebx
-	cmp	ebx,BR_WAYS
-	jb	.cand
-.out:
-	test	r9d,r9d				; worth nothing: none
-	jg	@f
-	xor	eax,eax
-	xor	r9d,r9d
-@@:
-	pop	r15
-	pop	r14
-	pop	r13
-	pop	r12
-	pop	rbp
-	pop	rbx
-	ret
-; r13 = here, rsi = there, r15d = room: r10d = how many bytes are alike.
-; Keeps all but r10, r11.
-.length:
-	xor	r10d,r10d
-.q:
-	lea	r11d,[r10+8]
-	cmp	r11d,r15d
-	ja	.b
-	mov	r11,[rsi+r10]
-	xor	r11,[r13+r10]
-	jnz	.diff
-	add	r10d,8
-	jmp	.q
-.diff:
-	tzcnt	r11,r11
-	shr	r11d,3
-	add	r10d,r11d
-	ret
-.b:
-	cmp	r10d,r15d
-	jae	.lend
-	mov	r11b,[rsi+r10]
-	cmp	r11b,[r13+r10]
-	jne	.lend
-	inc	r10d
-	jmp	.b
-.lend:
-	ret
-
 ; edi = a place in the window, esi = its absolute place + 1: into the hash
-; (four bytes there), the bucket's oldest out. Keeps all but rax, rdi.
+; (four bytes there). Keeps all but rax, rdi.
 br_put:
-	push	rdx
 	mov	eax,r13d
 	sub	eax,edi
 	cmp	eax,4
 	jb	.out
 	mov	eax,[r12+Z_WIN+rdi]
 	imul	eax,eax,BR_HMUL
-	shr	eax,32 - BR_BBITS
-	shl	eax,4
-	lea	rdi,[r12+Z_HASH+rax]
-	mov	rax,[rdi]			; places 0, 1 -> 1, 2; 2 -> 3
-	mov	edx,[rdi+8]
-	mov	[rdi+12],edx
-	mov	[rdi+4],rax
-	mov	[rdi],esi
+	shr	eax,32 - BR_HBITS
+	mov	[r12+Z_HASH+rax*4],esi
 .out:
-	pop	rdx
+	ret
+
+; The best copy at a place: the last distance (two bytes
+; alike are a copy), and the one place the hash holds for the next four
+; bytes; a distance found there that is one of the other last three is
+; said by its code. edi = a place, esi = its absolute place + 1 (which goes
+; in the hash), r12, r13d as there. eax = length (0: none), edx = distance,
+; ecx = kind, r9d = score. rax-rdx, rsi, rdi, r8-r11, r14, r15 go.
+br_fast:
+	mov	r10d,r13d
+	sub	r10d,edi			; room
+	cmp	r10d,BR_MAXLEN
+	jbe	@f
+	mov	r10d,BR_MAXLEN
+@@:
+	xor	eax,eax
+	xor	edx,edx
+	mov	ecx,4
+	xor	r9d,r9d
+	mov	r15d,esi
+	cmp	r10d,2
+	jb	.out
+	lea	r11,[r12+Z_WIN+rdi]		; here
+	; the last distance (in the window: its place no earlier than the window's)
+	mov	r14d,[r12+Z_BRRING]
+	mov	rsi,r11
+	sub	rsi,r14
+	lea	rdi,[r12+Z_WIN]
+	cmp	rsi,rdi
+	jb	.hash
+	movzx	r8d,word [r11]
+	cmp	r8w,[rsi]
+	jne	.hash
+	call	.length
+	imul	r9d,r8d,BR_LITBITS
+	sub	r9d,BR_CMDBITS
+	jg	@f
+	xor	r9d,r9d
+	jmp	.hash
+@@:
+	mov	eax,r8d
+	mov	edx,r14d
+	xor	ecx,ecx
+.hash:
+	cmp	r10d,4
+	jb	.out
+	mov	r8d,[r11]
+	imul	esi,r8d,BR_HMUL
+	shr	esi,32 - BR_HBITS
+	lea	rsi,[r12+Z_HASH+rsi*4]
+	mov	r14d,[rsi]			; the place + 1 these bytes were last at
+	mov	[rsi],r15d			; (now this one)
+	test	r14d,r14d
+	jz	.out
+	mov	edi,r15d
+	sub	edi,r14d			; how far back
+	jbe	.out
+	cmp	edi,BR_MAXDIST
+	ja	.out
+	cmp	edi,edx
+	je	.out				; (the last distance's, found above)
+	mov	rsi,r11
+	sub	rsi,rdi
+	lea	r14,[r12+Z_WIN]
+	cmp	rsi,r14
+	jb	.out
+	cmp	r8d,[rsi]
+	jne	.out
+	mov	r14d,edi
+	call	.length
+	; one of the other last distances: its code, else the distance said
+	mov	edi,1
+	cmp	r14d,[r12+Z_BRRING+4]
+	je	.ring
+	inc	edi
+	cmp	r14d,[r12+Z_BRRING+8]
+	je	.ring
+	inc	edi
+	cmp	r14d,[r12+Z_BRRING+12]
+	je	.ring
+	bsr	esi,r14d
+	add	esi,BR_DISTBITS
+	mov	edi,4
+	jmp	.scored
+.ring:
+	mov	esi,4
+.scored:
+	push	r8
+	imul	r8d,r8d,BR_LITBITS
+	sub	r8d,BR_CMDBITS
+	sub	r8d,esi
+	cmp	r8d,r9d
+	pop	rsi				; (the length)
+	jle	.out
+	mov	r9d,r8d
+	mov	eax,esi
+	mov	edx,r14d
+	mov	ecx,edi
+.out:
+	test	r9d,r9d
+	jg	@f
+	xor	eax,eax
+	xor	r9d,r9d
+@@:
+	ret
+; r11 = here, rsi = there, r10d = room: r8d = how many bytes are alike.
+.length:
+	xor	r8d,r8d
+.q:
+	lea	edi,[r8+8]
+	cmp	edi,r10d
+	ja	.b
+	mov	rdi,[rsi+r8]
+	xor	rdi,[r11+r8]
+	jnz	.diff
+	add	r8d,8
+	jmp	.q
+.diff:
+	tzcnt	rdi,rdi
+	shr	edi,3
+	add	r8d,edi
+	ret
+.b:
+	cmp	r8d,r10d
+	jae	.lend
+	mov	dil,[rsi+r8]
+	cmp	dil,[r11+r8]
+	jne	.lend
+	inc	r8d
+	jmp	.b
+.lend:
 	ret
 
 ; eax = insert, edx = copy: eax = the insert-and-copy symbol, ecx = the insert's
