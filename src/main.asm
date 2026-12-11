@@ -150,6 +150,7 @@ include 'gw/masque.inc'
 include 'gw/masquec.inc'
 include 'core/mpush.inc'
 include 'core/modules.inc'
+include 'http/migrate.inc'	; (connections handed between workers)
 include 'http/ws.inc'		; (WebSocket answered by a module)
 include 'gw/cache.inc'
 include 'gw/cachecond.inc'

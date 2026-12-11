@@ -116,6 +116,7 @@ worker_main:
 	call	bulk_pipes_init			; (after the lockdown, which says whether the
 						; ring makes normal descriptors; before seccomp)
 	call	arm_accepts
+	call	mig_worker_init			; connections from the other workers (migrate.inc)
 	call	tick_clock_init
 	call	arm_signal
 	call	addon_arm
@@ -583,6 +584,7 @@ tick_work:
 	call	accept_watch			; (io_uring: a lost wakeup)
 	call	pbuf_tick			; the provided ring's wanted size
 @@:
+	call	mig_tick			; busy connections: said, and handed over (migrate.inc)
 	mov	eax,[g_hb_slot]
 	add	rax,[g_hb]
 	inc	qword [rax]
@@ -669,8 +671,10 @@ stop_accepting:
 	cmp	dword [g_engine],ENGINE_EPOLL
 	jne	.ring
 	call	ep_stop_accepting
+	call	mig_ep_stop
 	jmp	.said
 .ring:
+	call	mig_stop
 	lea	rsi,[cancel_accept]
 	call	for_each_socket
 	call	ring_flush			; (the cancels in the kernel's hands now, not at the turn's end)

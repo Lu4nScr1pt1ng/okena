@@ -783,6 +783,8 @@ http_next_request:
 .empty:
 	mov	dword [r15+H_INLEN],0
 	mov	dword [r15+H_INOFF],0
+	call	mig_mark			; counted busy; or handed to another worker
+	jc	.gone				; (migrate.inc)
 	sess_ptr
 	cmp	dword [rax+S_PH_KIND],0
 	je	@f
@@ -847,6 +849,8 @@ http_next_request:
 	mov	esi,H_IN_CAP
 	sub	esi,[r15+H_INLEN]
 	jmp	h_recv
+.gone:
+	ret
 .pipe_flush:
 	mov	dword [r15+H_STATE],HS_PIPE_FLUSH
 	mov	rdi,[r15+H_BUF]

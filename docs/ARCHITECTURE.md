@@ -94,6 +94,20 @@ leaves its accepts unarmed until the others catch up; the least loaded never
 does, so an accept always waits somewhere. On two workers, 512 connections:
 77k → 158k requests a second, 2000: 75k → 123k.
 
+**Busy connections move.** Balanced accepts still leave a worker with the
+connections it took, and load that turns uneven later (clients that go
+quiet but stay connected, the rest busy on two workers) would keep two CPUs
+working and the others idle. Each worker counts the connections that
+finished an exchange during the last tick and says it in its heartbeat
+line; one holding over twice the mean plus 32 hands its excess to the
+workers below the mean. A plain HTTP/1.1 connection between two exchanges
+(nothing read ahead, no TLS, no HTTP/2, no upstream held) goes over a
+datagram socket of the receiving worker's, made by the supervisor before
+the fork (`SCM_RIGHTS`, with its listener and client address); the giver
+closes its own descriptor only and the receiver takes it as an accept
+(`src/http/migrate.inc`). 8 workers, 8000 connections, 256 left busy on
+two of them: 332k → 882k requests a second.
+
 **Connection steering.** A `SO_ATTACH_REUSEPORT_EBPF` program picks the
 worker whose CPU received the packet (`SO_INCOMING_CPU`/RX queue), so a
 connection's interrupts, softirq, socket and worker share one core and its

@@ -278,6 +278,7 @@ rodata
 	sc_allow filter_worker_uring, SYS_poll		; (a listening socket nobody takes from: accept_watch)
 	sc_allow filter_worker_uring, SYS_recvfrom	; bulk: reads and writes in the loop (bulk.inc)
 	sc_allow filter_worker_uring, SYS_sendto
+	sc_allow filter_worker_uring, SYS_sendmsg_	; a connection to another worker (migrate.inc)
 	sc_allow filter_worker_uring, SYS_splice		; bulk: socket -> pipe -> socket (bulk.inc)
 	sc_allow filter_worker_uring, SYS_read		; (a pipe emptied of what a closed session left)
 	sc_allow filter_worker_uring, SYS_sched_setaffinity	; (pin_workers auto: pinned under load)
@@ -315,6 +316,7 @@ rodata
 	sc_allow filter_worker_uring_u, SYS_close
 	sc_allow filter_worker_uring_u, SYS_poll		; (a listening socket nobody takes from: accept_watch)
 	sc_allow filter_worker_uring_u, SYS_sendto	; bulk (bulk.inc)
+	sc_allow filter_worker_uring_u, SYS_sendmsg_	; a connection to another worker (migrate.inc)
 	sc_allow filter_worker_uring_u, SYS_splice		; bulk: socket -> pipe -> socket (bulk.inc)
 	sc_allow filter_worker_uring_u, SYS_read		; (a pipe emptied of what a closed session left)
 	sc_allow filter_worker_uring_u, SYS_sched_setaffinity	; (pin_workers auto: pinned under load)
@@ -333,6 +335,7 @@ rodata
 	sc_allow filter_worker_epoll, SYS_epoll_pwait2
 	sc_allow filter_worker_epoll, SYS_epoll_ctl
 	sc_allow filter_worker_epoll, SYS_sendto		; (to sockets: not through the files' layer)
+	sc_allow filter_worker_epoll, SYS_sendmsg_	; a connection to another worker (migrate.inc)
 	sc_allow filter_worker_epoll, SYS_read
 	sc_allow filter_worker_epoll, SYS_accept4
 	sc_allow filter_worker_epoll, SYS_close

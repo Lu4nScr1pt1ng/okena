@@ -70,6 +70,7 @@ supervisor_main:
 	cmp	rax,-4096
 	ja	.no_signalfd
 	mov	[g_hb],rax
+	call	mig_sup_init			; workers' connections handed over (migrate.inc)
 	call	qz_init				; requests that crash workers (quarantine.inc)
 	mov	rax,[g_plan_watchdog]
 	add	rax,999999
@@ -953,6 +954,7 @@ spawn_worker:
 	mov	dword [rax+HB_READY_OFF],0	; (it says when it serves)
 	mov	dword [rax+HB_LOAD_OFF],0
 	mov	dword [rax+HB_REST_OFF],0
+	mov	dword [rax+HB_BUSY_OFF],0
 	mov	rax,[rax]
 	mov	[g_hb_seen+rbx*8],rax
 	call	monotonic_seconds

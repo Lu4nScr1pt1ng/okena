@@ -92,6 +92,7 @@ ep_main:
 	mov	[g_epfd],eax
 	call	bulk_pipes_make			; (splice for large directions; before seccomp)
 	call	ep_add_listeners
+	call	mig_worker_init			; connections from the other workers (migrate.inc)
 	call	qs_worker_init			; http3: the UDP sockets
 	call	udp_worker_init
 	call	mq_worker_init
@@ -514,6 +515,8 @@ ep_dispatch:
 	je	mq_ready
 	cmp	eax,EK_ADDON
 	je	addon_ep_ready
+	cmp	eax,EK_MIG
+	je	mig_ep_ready
 	; a session side: check the generation
 	mov	r8d,eax				; side
 	mov	r9,rsi

@@ -1340,10 +1340,14 @@ on_accept_a:
 	call	acc_again			; ready for the next ones
 @@:
 	test	r14,r14
-	js	.out
+	js	acc_adopt.out
 	imul	rcx,r12,AC_SIZE
 	mov	r13d,[g_acc+rcx+AC_SID]
 	and	r13d,SID_LISTENER		; listener
+; r14 = a client's normal descriptor, r13d = its listener, its address in
+; g_acc_addr: a session for it (a new connection, or one another worker
+; handed over, migrate.inc)
+acc_adopt:
 	mov	eax,[g_ls_active+r13*4]
 	cmp	eax,[g_ls_cap+r13*4]
 	jae	.refuse
