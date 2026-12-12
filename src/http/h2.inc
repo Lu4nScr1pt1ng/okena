@@ -1451,15 +1451,13 @@ h2_recv:
 	jnz	.out
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.out				; epoll reads on events
-	test	dword [r13+C2_FLAGS],C2F_CLIENT	; io_uring, a client's normal descriptor:
-	jnz	@f				; read as on epoll (h2_ep_event), its
-	push	rax				; multishot poll standing for the event
-	sess_ptr				; (h_poll_arm, on_h_poll)
-	test	dword [rax+S_FLAGS],SF_RAW
-	pop	rax
-	jz	@f
-	mov	dword [r15+H_EPSIDE],SIDE_CLIENT
-	jmp	h_poll_arm
+	; io_uring: the ring reads it, into its own slot (where its tables are),
+	; a read a turn done by the kernel with the others; its handshake's
+	; poll (h_poll_arm, a peek) not left armed. (Read as on epoll, on the
+	; poll's event, it took a recvfrom more each time to hear EAGAIN.)
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	@f
+	call	h_poll_disarm
 @@:
 	cmp	dword [r15+H_UTLS],0
 	jne	.sealed
