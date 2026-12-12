@@ -7098,7 +7098,12 @@ http_reason:
 ; large, what it pipelined), the socket sends a reset, and a client still sending
 ; may lose the answer with it. So the writing side is shut (the client reads the
 ; end of the answer), what comes is read and dropped until the client closes or
-; the header timeout passes. ebx = session.
+; the header timeout passes. Its receive buffer is first fixed at
+; LINGER_RCVBUF: drained as fast as it comes, the kernel would grow it towards
+; tcp_rmem's maximum, and a client that keeps sending would hold that much of
+; the box per connection in the socket's queue. ebx = session.
+LINGER_RCVBUF	:= 4096		; (the kernel doubles it)
+
 http_linger:
 	sess_ptr			; (whatever the backend side was doing is over:
 	cmp	dword [rax+S_STATE],ST_CONNECTING ; the client's events are wanted, and
@@ -7111,12 +7116,34 @@ http_linger:
 	jne	.ring
 	xor	ecx,ecx
 	call	hep_fd
+	push	rax
 	mov	edi,eax
+	mov	esi,SOL_SOCKET
+	mov	edx,SO_RCVBUF
+	lea	r10,[linger_rcvbuf]
+	mov	r8d,4
+	mov	eax,SYS_setsockopt
+	syscall
+	pop	rdi
 	mov	esi,SHUT_WR
 	mov	eax,SYS_shutdown
 	syscall
 	jmp	.armed
 .ring:
+	mov	edi,OP_S_OPT			; (not linked: an old kernel without socket
+	mov	esi,ebx				; commands still shuts the writing side)
+	call	sess_sqe
+	mov	byte [rax+SQE_OPCODE],IORING_OP_URING_CMD
+	mov	byte [rax+SQE_FLAGS],IOSQE_FIXED_FILE
+	mov	ecx,[rdx+S_CLIENT]
+	mov	[rax+SQE_FD],ecx
+	client_sqe rdx
+	mov	dword [rax+SQE_CMD_OP],SOCKET_URING_OP_SETSOCKOPT
+	mov	dword [rax+SQE_LEVEL],SOL_SOCKET
+	mov	dword [rax+SQE_OPTNAME],SO_RCVBUF
+	mov	dword [rax+SQE_OPTLEN],4
+	lea	rcx,[linger_rcvbuf]
+	mov	[rax+SQE_OPTVAL],rcx
 	; the session's own operation: io_uring runs a SHUTDOWN on a thread of io-wq,
 	; later, and finds a direct descriptor's file only then. Uncounted, the session
 	; could close first and its slot go to a new connection, which the shutdown
@@ -7134,6 +7161,11 @@ http_linger:
 	mov	edi,ebx
 	mov	esi,PH_HEAD
 	call	ph_arm
+rodata
+	align 4
+	linger_rcvbuf	dd LINGER_RCVBUF
+end rodata
+
 ; what the client sends next, into nothing
 http_linger_read:
 	h_rec

@@ -4,9 +4,11 @@ body as text/plain (a health endpoint), HEAD with its length and no body, a
 201 with type=application/json, a 204 empty, an error as before; over HTTP/1.1
 and HTTP/2 (prior knowledge, through curl); codes outside 2xx, 4xx, 5xx and a
 204 with a body refused by the checker; a client still sending a body
-okena does not read gets the answer, not a reset (the connection lingers)."""
+okena does not read gets the answer, not a reset (the connection lingers),
+with its receive buffer kept small while it does."""
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -119,6 +121,26 @@ http 127.0.0.1:{L} {{
         k.close()
         check("a body still coming after the answer: answered, no reset", d.startswith(b"HTTP/1.1 200 OK") and d.endswith(b"ok")
               and b"Connection: close" in d and not err, (d[:80], err))
+        # a head too large, the client still sending: the lingering
+        # connection's receive buffer is fixed small (drained at full speed,
+        # the kernel would grow it towards tcp_rmem's maximum, per connection)
+        if shutil.which("ss"):
+            k = socket.create_connection(("127.0.0.1", L), 5)
+            k.sendall(b"GET /healthz HTTP/1.1\r\nHost: a\r\n" + b"".join(b"X-%x: a\r\n" % i for i in range(5000)) + b"\r\n")
+            k.settimeout(3)
+            d = k.recv(4096)
+            k.setblocking(False)
+            for _ in range(8):				# what the kernel takes at once
+                try:
+                    k.send(b"x" * 65536)
+                except BlockingIOError:
+                    break
+            time.sleep(0.05)
+            ss = subprocess.run(["ss", "-tmnH", f"( sport = :{L} )"], capture_output=True, text=True).stdout
+            rb = [int(x) for x in re.findall(r"rb(\d+)", ss)]
+            k.close()
+            check("a head too large, still sending: 431, its receive buffer kept small",
+                  d.startswith(b"HTTP/1.1 431") and rb and max(rb) <= 16384, (d[:40], ss))
         if shutil.which("curl"):
             c = subprocess.run(["curl", "-s", "--http2-prior-knowledge", "-D", "-", f"http://127.0.0.1:{L}/healthz", f"http://127.0.0.1:{L}/json"],
                                capture_output=True, timeout=10)
