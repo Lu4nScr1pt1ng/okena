@@ -126,10 +126,12 @@ h_recv_raw:
 ; under way (the rest of a head, a body) goes into the buffer it holds.
 ; ebx = session, rdi = where (an offset when it holds none), esi = room.
 LEND_KEEP	:= 256		; buffers out in a worker below which a connection keeps its own
+HUR_KEEP_LOAD	:= 16		; ... in a batch of that many completions at least
 hur_recv:
 	h_rec
 	cmp	dword [g_h_peek],0
 	jne	hep_recv			; (a peek: as epoll does)
+	call	h_poll_disarm			; (the handshake's: not left armed)
 	mov	dword [r15+H_EPPEEK],0
 	mov	dword [r15+H_EPOP],1
 	mov	dword [r15+H_EPSIDE],SIDE_CLIENT
@@ -137,14 +139,19 @@ hur_recv:
 	mov	[r15+H_EPLEN],esi
 	cmp	qword [r15+H_BUF],0
 	je	hur_submit
-	; between requests: its buffer back, unless the worker has few out (a
-	; busy connection's next request soon takes one again, and the buffers
-	; that go round sixty-four connections are out of the caches when their
-	; turn comes); past LEND_KEEP, idle ones hold none
+	; between requests: its buffer back, unless the worker is loaded (this
+	; batch of completions HUR_KEEP_LOAD at least) and has few out: a busy
+	; connection's next request soon takes one again, and the buffers that
+	; go round sixty-four connections are out of the caches when their turn
+	; comes. A light load (a million connections, a request each now and
+	; then) keeps none: an idle connection holds no buffer
+	cmp	dword [g_cq_batch],HUR_KEEP_LOAD
+	jb	.back
 	mov	eax,[g_lend_hw]
 	sub	eax,[g_lend_top]
 	cmp	eax,LEND_KEEP
 	jb	hur_submit
+.back:
 	call	hep_lend_back
 ; the read of session ebx, as hur_recv left it (H_EP*)
 hur_submit:
@@ -1152,6 +1159,31 @@ h_poll_arm:
 	mov	dword [rax+SQE_OP_FLAGS],POLLIN or EPOLLRDHUP
 	mov	dword [rax+SQE_LEN],IORING_POLL_ADD_MULTI
 	pop	rcx
+	pop	rsi
+	pop	rdi
+.out:
+	ret
+
+; ebx = session: its poll (h_poll_arm, a TLS handshake's peeks) cancelled
+; when armed: the ring reads it from now on (hur_recv), and a poll left armed
+; held a request in the kernel a connection, and completed again at each of
+; its requests for nothing. Its completion says -ECANCELED (on_h_poll).
+; Keeps all but rax, rcx, rdx, r8.
+h_poll_disarm:
+	bt	qword [g_sops+rbx*8],OP_H_POLL
+	jnc	.out
+	push	rdi
+	push	rsi
+	call	ring_get_sqe
+	mov	r8,rax
+	mov	edi,OP_H_POLL
+	mov	esi,ebx
+	call	sess_user_data			; what it was armed as
+	mov	byte [r8+SQE_OPCODE],IORING_OP_ASYNC_CANCEL
+	mov	[r8+SQE_ADDR],rax
+	mov	dword [r8+SQE_OP_FLAGS],0
+	mov	rax,OP_IGNORE shl 56
+	mov	[r8+SQE_USER_DATA],rax
 	pop	rsi
 	pop	rdi
 .out:
