@@ -1010,6 +1010,11 @@ hep_lend_back:
 	jnz	.out
 	cmp	dword [r15+H_UTLS],0
 	jne	.tls
+	sess_ptr			; (TLS with the kernel's records, 1.2 among them:
+	mov	eax,[rax+S_LST]			; its state stays where it is)
+	imul	rax,rax,LS_SIZE
+	cmp	dword [g_listeners+rax+LS_TLS],0
+	jne	.out
 	mov	rdi,[r15+H_BUF]
 	call	lend_put
 	jnc	.out

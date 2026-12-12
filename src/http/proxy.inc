@@ -305,7 +305,8 @@ http_worker_init:
 ; out, so the few a worker needs at once stay in its caches, and an idle
 ; connection costs its records only, whatever how many are held (a million
 ; connections: no page each). One that turns into something that keeps state
-; in its own slot (HTTP/2) moves there (lend_unlend); TLS never borrows.
+; in its own slot (HTTP/2) moves there (lend_unlend); TLS borrows only where
+; it can only be HTTP/1.1 with its records here (http_start).
 
 ; rax = a lent buffer, its exchange state reset. Keeps everything but rax,
 ; rcx, rdx.
@@ -377,14 +378,19 @@ lend_acquire:
 	ret
 
 ; A TLS 1.3 session between requests keeps only what its records need (the
-; keys, sequence numbers and AEAD contexts, the traffic secrets for a
-; KeyUpdate, who a client certificate said) here, not its buffers' page.
-TLSC_A		:= TS_HRR_SHA			; TS[0, TS_HRR_SHA): keys, IVs, sequences, AEADs
+; keys and IVs, the sequence numbers, its suite; the traffic secrets for a
+; KeyUpdate, who a client certificate said) here, not its buffers' page. The
+; AEAD contexts made from the keys (round keys, the powers of H: 800 bytes)
+; are made again when it takes a buffer (tls_records: a few hundred cycles),
+; not kept: a million TLS connections between requests, 0.8 GB less.
+TLSC_A0		:= TS_RX_KEY			; TS[TS_RX_KEY, TS_RX_GCM): keys, IVs, sequences,
+TLSC_A		:= TS_RX_GCM - TS_RX_KEY	; flags, suite, key length
 TLSC_B		:= MTLS_NAME_MAX + 8		; TS_PEERL, TS_PEER
 TLSC_C		:= 96				; TS_RXSEC, TS_TXSEC
 TLSC_SIZE		:= (TLSC_A + TLSC_B + TLSC_C + 63) and not 63
 assert TS_TXSEC = TS_RXSEC + 48
 assert TS_PEER = TS_PEERL + 4
+assert TS_TX_KEY > TS_RX_KEY & TS_KEYLEN < TS_RX_GCM & TS_FLAGS < TS_RX_GCM & TS_TX_SEQ < TS_RX_GCM
 
 ; ebx = session: rax = its compact TLS state. Keeps all but rax.
 tlsc_ptr:
@@ -393,19 +399,31 @@ tlsc_ptr:
 	add	rax,[g_tlsc_base]
 	ret
 
-; rsi = compact state, rdi = a TS: copied into it. Keeps rbx, r8-r15.
+; rsi = compact state, rdi = a TS: copied into it, its AEAD contexts made.
+; Keeps rbx, r8-r15.
 tlsc_copy:
+	push	r8
+	push	r9
+	push	r10
+	push	r11
 	push	rdi
+	add	rdi,TLSC_A0
 	mov	ecx,TLSC_A
 	rep	movsb
 	mov	rdi,[rsp]
 	add	rdi,TS_PEERL
 	mov	ecx,TLSC_B
 	rep	movsb
-	pop	rdi
+	mov	rdi,[rsp]
 	add	rdi,TS_RXSEC
 	mov	ecx,TLSC_C
 	rep	movsb
+	pop	rdi
+	call	tls_records
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
 	ret
 
 ; rdi = a TS: copied into session ebx's compact state. Keeps rbx, r8-r15.
@@ -414,6 +432,7 @@ tlsc_save:
 	call	tlsc_ptr
 	mov	rdi,rax
 	push	rsi
+	add	rsi,TLSC_A0
 	mov	ecx,TLSC_A
 	rep	movsb
 	mov	rsi,[rsp]
@@ -652,8 +671,24 @@ http_start:
 	h_rec
 	test	rax,rax
 	jz	http_next_request
-	call	lend_unlend			; HTTPS: its own slot (the keys stay there),
-	jmp	http_tls_start			; the handshake first
+	; HTTPS, the handshake first. A connection that can only be HTTP/1.1 with
+	; its records here runs it in a lent buffer, which goes back between
+	; requests with the record state kept apart (hep_lend_back): its own slot
+	; is never touched (a million such connections: no page, nor the page
+	; tables a page in each slot needs). HTTP/2 and kTLS keep their state in
+	; their own slot: there from the start.
+	cmp	qword [g_lend_base],0
+	je	.own
+	sess_ptr
+	mov	eax,[rax+S_LST]
+	imul	rax,rax,LS_SIZE
+	test	dword [g_listeners+rax+LS_FLAGS],LSF_H2 or LSF_KTLS
+	jnz	.own
+	call	lend_acquire
+	jmp	http_tls_start
+.own:
+	call	lend_unlend
+	jmp	http_tls_start
 
 ; r14 = a field whose name is not in hnames: CF when it is one a client may
 ; not send (h_fields, .untrusted): x-forwarded-* (whatever follows), x-host,
