@@ -76,7 +76,7 @@ h_recv_raw:
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_RAW
 	pop	rax
-	jnz	hep_recv
+	jnz	hur_recv
 .ring:
 	test	ecx,ecx				; remember an upstream recv, for a kTLS drain retry
 	jz	@f
@@ -115,6 +115,147 @@ h_recv_raw:
 @@:
 	mov	dword [g_h_peek],0
 	jmp	h_sqe_fd
+
+; io_uring, an HTTP/1 client (plain, or its TLS records) read in the ring.
+; Between requests it holds no buffer (as on epoll: hep_lend_back) and its
+; read takes one of the ring's provided buffers (group 0, 16 KiB: a head's
+; most) when the bytes come; the completion copies them into a lent buffer
+; and gives that one back. So the reads of a turn are done by the kernel
+; in one go, with the turn's sends, and not one system call each (a poll's
+; event, then a recvfrom), and an idle connection costs no buffer. A read
+; under way (the rest of a head, a body) goes into the buffer it holds.
+; ebx = session, rdi = where (an offset when it holds none), esi = room.
+LEND_KEEP	:= 256		; buffers out in a worker below which a connection keeps its own
+hur_recv:
+	h_rec
+	cmp	dword [g_h_peek],0
+	jne	hep_recv			; (a peek: as epoll does)
+	mov	dword [r15+H_EPPEEK],0
+	mov	dword [r15+H_EPOP],1
+	mov	dword [r15+H_EPSIDE],SIDE_CLIENT
+	mov	[r15+H_EPBUF],rdi
+	mov	[r15+H_EPLEN],esi
+	cmp	qword [r15+H_BUF],0
+	je	hur_submit
+	; between requests: its buffer back, unless the worker has few out (a
+	; busy connection's next request soon takes one again, and the buffers
+	; that go round sixty-four connections are out of the caches when their
+	; turn comes); past LEND_KEEP, idle ones hold none
+	mov	eax,[g_lend_hw]
+	sub	eax,[g_lend_top]
+	cmp	eax,LEND_KEEP
+	jb	hur_submit
+	call	hep_lend_back
+; the read of session ebx, as hur_recv left it (H_EP*)
+hur_submit:
+	h_rec
+	cmp	qword [r15+H_BUF],0
+	jne	.held
+	mov	edi,OP_H_RECV_B
+	mov	esi,ebx
+	call	sess_sqe			; rax = SQE, rdx = the session
+	mov	byte [rax+SQE_OPCODE],IORING_OP_RECV
+	mov	qword [rax+SQE_ADDR],0
+	h_rec
+	mov	ecx,[r15+H_EPLEN]
+	cmp	ecx,BUF_SIZE
+	jbe	@f
+	mov	ecx,BUF_SIZE
+@@:
+	mov	[rax+SQE_LEN],ecx
+	mov	dword [rax+SQE_OP_FLAGS],0
+	mov	word [rax+SQE_BUF_GROUP],0
+	cmp	byte [g_h_pf],0			; (after an answer: the next request is
+	je	@f				; rarely there yet, the poll first)
+	mov	byte [g_h_pf],0
+	mov	word [rax+SQE_IOPRIO],IORING_RECVSEND_POLL_FIRST
+@@:
+	xor	ecx,ecx
+	call	h_sqe_fd
+	or	byte [rax+SQE_FLAGS],IOSQE_BUFFER_SELECT
+	ret
+.held:
+	; a buffer kept (a request under way, kTLS records): into it
+	mov	dword [r15+H_EPOP],0
+	mov	rdi,[r15+H_EPBUF]
+	mov	esi,[r15+H_EPLEN]
+	xor	ecx,ecx
+	jmp	h_recv_raw.ring
+
+; its completion: r14 = bytes or -errno, r15d = the CQE's flags (the buffer)
+on_h_recv_b:
+	pbuf_taken
+	mov	r13d,r15d
+	mov	[g_cur_sess],ebx		; (for quarantine.inc, should it crash)
+	call	sess_complete
+	jc	.drop
+	cmp	dword [rax+S_STATE],ST_CLOSING
+	je	.closing
+	h_rec
+	cmp	r14,-ENOBUFS
+	je	.no_buffer
+	cmp	qword [r15+H_BUF],0		; its bytes came: a buffer for them
+	jne	@f				; (its TLS record state back in it)
+	call	lend_acquire
+@@:
+	test	r14,r14
+	jle	.deliver
+	test	r13d,IORING_CQE_F_BUFFER
+	jz	.deliver
+	call	.dest
+	mov	esi,r13d
+	shr	esi,IORING_CQE_BUFFER_SHIFT
+	push	rsi
+	sub	esi,[g_pbg+PG_BID0]
+	mov	ecx,[g_pbg+PG_SHIFT]
+	shl	rsi,cl
+	add	rsi,[g_pbg+PG_BASE]
+	mov	rcx,r14
+	rep	movsb
+	pop	rdi
+	push	rbx
+	call	buf_release
+	pop	rbx
+.deliver:
+	h_rec
+	mov	dword [r15+H_EPOP],0
+	mov	rax,r14
+	mov	edx,1
+	xor	ecx,ecx
+	jmp	hep_queue
+.no_buffer:
+	; the ring's buffers all out: more in it, else a lent buffer of its own
+	lea	r9,[g_pbg]
+	call	pbuf_grow
+	jnc	hur_submit
+	h_rec
+	cmp	qword [r15+H_BUF],0
+	jne	@f
+	call	lend_acquire
+@@:
+	call	.dest
+	mov	[r15+H_EPBUF],rdi
+	jmp	hur_submit
+; rdi = where the bytes go in its buffer (as hep_event: TLS records in their
+; area, the plaintext's place kept). r15 = its record.
+.dest:
+	mov	rax,[r15+H_BUF]
+	mov	ecx,[r15+H_INLEN]
+	lea	rdi,[rax+rcx+HB_IN]
+	cmp	dword [r15+H_UTLS],0
+	je	@f
+	mov	[r15+H_UDST],rdi
+	mov	ecx,[r15+H_RXC]
+	lea	rdi,[rax+rcx+HB_RXC]
+@@:
+	ret
+.closing:
+	call	.drop
+	mov	edi,ebx
+	jmp	session_maybe_free
+.drop:
+	mov	r15d,r13d
+	jmp	release_cqe_buffer
 
 ; ebx = session, ecx = side, rdi = bytes, esi = length.
 h_send:
