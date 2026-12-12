@@ -6,7 +6,12 @@
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_plan_cdnl	dq ?			; the name, 0 none
+end hot
+bss
 	g_plan_cdnll	dd ?
 	g_plan_cdnmax	dd ?
 end bss

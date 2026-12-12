@@ -76,25 +76,85 @@ MH_NAME		:= 16
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_mod_act	dq ?			; the route's action, this request
+end hot
+bss
+end bss
+hot
+	align 8
 	g_mod_bptr	dq ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_mod_blen	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_mod_used	dd ?			; the body's bytes as they came (framing too)
+end hot
+bss
 	g_mod_out	rb MOD_OUT_CAP + 64
 	align 64
 	g_mod_scr	rb H_OUT_CAP			; an HTTP/2 stream's answer: head room, body
+end bss
+hot
+	align 8
 	g_mod_base	dq ?			; where this call's body goes (OUT or g_mod_scr)
+end hot
+bss
 	g_mod_head	rb MOD_HEAD_CAP
+end bss
+hot
+	align 4
 	g_mod_src	dd ?			; the body: 1 after the head, 2 in a buffer
+end hot
+bss
 	g_mod_bidx	dd ?
+end bss
+hot
+	align 4
 	g_mod_resumed	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_mod_xhlen	dd ?
+end hot
+bss
+end bss
+hot
+	align 8
 	g_mod_xh	dq ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_mod_trlen	dd ?
+end hot
+bss
+end bss
+hot
+	align 8
 	g_mod_tr	dq ?
+end hot
+bss
 	g_mod_ck	rb CK_SIZE		; a chunked body's decoder
 	g_mod_bbase	dq ?			; MOD_BUFS of MOD_BODY_MAX, 0 none
+end bss
+hot
+	align 8
 	g_mod_sess	dq ?			; per session: its buffer + 1 (d), the exchange it held (d)
+end hot
+bss
 	g_mod_bown	rd MOD_BUFS		; a buffer's session + 1, 0 free
 	g_mod_bgen	rd MOD_BUFS		; and that session's generation
 	g_mod_bfill	rd MOD_BUFS		; bytes in it

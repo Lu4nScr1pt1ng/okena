@@ -25,7 +25,12 @@ bss
 	g_hb_seen	rq MAX_WORKERS		; heartbeat at the last check
 	g_hb_stale	rd MAX_WORKERS		; checks without progress
 	g_hb_last	dq ?			; ms of the last check
+end bss
+hot
+	align 8
 	g_hb		dq ?			; shared page: one cache line per worker
+end hot
+bss
 	g_watchdog_s	dd ?
 	g_lfd		rd MAX_LISTENERS * MAX_WORKERS	; [listener * MAX_WORKERS + socket]
 	g_lsocks	rd MAX_LISTENERS		; sockets of each listener

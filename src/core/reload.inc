@@ -19,8 +19,18 @@ MAX_OLD		:= MAX_WORKERS * 4
 
 bss
 	align 8
+end bss
+hot
+	align 4
 	g_gen		dd ?		; worker generation
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hb_slot	dd ?		; this worker's heartbeat line
+end hot
+bss
 	g_reloading	dd ?		; listener errors are reported, not fatal
 	g_old_count	dd ?
 	g_old_pid	rd MAX_OLD

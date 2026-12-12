@@ -172,19 +172,64 @@ SIDE_UP		:= 1
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_http_base	dq ?		; the states
+end hot
+bss
+end bss
+hot
+	align 8
 	g_hbuf_base	dq ?		; the buffers
+end hot
+bss
 	g_hr_base	dq ?		; freed sessions whose buffers go back (hbuf_tick)
 	g_hr_cap	dd ?
 	g_hr_head	dd ?
 	g_hr_tail	dd ?
+end bss
+hot
+	align 8
 	g_lend_base	dq ?		; epoll: buffers lent to plain HTTP/1 clients (lend_get)
+end hot
+bss
+end bss
+hot
+	align 8
 	g_lend_stk	dq ?		; the free ones' indexes, a stack (the last given back
+end hot
+bss
+end bss
+hot
+	align 4
 	g_lend_top	dd ?		; is the next lent: its pages are warm)
+end hot
+bss
+end bss
+hot
+	align 4
 	g_lend_hw	dd ?		; indexes ever lent: [0, hw)
+end hot
+bss
+end bss
+hot
+	align 4
 	g_lend_low	dd ?		; the stack's lowest top this tick
+end hot
+bss
+end bss
+hot
+	align 4
 	g_lend_cold	dd ?		; entries below this given back to the kernel
+end hot
+bss
+end bss
+hot
+	align 8
 	g_tlsc_base	dq ?		; TLS 1.3 sessions' record state while they hold
+end hot
+bss
 					; no buffer (TLSC_SIZE each: tlsc_save, tlsc_load)
 	g_hm:		rb HM_SIZE		; the message being parsed
 end bss
@@ -984,10 +1029,20 @@ FD_SESS		:= 8				; d
 FD_GEN		:= 12				; d
 FD_SIZE		:= 16
 bss
+end bss
+hot
+	align 4
 	g_fd_n		dd ?
+end hot
+bss
 	align 8
 	g_fd_armed	dq ?			; µs the io_uring timer wakes us, 0 none
+end bss
+hot
+	align 8
 	g_fd_next	dq ?			; µs the earliest is due, 0 none
+end hot
+bss
 	g_fd_ts		rq 2
 	g_fd:		rb FD_MAX * FD_SIZE
 end bss
@@ -1213,7 +1268,7 @@ http_request:
 .h1:
 	push	rax
 	mov	edi,ebx
-	call	ph_disarm			; the head is all here
+	call	ph_rest				; the head is all here
 	h_rec
 	mov	esi,[rsp]
 	mov	[r15+H_HEADN],esi		; what a crash from here on is put down to
@@ -1974,11 +2029,36 @@ http_route_on:
 
 bss
 	align 32
+end bss
+hot
+	align 8
 	g_rm_path	rb 64			; http_route_on: the last path looked up,
+end hot
+bss
+end bss
+hot
+	align 4
 	g_rm_len	dd ?			; its length (0: none: a path has its '/'),
+end hot
+bss
+end bss
+hot
+	align 4
 	g_rm_first	dd ?			; route set, method bit
+end hot
+bss
+end bss
+hot
+	align 4
 	g_rm_method	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_rm_route	dd ?			; and what it found
+end hot
+bss
 end bss
 
 ; In http_route_on: the first route of the set whose regex (~) matches the
@@ -2371,10 +2451,25 @@ PFX_MAX		:= 256
 bss
 	g_pfx_hash	rd PFX_MAX
 	g_pfx_len	rd PFX_MAX
+end bss
+hot
+	align 4
 	g_npath_len	dd ?
+end hot
+bss
 	g_npath		rb H_IN_CAP
+end bss
+hot
+	align 4
 	g_rset_first	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_rset_count	dd ?
+end hot
+bss
 end bss
 
 ; The route set for g_hm's Host on listener r12: an exact host name,
@@ -5752,11 +5847,6 @@ ph_list:
 ; edi = session, esi = PH_*: start that clock now. The response clock of a
 ; request whose route says `timeout try=` is on its class's list.
 ph_arm:
-	push	rsi
-	push	rdi
-	call	ph_disarm
-	pop	rdi
-	pop	rsi
 	cmp	esi,PH_RESPONSE
 	jne	.kind
 	mov	eax,edi
@@ -5783,6 +5873,36 @@ ph_arm:
 	mov	ecx,dword [g_now_ms]
 	mov	[rax+S_PH_AT],ecx
 	call	ph_list
+	; still on that list (a clock stopped by ph_rest, or running): it stays
+	; where it is, its start moved on; one that is not the newest there is
+	; marked, and the expiry sends it to the end when it comes to it
+	mov	edx,[g_ph_in+rdi*4]
+	test	edx,edx
+	jz	ph_link
+	and	edx,not PH_IN_LATE
+	dec	edx
+	cmp	edx,ecx
+	jne	.other
+	cmp	dword [rax+S_PH_NEXT],NIL
+	je	.in_place
+	or	dword [g_ph_in+rdi*4],PH_IN_LATE
+.in_place:
+	ret
+.other:
+	push	rcx
+	push	rsi
+	push	rdi
+	call	ph_unlink
+	pop	rdi
+	pop	rsi
+	pop	rcx
+	mov	eax,edi
+	shl	rax,S_SHIFT
+	add	rax,[g_sess_base]
+; session edi (rax its record) onto list ecx, as its newest
+ph_link:
+	lea	edx,[rcx+1]
+	mov	[g_ph_in+rdi*4],edx
 	mov	edx,[g_ph_tail+rcx*4]
 	mov	[rax+S_PH_PREV],edx
 	mov	dword [rax+S_PH_NEXT],NIL
@@ -5859,7 +5979,12 @@ ph_list_ms:
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_ph_due	dq ?			; g_now_ms a clock that is not whole seconds runs out, 0 none
+end hot
+bss
 end bss
 
 ; Every turn of the loop (both engines): clocks of a fraction of a second
@@ -5874,16 +5999,21 @@ ph_fine:
 .none:
 	ret
 
-; edi = session: stop its clock, if one runs.
+; edi = session: its clock stopped, and off its list (a session closing or
+; becoming something else). Keeps rdi.
 ph_disarm:
 	mov	eax,edi
 	shl	rax,S_SHIFT
 	add	rax,[g_sess_base]
-	mov	esi,[rax+S_PH_KIND]
-	test	esi,esi
-	jz	.none
 	mov	dword [rax+S_PH_KIND],0
-	call	ph_list
+; (the same, rax = its record)
+ph_unlink:
+	mov	ecx,[g_ph_in+rdi*4]
+	test	ecx,ecx
+	jz	.none
+	mov	dword [g_ph_in+rdi*4],0
+	and	ecx,not PH_IN_LATE
+	dec	ecx
 	mov	edx,[rax+S_PH_PREV]
 	mov	r8d,[rax+S_PH_NEXT]
 	cmp	edx,NIL
@@ -5907,6 +6037,25 @@ ph_disarm:
 	mov	[g_ph_tail+rcx*4],edx
 .none:
 	ret
+
+; edi = session: its clock stopped, the session left on its list (the
+; request's head came; the next one's clock starts on the same list when it
+; is answered, ph_arm, and a session that stays there writes no other's
+; record). The expiry passes over it, or takes it off.
+ph_rest:
+	mov	eax,edi
+	shl	rax,S_SHIFT
+	add	rax,[g_sess_base]
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S or SF_MIR
+	jnz	ph_disarm			; (a stream's slot goes its own way: off now)
+	mov	dword [rax+S_PH_KIND],0
+	ret
+
+PH_IN_LATE	:= 0x80000000		; g_ph_in: its start moved on in place
+bss
+	align 4
+	g_ph_in		rd 1 shl 20	; a session's: the list it is on + 1, 0 none
+end bss
 
 ; Tick (and ph_fine): answer the sessions whose clock ran out.
 ph_expire:
@@ -5938,11 +6087,27 @@ ph_expire:
 	cmp	ebx,NIL
 	je	.next_kind
 	sess_ptr
+	mov	edi,ebx
+	cmp	dword [rax+S_PH_KIND],0
+	jne	@f
+	call	ph_unlink			; stopped (ph_rest): off now
+	jmp	.oldest
+@@:
 	mov	ecx,dword [g_now_ms]
 	sub	ecx,[rax+S_PH_AT]
 	cmp	ecx,r13d
-	jbe	.not_yet			; never early
+	ja	@f
+	test	dword [g_ph_in+rbx*4],PH_IN_LATE
+	jz	.not_yet			; never early
+	lea	ecx,[r12*4+r14-1]		; started again in place: to the end
+	push	rcx
+	call	ph_unlink
+	pop	rcx
 	mov	edi,ebx
+	sess_ptr
+	call	ph_link
+	jmp	.oldest
+@@:
 	call	ph_disarm
 	push	r12
 	push	r13
@@ -5977,11 +6142,27 @@ ph_expire:
 	cmp	ebx,NIL
 	je	.class_next
 	sess_ptr
+	mov	edi,ebx
+	cmp	dword [rax+S_PH_KIND],0
+	jne	@f
+	call	ph_unlink			; stopped (ph_rest): off now
+	jmp	.class_oldest
+@@:
 	mov	ecx,dword [g_now_ms]
 	sub	ecx,[rax+S_PH_AT]
 	cmp	ecx,r13d
-	jbe	.class_not_yet			; never early
+	ja	@f
+	test	dword [g_ph_in+rbx*4],PH_IN_LATE
+	jz	.class_not_yet			; never early
+	lea	ecx,[r12+PH_CLASSES]		; started again in place: to the end
+	push	rcx
+	call	ph_unlink
+	pop	rcx
 	mov	edi,ebx
+	sess_ptr
+	call	ph_link
+	jmp	.class_oldest
+@@:
 	call	ph_disarm
 	push	r12
 	push	r13
@@ -6975,7 +7156,12 @@ bss
 	align 8
 	g_date_line	rb 40
 	g_date_saw	dd ?			; the head being copied has one
+end bss
+hot
+	align 4
 	g_plan_date_off	dd ?			; `date off`: none written
+end hot
+bss
 end bss
 
 ; at rdi (40 bytes of room), rdi after it; rdx. Nothing under `date off`

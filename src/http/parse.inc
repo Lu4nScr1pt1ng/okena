@@ -1496,5 +1496,10 @@ hf_valid_host:
 bss
 	align 16
 	g_vhost		rb 32			; hf_valid_host: the last valid Host
+end bss
+hot
+	align 4
 	g_vhost_len	dd ?
+end hot
+bss
 end bss

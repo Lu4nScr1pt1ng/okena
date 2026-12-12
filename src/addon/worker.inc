@@ -115,12 +115,27 @@ end rodata
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_ad_side	dq ?			; the side table, 0 when the plan has no addons
+end hot
+bss
 	g_ad_ri		dd ?			; this worker's slot (its rings, its eventfd)
 	g_ad_wfd	dd ?			; that eventfd
 	g_ad_pid	dd ?
+end bss
+hot
+	align 4
 	g_ad_any	dd ?			; calls may be waiting: look at the answers
+end hot
+bss
+end bss
+hot
+	align 4
 	g_ad_posted	dd ?			; calls posted since the loop last slept
+end hot
+bss
 	g_rw_head	dq ?			; ad_rebuild: the head, its length, what follows,
 	g_rw_hlen	dd ?			; the room from the head on, whether the target
 	g_rw_tail	dd ?			; may change

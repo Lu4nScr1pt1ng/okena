@@ -29,9 +29,19 @@ bss
 	align 8
 	g_hs_budget_tsc	dq ?		; 0 = no budget
 	g_hs_wait_tsc	dq ?
+end bss
+hot
+	align 8
 	g_hs_spent	dq ?		; TSC spent on hellos this iteration
+end hot
+bss
 	g_hs_head	dd ?
+end bss
+hot
+	align 4
 	g_hs_count	dd ?
+end hot
+bss
 	align 16
 	g_hs_queue:	rb HSQ_CAP shl HSQ_SHIFT
 end bss

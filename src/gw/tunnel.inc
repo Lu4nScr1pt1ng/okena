@@ -75,7 +75,12 @@ bss
 	g_tun_base	dq ?			; a worker's: per session (TUS_*)
 	g_tun_auth	dq ?			; this pass: the CONNECT's target
 	g_tun_alen	dd ?
+end bss
+hot
+	align 4
 	g_hm_conn	dd ?			; this pass's request is a CONNECT
+end hot
+bss
 	g_tun_ent	dq ?			; tun_request: the route's tunnel
 	g_tun_key:	rb 32
 	g_tun_ad:	rb AD_SIZE

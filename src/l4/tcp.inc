@@ -213,11 +213,26 @@ bss
 	g_acc_armed	rb MAX_LISTENERS * MAX_WORKERS	; accepts in the kernel, a socket
 	g_acc_cur	dd ?		; the slot that just completed (acc_slot_again)
 	g_acc_addr:	rb 28
+end bss
+hot
+	align 4
 	g_sessions	dd ?		; slots per worker
+end hot
+bss
 	g_sess_hwm	dd ?		; slots ever used (memory follows load)
 	g_sess_free	dd ?		; free list head
+end bss
+hot
+	align 4
 	g_active	dd ?		; sessions not free
+end hot
+bss
+end bss
+hot
+	align 8
 	g_sess_base	dq ?
+end hot
+bss
 	g_buf_base	dq ?
 	g_bufl_base	dq ?
 	align 8
@@ -229,9 +244,19 @@ bss
 	g_uptls_ok	rb 1 shl 20	; a tcp session's upstream TLS is up (set at connect: 0)
 	align 8
 	g_sops		rq 1 shl 20	; a session's ops in flight, a bit each (sess_sqe)
+end bss
+hot
+	align 4
 	g_waitq_c_head	dd ?
+end hot
+bss
 	g_waitq_c_tail	dd ?
+end bss
+hot
+	align 4
 	g_waitq_u_head	dd ?
+end hot
+bss
 	g_waitq_u_tail	dd ?
 	g_rand		dq ?
 	g_ls_active	rd MAX_LISTENERS
@@ -1639,14 +1664,19 @@ idle_remove:
 	mov	[g_ls_tail+rcx*4],edx
 	ret
 
-; edi = session: activity now; move it to the end of its list. A true
-; LRU (not once per second): pressure closes the least recently used,
-; and within a second that order still has to be right.
+; edi = session: activity now; move it to the end of its list, once a
+; second. The list stays in the order of the seconds of last activity, which
+; is all expiry and eviction read (eviction takes none active in this second
+; or the last): touched again in the same second, it is among this second's
+; already, and its neighbours' records (other connections', cold) are not
+; written at every request.
 idle_touch:
 	mov	eax,edi
 	shl	rax,S_SHIFT
 	add	rax,[g_sess_base]
 	mov	ecx,[g_tick]
+	cmp	[rax+S_LAST],ecx
+	je	.done				; this second's already
 	mov	[rax+S_LAST],ecx
 	cmp	dword [rax+S_NEXT],NIL
 	je	.done				; already the newest
@@ -1663,7 +1693,7 @@ idle_touch:
 ; It is also the overload manager for connections. A listener holding
 ; 90% of its connections is under pressure: its idle timeout drops to at
 ; most PRESSURE_IDLE seconds. At 95%, the sessions idle the longest (at
-; least a second) are closed until it is back to 90%, so new clients get
+; least two seconds) are closed until it is back to 90%, so new clients get
 ; room instead of being refused while idle ones sit on it. Each episode
 ; is logged once; closures are counted (okena_listener_evicted_total).
 PRESSURE_IDLE	:= 10
@@ -1753,8 +1783,10 @@ idle_expire:
 	ja	.close				; never early: a tick may be a second late, not early
 	cmp	dword [g_evicting],0
 	je	.next
-	test	ecx,ecx
-	jz	.next				; active this second: keep it
+	cmp	ecx,1
+	jbe	.next				; active this second or the last: keep it
+						; (the list is in the order of seconds; within
+						; one, idle_touch does not move again)
 	mov	eax,[g_ls_active+r12*4]
 	sub	eax,[g_evicted_now]
 	cmp	eax,r14d

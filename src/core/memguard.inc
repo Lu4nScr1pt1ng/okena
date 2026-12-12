@@ -30,7 +30,12 @@ MG_LOOK_MS	:= 100			; and at least this often
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_mg_hi		dq ?		; bytes, 0: no limit
+end hot
+bss
 	g_mg_lo		dq ?
 	g_mg_fd		dd ?		; memory.current, open (the workers inherit it)
 	g_mg_tight	dd ?

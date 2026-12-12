@@ -12,7 +12,15 @@ virtual at RODATA.base
 	RODATA.buffer::
 end virtual
 
+; State a request or a turn of the loop reads (flags, list heads, counters,
+; the clock: scalars of every file) goes in "hot ... end hot": collected at the
+; start of the state, together, so that a request takes a few cache lines for
+; it and not one each (scattered among tables, a request touched sixty).
 virtual at BSS.base
+	HOT.buffer::
+end virtual
+
+virtual at BSS.base + HOT.room
 	BSS.buffer::
 end virtual
 
@@ -32,6 +40,14 @@ macro end?.bss?
 	end virtual
 end macro
 
+macro hot?
+	virtual HOT.buffer
+end macro
+
+macro end?.hot?
+	end virtual
+end macro
+
 macro rodata_emit
 	align 64
 	RODATA.base:
@@ -45,16 +61,19 @@ end macro
 ; it there itself, as its first act (main.asm), so that it is reserved address
 ; space (MAP_NORESERVE) and not memory the kernel accounts for at exec.
 macro bss_emit
+	virtual HOT.buffer
+		HOT.room := ($-$$ + 63) and not 63
+	end virtual
 	if defined BSS_FIXED
 		BSS.base := BSS_FIXED
 		virtual BSS.buffer
-			BSS.size = $-$$
+			BSS.size = $-BSS.base
 		end virtual
 	else
 		align 4096
 		BSS.base:
 		virtual BSS.buffer
-			BSS.size = $-$$
+			BSS.size = $-BSS.base
 		end virtual
 		rb BSS.size
 	end if

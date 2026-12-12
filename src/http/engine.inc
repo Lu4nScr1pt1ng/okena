@@ -757,18 +757,68 @@ H_RGEN		:= 180		; d: generation when queued
 assert H_RCK + CK_SIZE <= H_EPOP
 
 bss
+end bss
+hot
+	align 4
 	g_hready_head	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hready_tail	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hsd_head	dd ?			; hep_send while g_hs_defer: answers to write at
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hsd_tail	dd ?			; the phase's end (hep_flush), NIL = none
+end hot
+bss
+end bss
+hot
+	align 1
 	g_hs_defer	db ?
+end hot
+bss
 	align 8
 	g_hs_link	rq 1 shl 20		; a session's: d next, d generation
+end bss
+hot
+	align 4
 	g_hlater_head	dd ?			; hep_later: for the next turn
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hlater_tail	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hr_left	dd ?			; ep_http_ready: deliveries left this turn
+end hot
+bss
+end bss
+hot
+	align 1
 	g_hr_nolater	db ?			; (h2_process_all's: the later list stays for the next turn)
+end hot
+bss
+end bss
+hot
+	align 4
 	g_hq_later	dd ?			; 1: hep_queue delivers on the next turn of the
+end hot
+bss
 						; loop, not in this one's ep_http_ready: a body
 						; sent a share at a time (zero copy with epoll) to
 						; a client that keeps up would otherwise keep the
@@ -776,8 +826,18 @@ bss
 						; it goes (ticks 250 ms late, the overload manager
 						; shedding)
 	g_force_server	dd ?		; NIL, or the server the next connect uses
+end bss
+hot
+	align 4
 	g_h_peek	dd ?		; MSG_PEEK for the next h_recv, once
+end hot
+bss
+end bss
+hot
+	align 1
 	g_h_pf		db ?		; the next h_recv follows an answer (http_next_request)
+end hot
+bss
 	g_up_first	dd ?		; the next h_recv_up is an answer's first read
 	g_up_cur	dd ?		; (h_recv_up: this one is)
 end bss

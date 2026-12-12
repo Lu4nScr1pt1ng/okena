@@ -9,7 +9,12 @@ bss
 	g_affinity:	rb 128		; cpu_set_t at startup (1024 CPUs)
 	g_cpu_count	dd ?		; CPUs in the mask
 	g_cpu_quota	dd ?		; ceil(quota / period), 0 = none
+end bss
+hot
+	align 4
 	g_workers	dd ?
+end hot
+bss
 end bss
 
 cstring str_cpu_max, '/sys/fs/cgroup/cpu.max',0
@@ -138,9 +143,19 @@ PIN_HIGH	:= 50		; auto: busy past this share of a tick, pinned
 PIN_LOW		:= 20		; and below this one, free again
 
 bss
+end bss
+hot
+	align 4
 	g_plan_pin	dd ?		; `pin_workers`: PIN_*
+end hot
+bss
 	g_pin_index	dd ?		; this worker's index
+end bss
+hot
+	align 4
 	g_pinned	dd ?		; pinned now
+end hot
+bss
 	align 8
 	g_util_cpu	dq ?		; its CPU time (ns) at the last tick
 	g_util_wall	dq ?		; and the clock's
@@ -152,9 +167,24 @@ PIN_BUSY_US	:= 2000		; and this long without one, a worker pins itself now
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_wait_t0	dq ?		; TSC as the wait for events began
+end hot
+bss
+end bss
+hot
+	align 8
 	g_busy_since	dq ?		; TSC of the last pause (a wait of PIN_GAP_US)
+end hot
+bss
+end bss
+hot
+	align 8
 	g_busy_cpu	dq ?		; CPU time (ns) when that busy spell was first seen, 0 not yet
+end hot
+bss
 	g_busy_tsc	dq ?		; and the TSC then
 end bss
 PIN_BUSY_SHARE	:= 75		; percent of a busy spell spent running: work, not a busy host

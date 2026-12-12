@@ -54,8 +54,18 @@ CK_END		:= 2		; the body is complete
 CK_ERROR	:= -1
 
 bss
+end bss
+hot
+	align 1
 	g_ck_req	db ?		; chunk_step_req: the body is a client's request's
+end hot
+bss
+end bss
+hot
+	align 1
 	g_ck_tiny	db ?		; and CK_TINY_MAX was past: http_error resets it
+end hot
+bss
 end bss
 
 ; chunk_step for a request's body: CK_TINY_MAX applies. Same registers.

@@ -118,7 +118,12 @@ bss
 	g_fcgi_any	dd ?		; the plan has a `protocol fastcgi` pool
 	g_eh_any	dd ?		; a route with `early_hints`
 	g_zip_any	dd ?		; a route with `compress`
+end bss
+hot
+	align 4
 	g_trace_any	dd ?		; a listener with tracing
+end hot
+bss
 end bss
 
 ; Worker start: the g_*_any above.

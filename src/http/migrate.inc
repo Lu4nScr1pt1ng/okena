@@ -32,9 +32,24 @@ MIG_EP_BATCH	:= 64		; datagrams an epoll event takes, at most
 
 bss
 	align 8
+end bss
+hot
+	align 4
 	g_mig_n		dd ?		; pairs made (0: no moves)
+end hot
+bss
+end bss
+hot
+	align 4
 	g_mig_busy	dd ?		; busy connections seen this tick
+end hot
+bss
+end bss
+hot
+	align 4
 	g_mig_quota	dd ?		; connections still to hand over this tick
+end hot
+bss
 	g_mig_cool	dd ?
 	g_mig_ntgt	dd ?
 	g_mig_rr	dd ?

@@ -19,7 +19,12 @@ RP_CRITICAL	:= 1
 RP_BULK		:= 2
 
 bss
+end bss
+hot
+	align 4
 	g_overload	dd ?			; the level
+end hot
+bss
 	g_plan_ov_off	dd ?			; `overload off`
 	g_ov_calm	dd ?			; ticks below it
 	align 8

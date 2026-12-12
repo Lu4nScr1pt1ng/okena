@@ -299,18 +299,38 @@ bss
 	g_qfd4		rd MAX_LISTENERS * MAX_WORKERS	; and at preferred_address (0 none)
 	g_qfd6		rd MAX_LISTENERS * MAX_WORKERS
 	g_qls_tmp:	rb LS_SIZE			; a listener as at its preferred address
+end bss
+hot
+	align 4
 	g_qs_n		dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_qs_pend	dd ?				; sockets with datagrams left (bits)
+end hot
+bss
 	g_qs_fd		rd QS_MAX
 	g_qs_lst	rd QS_MAX
 	g_qnow		dq ?				; µs (CLOCK_MONOTONIC)
 	g_qc_head	dd ?				; connections (+ 1)
+end bss
+hot
+	align 4
 	g_qc_count	dd ?
+end hot
+bss
 	g_qc_unval	dd ?				; not validated yet (QUIC_RETRY_AT)
 	g_qd_sa		dq ?				; the datagram qc_packet takes: its sender
 	g_qd_salen	dd ?
 	g_qd_slot	dd ?				; and the socket it came on
+end bss
+hot
+	align 8
 	g_qpace_next	dq ?				; µs the earliest paced connection may send, 0 none
+end hot
+bss
 	g_qpace_armed	dd ?				; io_uring: its timer is set
 	g_qpace_ts	rq 2				; (that timer's timeout)
 	g_qtx_ect	dd ?				; the next datagram is marked ECT(0)

@@ -27,8 +27,18 @@ HB_FP_OFF	:= 8			; the hash's place in a heartbeat line
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_qz		dq ?		; shared: the table
+end hot
+bss
+end bss
+hot
+	align 4
 	g_cur_sess	dd ?		; this worker: the session of the event at hand
+end hot
+bss
 	align 16
 	g_qz_stack	rb 65536	; the handler's stack (a fault may be the stack's)
 end bss

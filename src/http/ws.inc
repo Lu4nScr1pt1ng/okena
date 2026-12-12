@@ -59,7 +59,12 @@ WSB_SLOT	:= (WB_DATA + WSB_CAP + 4095) and not 4095
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_mod_wsfn	dq ?		; set by a handler that returns 101
+end hot
+bss
 	g_ws_close	dd ?		; ws_frames: the close code to send, 0 none
 	g_ws_closing	dd ?		; and the connection ends after it
 	g_ws_mmax	dd ?		; ws_scan: a message's bytes, at most

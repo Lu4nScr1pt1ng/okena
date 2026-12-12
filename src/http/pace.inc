@@ -39,9 +39,19 @@ HS_PACED	:= 54				; (H_STATE: a piece waits on the wheel)
 bss
 	align 8
 	g_pc_base	dq ?
+end bss
+hot
+	align 8
 	g_pc_due	dq ?			; ms: the wheel's next slot with someone, 0 none
+end hot
+bss
 	g_pw_ms		dq ?			; ms: the last slot run
+end bss
+hot
+	align 4
 	g_pc_n		dd ?			; sessions on the wheel
+end hot
+bss
 	g_plan_pace	dd ?			; some route says limit_rate
 	g_pw_head	rd PW_N
 	g_ls_rate	rd MAX_LISTENERS * 2	; tcp: bytes a second, the client's, the upstream's (0 free)

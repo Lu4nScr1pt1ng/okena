@@ -15,7 +15,12 @@ bss
 	g_argv		dq ?
 	g_envp		dq ?
 	g_is_worker	dd ?
+end bss
+hot
+	align 4
 	g_worker_id	dd ?
+end hot
+bss
 	g_out_fd	dd ?
 	g_out_len	dd ?
 	g_log_body	dd ?		; where a log line's own words start in g_out_buf

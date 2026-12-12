@@ -58,7 +58,12 @@ BS_SHIFT	:= 4
 bss
 	align 8
 	g_ban_tbl	dq ?			; shared
+end bss
+hot
+	align 8
 	g_ban_ss	dq ?			; the sessions' requests (a worker's)
+end hot
+bss
 	g_plan_bans	dd ?
 	g_ban_nodes	rq MAX_BANS		; (compiling: the node of each rule)
 	align 8

@@ -334,7 +334,12 @@ DEFAULT_HS_WAIT_US	:= 1000000	; and how long a queued ClientHello may wait
 bss
 	align 8
 	g_plan_listeners	dd ?
+end bss
+hot
+	align 4
 	g_plan_pools		dd ?
+end hot
+bss
 	g_plan_servers		dd ?
 	g_plan_workers		dd ?		; 0 = auto
 	g_plan_engine		dd ?		; 0 auto, 1 io_uring, 2 epoll

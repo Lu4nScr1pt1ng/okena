@@ -53,7 +53,12 @@ bss
 	g_api_tl	dd ?
 	g_api_w		dd ?
 	g_api_tbl	dq ?		; shared: drain d, weight d, per server
+end bss
+hot
+	align 8
 	g_api_ov	dq ?		; shared: the list
+end hot
+bss
 	g_api_sa:	rb 110
 	g_api_tmp:	rb 110
 	g_admin_pfd:	rq 2

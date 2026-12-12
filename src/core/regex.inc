@@ -52,7 +52,12 @@ bss
 	g_plan_rx	dd ?
 	g_plan_rxpc	dd ?
 	g_plan_rxcls	dd ?
+end bss
+hot
+	align 4
 	g_plan_rxroutes	dd ?			; routes by a regex (proxy.inc: looked at only when some are)
+end hot
+bss
 	; compiling
 	g_rxc_p		dq ?			; the pattern: where
 	g_rxc_end	dq ?			; its end

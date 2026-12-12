@@ -47,18 +47,58 @@ ACCEPT_BATCH	:= 4		; accepts a wake-up of a lone worker (a burst is
 
 bss
 	align 8
+end bss
+hot
+	align 4
 	g_engine	dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_epfd		dd ?
+end hot
+bss
 	g_ep_acc_sid	dd ?			; ep_accept's socket (ep_lrotate)
+end bss
+hot
+	align 4
 	g_ep_nev	dd ?			; events this turn of the loop
+end hot
+bss
 	g_ep_apoll	dq ?			; ep_accept_poll: when it last looked
+end bss
+hot
+	align 4
 	g_ep_nopw2	dd ?			; 1: no epoll_pwait2 (before Linux 5.11)
+end hot
+bss
+	align 8
+end bss
+hot
 	align 8
 	g_ep_wait_us	dq ?			; ep_wait_timeout: the wait, in µs
+end hot
+bss
+end bss
+hot
+	align 8
 	g_ep_ts		rq 2			; (as a timespec)
+end hot
+bss
 	g_ep_acc_n	rd MAX_LISTENERS	; accepts since this worker went to the queue's end
+end bss
+hot
+	align 8
 	g_now_ms	dq ?
+end hot
+bss
+end bss
+hot
+	align 8
 	g_next_tick_ms	dq ?
+end hot
+bss
 	g_buf_top	dd ?		; free buffer stack
 	g_buf_hwm	dd ?		; buffers ever used
 	g_cl_head	rd MAX_POOLS	; connecting sessions, oldest first
@@ -366,9 +406,24 @@ ep_clock_sys:
 	ret
 
 bss
+end bss
+hot
+	align 8
 	g_clk_tsc	dq ?		; ep_clock: the TSC at the last reading of the clock
+end hot
+bss
+end bss
+hot
+	align 8
 	g_clk_ms	dq ?		; and the clock then
+end hot
+bss
+end bss
+hot
+	align 8
 	g_turn_tsc	dq ?		; the TSC as this turn of the loop began
+end hot
+bss
 end bss
 
 ; edx = milliseconds until the next tick or connect deadline.

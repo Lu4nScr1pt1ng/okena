@@ -2,15 +2,35 @@
 
 bss
 	g_sigfd		dd ?
+end bss
+hot
+	align 4
 	g_tick		dd ?
+end hot
+bss
+end bss
+hot
+	align 4
 	g_draining	dd ?		; 0 serving, 1 drain delay, 2 draining
+end hot
+bss
 	align 8
 	g_drain_until	dq ?		; ms (g_now_ms) that end the current phase: the
 				; whole time asked for, never less (a tick may be a second late)
 	g_sig_buf:	rb SIGINFO_SIZE
 	align 8
+end bss
+hot
+	align 8
 	g_tsc_per_us	dq ?
+end hot
+bss
+end bss
+hot
+	align 8
 	g_tsc_us_mul	dq ?		; 2^40 / g_tsc_per_us (tsc_us)
+end hot
+bss
 	g_tsc_ns_mul	dq ?		; 1000 * 2^40 / g_tsc_per_us (tsc_ns)
 	g_spin_ticks	dq ?		; `busy_poll` set: how long, in TSC ticks
 	g_spin_until	dq ?

@@ -22,7 +22,12 @@ bss
 	g_cq_head_ptr	dq ?
 	g_sq_sbytes	dq ?		; bytes of sends queued since the last submit
 	g_cq_batch	dd ?		; completions ring_reap found at its start
+end bss
+hot
+	align 4
 	g_sq_gen	dd ?		; enters so far: an SQE taken at this count has
+end hot
+bss
 					; not reached the kernel while it holds
 	g_cq_tail_ptr	dq ?
 	g_cqes		dq ?

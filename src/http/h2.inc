@@ -315,8 +315,18 @@ assert H2Q_CAP >= 65535 + 2048
 bss
 	align 8
 	g_h2tmp:	rb 20480		; a response head's HPACK block
+end bss
+hot
+	align 4
 	g_h2fl_n	dd ?			; connections whose send waits for the iteration's end
+end hot
+bss
+end bss
+hot
+	align 4
 	g_h2_now	dd ?			; h2_stream_new: the stream it starts + 1, while it does
+end hot
+bss
 	g_h2_nowc	dd ?			; (its connection)
 	g_h2_procc	dd ?			; h2_process_all: the connection + 1, while it runs
 	g_h2_sync	db ?			; h2_flush: io_uring sends written at once (h2_sock_send)

@@ -764,7 +764,12 @@ alog_exchange:
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_lat_us	dq ?			; the exchange lat_record timed, µs, -1 none
+end hot
+bss
 end bss
 
 ; r15 = record: CF when its route says this exchange gets no line (`log off`,

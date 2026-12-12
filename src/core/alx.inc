@@ -18,7 +18,12 @@ assert ALX_RF + ALX_RF_CAP <= 1 shl ALX_SHIFT
 
 bss
 	align 8
+end bss
+hot
+	align 8
 	g_alx_base	dq ?
+end hot
+bss
 	g_plan_alx	dd ?			; some http listener has an access log
 end bss
 
