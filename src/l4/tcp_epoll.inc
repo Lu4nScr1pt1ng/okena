@@ -29,6 +29,8 @@ ENGINE_URING	:= 0
 ENGINE_EPOLL	:= 1
 
 EP_EVENTS	:= 256
+EP_GROUP	:= 8		; events read, then their requests taken, then their answers written
+EP_GROUP_LOAD	:= 16		; ... in a turn of that many events at least (fewer: each in turn)
 ACCEPT_TURN	:= 8		; accepts, then the worker goes behind the others
 ACCEPT_LOADED	:= 4096		; accepts a wake-up of a loaded worker, at most: its
 				; listener comes round in the ready list once in a
@@ -82,6 +84,8 @@ ep_main:
 	jb	@b
 	mov	dword [g_hready_head],NIL
 	mov	dword [g_hready_tail],NIL
+	mov	dword [g_hsd_head],NIL
+	mov	dword [g_hsd_tail],NIL
 	mov	dword [g_hlater_head],NIL
 	mov	dword [g_hlater_tail],NIL
 	mov	edi,EPOLL_CLOEXEC
@@ -237,16 +241,43 @@ ep_main:
 	push	rbx
 	push	r12
 	call	ep_dispatch
-	cmp	dword [g_hready_head],NIL	; what it read, taken now while its bytes
-	je	@f				; are in the cache (after the whole batch
-	call	ep_http_ready_ev		; they were not: each read put others out)
-@@:
 	pop	r12
 	pop	rbx
 	inc	ebx
+	; what EP_GROUP events read, taken then while their bytes are in the
+	; cache (after the whole batch they were not: each read put others out),
+	; the answers written after them (hep_send, hep_flush)
+	cmp	dword [g_hready_head],NIL
+	je	.event
+	cmp	r12,EP_GROUP_LOAD		; (a light turn: each as it comes, its
+	jb	.alone				; answer not kept for the others')
+	test	ebx,EP_GROUP - 1
+	jz	@f
+	cmp	rbx,r12
+	jb	.event
+@@:
+	push	rbx
+	push	r12
+	mov	byte [g_hs_defer],1
+	mov	eax,HR_EVENT * EP_GROUP		; (as many as each event would have had)
+	call	ep_http_ready_n
+	mov	byte [g_hs_defer],0
+	call	hep_flush
+	pop	r12
+	pop	rbx
+	jmp	.event
+.alone:
+	push	rbx
+	push	r12
+	call	ep_http_ready_ev
+	pop	r12
+	pop	rbx
 	jmp	.event
 .timers:
+	mov	byte [g_hs_defer],1
 	call	ep_http_ready
+	mov	byte [g_hs_defer],0
+	call	hep_flush
 	call	addon_flush			; addons' answers
 	call	fault_flush			; requests held by fault delay=
 	call	h2_flush			; HTTP/2: one send a connection an iteration

@@ -759,6 +759,11 @@ assert H_RCK + CK_SIZE <= H_EPOP
 bss
 	g_hready_head	dd ?
 	g_hready_tail	dd ?
+	g_hsd_head	dd ?			; hep_send while g_hs_defer: answers to write at
+	g_hsd_tail	dd ?			; the phase's end (hep_flush), NIL = none
+	g_hs_defer	db ?
+	align 8
+	g_hs_link	rq 1 shl 20		; a session's: d next, d generation
 	g_hlater_head	dd ?			; hep_later: for the next turn
 	g_hlater_tail	dd ?
 	g_hr_left	dd ?			; ep_http_ready: deliveries left this turn
@@ -1048,6 +1053,63 @@ hep_send:
 	mov	[r15+H_SSIDE],ecx
 	mov	dword [r15+H_EPOP],2
 	mov	[r15+H_EPSIDE],ecx
+	; requests taken in a row (ep_main): their answers written after them all,
+	; so the kernel's sends do not come between them (each put out of the
+	; cache what the next request uses: okena's own state, its tables)
+	cmp	byte [g_hs_defer],0
+	je	hep_try_send
+	cmp	ecx,SIDE_CLIENT
+	jne	hep_try_send
+	mov	eax,[r15+H_INOFF]		; (pipelined requests behind it: they come
+	cmp	eax,[r15+H_INLEN]		; once this is written, so it goes now)
+	jb	hep_try_send
+	sess_ptr
+	mov	eax,[rax+S_GEN]
+	shl	rax,32
+	mov	edx,NIL
+	or	rax,rdx
+	mov	[g_hs_link+rbx*8],rax
+	mov	eax,[g_hsd_tail]
+	cmp	dword [g_hsd_head],NIL
+	jne	@f
+	mov	[g_hsd_head],ebx
+	mov	[g_hsd_tail],ebx
+	ret
+@@:
+	mov	dword [g_hs_link+rax*8],ebx
+	mov	[g_hsd_tail],ebx
+	ret
+
+; the answers hep_send kept: written now, in the order they came (a session
+; gone, or whose send was taken some other way, is passed over)
+hep_flush:
+	cmp	dword [g_hsd_head],NIL
+	je	.out
+	push	rbx
+	push	r15
+.next:
+	mov	ebx,[g_hsd_head]
+	cmp	ebx,NIL
+	je	.done
+	mov	rcx,[g_hs_link+rbx*8]
+	mov	[g_hsd_head],ecx
+	shr	rcx,32
+	sess_ptr
+	cmp	ecx,[rax+S_GEN]
+	jne	.next
+	cmp	dword [rax+S_STATE],ST_FREE
+	je	.next
+	h_rec
+	cmp	dword [r15+H_EPOP],2
+	jne	.next
+	call	hep_try_send
+	jmp	.next
+.done:
+	mov	dword [g_hsd_tail],NIL
+	pop	r15
+	pop	rbx
+.out:
+	ret
 
 ; Write what is pending; queue the result once all is written or on an
 ; error.
