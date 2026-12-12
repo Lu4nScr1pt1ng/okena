@@ -91,16 +91,16 @@ def sockets():
 
 def start(conf, log, held, env, listen_pid="$$"):
     fds = [x.fileno() for x in held]
-
-    def onto_3():
-        # (as systemd does: from fd 3 on, in order)
-        tmp = [os.dup(f) for f in fds]
-        for i, f in enumerate(tmp):
-            os.dup2(f, 3 + i)
-            os.close(f)
-    cmd = ["sh", "-c", f'LISTEN_PID={listen_pid} LISTEN_FDS={len(fds)} exec "$0" "$@"', str(BIN), "-c", str(conf)]
-    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=open(log, "w"), env=env,
-                            preexec_fn=onto_3, pass_fds=tuple(range(3, 3 + len(fds))))
+    # (as systemd does: from fd 3 on, in order) moved by bash (dash takes no
+    # descriptor past 9 in a redirection), through
+    # numbers out of the way: a dup2 onto 3.. in a preexec_fn could land on
+    # the pipe subprocess reports the child's errors through (EBADF, now and then)
+    up = " ".join(f"{200 + i}<&{f}" for i, f in enumerate(fds))
+    down = " ".join([f"{f}<&-" for f in fds if not 3 <= f < 3 + len(fds)]
+                    + [f"{3 + i}<&{200 + i} {200 + i}<&-" for i in range(len(fds))])
+    cmd = ["bash", "-c", f'exec {up}; exec {down}; LISTEN_PID={listen_pid} LISTEN_FDS={len(fds)} exec "$0" "$@"',
+           str(BIN), "-c", str(conf)]
+    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=open(log, "w"), env=env, pass_fds=tuple(fds))
 
 
 def main():
