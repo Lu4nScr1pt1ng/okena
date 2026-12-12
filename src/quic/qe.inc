@@ -22,6 +22,7 @@ QE_CAPSENT	:= 24				; d: the stream type and Set Dynamic Table Capacity written
 QE_END		:= 32				; q: encoder stream bytes written
 QE_SENT		:= 40				; q: sent
 QE_ACK		:= 48				; q: acknowledged
+QE_HIGH		:= 56				; q: the furthest sent (what the connection's window counted)
 QE_QSEND	:= 64				; 32: the request streams that may have something
 						; to send, a bit each (QC_QREQ's): set when it may,
 						; cleared when found with nothing (qsend_*)
@@ -455,6 +456,20 @@ qe_write:
 	jbe	@f
 	mov	eax,16383
 @@:
+	; past what was ever sent, bytes count against the connection's window
+	; (MAX_DATA, RFC 9000 4.1, every stream's): no further than it allows
+	mov	rcx,[r15+QC_MAXD_PEER]
+	sub	rcx,[r15+QC_DSENT]
+	jge	@f
+	xor	ecx,ecx
+@@:
+	add	rcx,[r11+QE_HIGH]
+	sub	rcx,[r11+QE_SENT]		; = how far it may go from here
+	jle	.none
+	cmp	rax,rcx
+	jbe	@f
+	mov	rax,rcx
+@@:
 	mov	r10,rax				; how many
 	mov	byte [rdi],0x0E			; STREAM, OFF|LEN
 	cmp	qword [r11+QE_SENT],0
@@ -509,6 +524,12 @@ qe_write:
 	jb	@b
 	add	rdi,r10
 	add	[r11+QE_SENT],r10
+	mov	rax,[r11+QE_SENT]
+	sub	rax,[r11+QE_HIGH]
+	jle	@f
+	add	[r15+QC_DSENT],rax		; (new bytes: the window's)
+	add	[r11+QE_HIGH],rax
+@@:
 	stc
 	ret
 .none:

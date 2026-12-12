@@ -426,6 +426,7 @@ qc_established:
 	mov	qword [r15+QC_PMAX],65527
 	mov	dword [r15+QC_CTL_SENT],0
 	mov	dword [r15+QC_CTL_ACKED],0
+	mov	dword [r15+QC_CTL_HIGH],0
 	xor	eax,eax
 	lea	rdi,[r15+QC_QSTM]		; (QC_QREQ right after it)
 	mov	ecx,QST_W * 2
@@ -444,6 +445,10 @@ qc_established:
 	mov	ecx,QE_HDR / 8
 	xor	eax,eax
 	rep	stosq
+	call	qe_ptr				; the heads the last connection in this
+	mov	dword [rax+QM_H3Q-QE_OFF+H3Q_VALID],0	; slot parsed: not this one's (its
+	mov	dword [rax+QM_H3P-QE_OFF+H2P_VALID],0	; table counts start at 0 again)
+	xor	eax,eax
 	mov	dword [r15+QC_H3UNI],eax	; (no critical stream of the client's yet)
 	mov	[r15+QC_MAXPUSH],rax
 	mov	[r15+QC_GOAWAYRX],rax
@@ -5645,7 +5650,14 @@ qc_app_pending:
 @@:
 	call	qc_ctl_len
 	cmp	[r15+QC_CTL_SENT],eax
-	jb	.yes
+	jae	.ctl_done
+	sub	eax,[r15+QC_CTL_HIGH]		; (sent again, or its new bytes in the
+	jle	.yes				; connection's window: as .control writes)
+	mov	rcx,[r15+QC_MAXD_PEER]
+	sub	rcx,[r15+QC_DSENT]
+	cmp	rax,rcx
+	jle	.yes
+.ctl_done:
 	test	dword [r15+QC_FL2],QF2_MAXD or QF2_MAXS or QF2_PATH or QF2_MSD or QF2_NCID
 	jnz	.yes
 	mov	rax,[r15+QC_QD_SENT]		; the decoder stream's bytes go with an
@@ -5661,10 +5673,17 @@ qc_app_pending:
 .no_decoder:
 	cmp	dword [r15+QC_RSTN],0
 	jne	.yes
-	call	qe_ptr				; our encoder stream's bytes
-	mov	rcx,[rax+QE_END]
-	cmp	rcx,[rax+QE_SENT]
-	ja	.yes
+	call	qe_ptr				; our encoder stream's bytes (sent again,
+	mov	rcx,[rax+QE_END]		; or new ones in the connection's window:
+	cmp	rcx,[rax+QE_SENT]		; as qe_write writes)
+	jbe	.qe_done
+	mov	rcx,[rax+QE_SENT]
+	cmp	rcx,[rax+QE_HIGH]
+	jb	.yes
+	mov	rcx,[r15+QC_MAXD_PEER]
+	cmp	rcx,[r15+QC_DSENT]
+	jg	.yes
+.qe_done:
 	xor	ecx,ecx			; the streams that may, a qword at a time
 .word:
 	call	qe_ptr
@@ -5980,6 +5999,18 @@ qc_app_write:
 	call	qc_ctl_len
 	cmp	[r15+QC_CTL_SENT],eax
 	jae	.streams
+	; its bytes past what was ever sent count against the connection's
+	; window (MAX_DATA, every stream's): sent when it has room for them
+	mov	ecx,eax
+	sub	ecx,[r15+QC_CTL_HIGH]
+	jle	.ctl_counted
+	mov	rdx,[r15+QC_MAXD_PEER]
+	sub	rdx,[r15+QC_DSENT]
+	cmp	rcx,rdx
+	jg	.streams
+	add	[r15+QC_DSENT],rcx
+	mov	[r15+QC_CTL_HIGH],eax
+.ctl_counted:
 	mov	[r15+QC_CTL_SENT],eax
 	mov	[r15+QC_LW_CTL],eax
 	mov	dword [rdi],0x0000030E		; STREAM, OFF|LEN: id 3, offset 0,

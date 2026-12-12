@@ -1309,9 +1309,11 @@ qcc_early_refused:
 	dec	ebx
 	jnz	.stream
 	mov	dword [r15+QC_CTL_SENT],0
+	mov	dword [r15+QC_CTL_HIGH],0
 	mov	qword [r15+QC_QD_SENT],0
 	call	qe_ptr
 	mov	qword [rax+QE_SENT],0
+	mov	qword [rax+QE_HIGH],0
 	pop	r12
 	pop	rbx
 	ret

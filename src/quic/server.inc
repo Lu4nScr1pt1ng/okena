@@ -99,6 +99,7 @@ QC_UMAX		:= 360				; q: (uni)
 QC_PCHAL	:= 368				; q: a PATH_CHALLENGE to answer
 QC_GOAWAY	:= 376				; q
 QC_RSTN		:= 384				; d: RESET_STREAMs to send
+QC_CTL_HIGH	:= 388				; d: our control stream: the furthest sent (counted in QC_DSENT)
 QC_RST		:= 392				; 8 * (id q, error q)
 QC_CWND		:= 520				; q: congestion window (NewReno, RFC 9002 7)
 QC_INFL		:= 528				; q: bytes in flight

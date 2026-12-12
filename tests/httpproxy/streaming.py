@@ -67,10 +67,10 @@ def serve(c):
                 if not x:
                     return
                 d += x
-            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
         elif path == b"/poll":
             time.sleep(0.7)
-            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npoll")
+            c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\npoll")
         elif path == b"/ws":
             c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
             c.settimeout(30)
@@ -83,6 +83,10 @@ def serve(c):
                 c.sendall(x.upper())
     except OSError:
         pass
+    finally:
+        # one request a connection: closed, or okena would keep it in its
+        # pool and send the next one where nobody reads (a 504, now and then)
+        c.close()
 
 
 def backend():

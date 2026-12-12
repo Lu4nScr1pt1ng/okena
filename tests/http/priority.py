@@ -50,6 +50,7 @@ NAMES = (("a", 6), ("b", 6), ("c", 6), ("urgent", 0))
 # identical heads (the second made from the first, kept): its priority too;
 # a field-less one (u=3) goes before both
 SAME = (("a", 5), ("b", 5), ("plain", None))
+last_req = 0.0
 failures = 0
 
 
@@ -65,6 +66,13 @@ class Back(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         n = int(self.path.rsplit("/", 1)[1])
         b = random.Random(n).randbytes(n)
+        # every request of a batch here before any answer: priorities order
+        # answers that wait together, and one whose request came late (a slow
+        # machine) would otherwise just go last, whatever its priority
+        global last_req
+        last_req = time.monotonic()
+        while time.monotonic() - last_req < 0.1:
+            time.sleep(0.01)
         self.send_response(200)
         self.send_header("Content-Length", str(n))
         self.end_headers()
@@ -146,8 +154,12 @@ class H3(QuicConnectionProtocol):
 
 
 async def over_h3(mode, names=NAMES):
+    # (a connection window of 0 until every answer waits in okena, then a
+    # large one, as over_h2 does: okena then picks whose bytes go by their
+    # priorities; with a window open from the start each went out as it came,
+    # the first to come first, and the order said nothing)
     cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"], verify_mode=ssl.CERT_NONE,
-                            server_name="prio.test")
+                            server_name="prio.test", max_data=0)
     async with connect("127.0.0.1", H3P, configuration=cfg, create_protocol=H3) as c:
         ids = {}
         for name, u in names:
@@ -161,6 +173,9 @@ async def over_h3(mode, names=NAMES):
             if mode == "update":     # PRIORITY_UPDATE (0xF0700) on the control stream
                 c._quic.send_stream_data(c.h3._local_control_stream_id,
                                          encode_frame(0xF0700, v(sid) + f"u={u}".encode()))
+        c.transmit()
+        await asyncio.sleep(0.5)
+        c._quic._local_max_data.value = 1 << 24
         c.transmit()
         end = time.monotonic() + 20
         while len(c.order) < len(names) and time.monotonic() < end:
