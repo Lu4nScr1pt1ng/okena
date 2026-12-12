@@ -46,6 +46,7 @@ except ImportError:
 BASE = 28000 + os.getpid() % 90 * 10 + (5 if ENGINE == "epoll" else 0)
 H2P, H3P, BACK = BASE, BASE + 1, BASE + 2
 SIZE = 2_000_000
+STEP = 65536                    # HTTP/3: the window opened this much at a time
 NAMES = (("a", 6), ("b", 6), ("c", 6), ("urgent", 0))
 # identical heads (the second made from the first, kept): its priority too;
 # a field-less one (u=3) goes before both
@@ -175,11 +176,29 @@ async def over_h3(mode, names=NAMES):
                                          encode_frame(0xF0700, v(sid) + f"u={u}".encode()))
         c.transmit()
         await asyncio.sleep(0.5)
-        c._quic._local_max_data.value = 1 << 24
+        # then the window opens 64 KiB at a time, each step once the last is
+        # taken: the client stays the slower side, every answer has bytes
+        # waiting in okena at each step, and the step goes by priority (a
+        # window opened wide made the backend the slower side: whose bytes
+        # came back first from it then went, and the order said nothing)
+        lim = c._quic._local_max_data
+        orig = c._quic._write_connection_limits
+
+        def limits(builder, space):     # aioquic's, without its own doubling
+            used, lim.used = lim.used, 0
+            try:
+                orig(builder=builder, space=space)
+            finally:
+                lim.used = used
+        c._quic._write_connection_limits = limits
+        lim.value = STEP
         c.transmit()
         end = time.monotonic() + 20
         while len(c.order) < len(names) and time.monotonic() < end:
-            await asyncio.sleep(0.01)
+            if lim.value - lim.used < STEP // 2:
+                lim.value += STEP
+                c.transmit()
+            await asyncio.sleep(0.002)
         return [ids[i] for i in c.order], all(c.sizes.get(i) == SIZE for i in ids)
 
 
