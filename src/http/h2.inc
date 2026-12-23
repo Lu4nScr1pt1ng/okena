@@ -1650,6 +1650,20 @@ h2_received:
 	jmp	.records
 @@:
 	and	dword [r13+C2_FLAGS],not C2F_RECV
+	; io_uring, a client: what this read's streams answered goes now, not at
+	; the end of the turn with every other connection's (h2_flush). Written
+	; last, the turn's sends all left together and the reads armed right
+	; after them found nothing yet: each read then woke for the first frames
+	; of the next requests, and half as many requests went in each write
+	; (json-h2c, 1024 clients of 32 streams: 1.65M a second, 1.85M so, the
+	; client's CPU a third lower too: half the ACKs)
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	h2_pump
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	h2_pump
+	mov	byte [g_h2_sync],1
+	call	h2_send
+	mov	byte [g_h2_sync],0
 	jmp	h2_pump
 
 ; the connection ends at once (the socket failed or the client left):
