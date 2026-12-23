@@ -45,7 +45,7 @@ WS_BIG_MAX	:= 1 shl 20	; a message's bytes, at most
 WS_CTL_MAX	:= 8192		; control frames among one message's fragments (their pongs fit OUT)
 WSB_N		:= 32		; a worker's spools
 WSB_CAP		:= WS_BIG_MAX + (64 shl 10)	; a spool's frames: the message, heads, control frames
-WSB_GIVE	:= 256 shl 10	; past this, a spool's pages go back when it is free
+WSB_GIVE	:= 256 shl 10	; past this, a spool's pages go back once it stayed free a tick
 ; a spool
 WB_SESS		:= 0		; d: whose, -1 free
 WB_GEN		:= 4		; d
@@ -54,6 +54,8 @@ WB_DONE		:= 12		; d: the message answered, its bytes (dropped once its answer is
 WB_SENDN	:= 16		; d: its answer's bytes, to send; 0 none
 WB_HI		:= 20		; d: the most it held
 WB_SENDP	:= 24		; q: its answer
+WB_RES		:= 32		; d: the most it held since its pages last went back
+WB_AGED		:= 36		; d: free at a tick already (wsb_tick)
 WB_DATA		:= 64		; (32 bytes before it free: an answer's head goes in front of a message)
 WSB_SLOT	:= (WB_DATA + WSB_CAP + 4095) and not 4095
 
@@ -1101,19 +1103,55 @@ wsb_put:
 	jne	@f
 	mov	byte [g_wsb_of+rdx],0
 @@:
-	cmp	dword [rax+WB_HI],WSB_GIVE
-	jbe	.free
-	push	rcx
+	; its pages stay: the next message past IN takes the spool freed last,
+	; its memory already there. Given back at once, each of a flood's 1 MiB
+	; messages (ws-fragment-bomb) faulted in and zeroed its pages anew: the
+	; most of the worker's time. wsb_tick gives them back once it stayed
+	; free a whole tick.
+	mov	edx,[rax+WB_HI]
+	cmp	edx,[rax+WB_RES]
+	jbe	@f
+	mov	[rax+WB_RES],edx
+@@:
+	mov	dword [rax+WB_AGED],0
+.free:
+	mov	eax,[g_wsb_top]
+	mov	[g_wsb_free+rax*4],ecx
+	inc	dword [g_wsb_top]
+.out:
+	ret
+
+; Each second: the pages of a spool that held much and was free at the
+; tick before too go back to the kernel.
+wsb_tick:
+	cmp	qword [g_wsb_base],0
+	je	.out
+	push	rbx
+	xor	ebx,ebx
+.each:
+	mov	eax,ebx
+	wsb_ptr
+	cmp	dword [rax+WB_SESS],-1
+	jne	.next
+	cmp	dword [rax+WB_RES],WSB_GIVE
+	jbe	.next
+	cmp	dword [rax+WB_AGED],0
+	jne	.give
+	mov	dword [rax+WB_AGED],1
+	jmp	.next
+.give:
+	mov	dword [rax+WB_RES],0
+	mov	dword [rax+WB_AGED],0
 	lea	rdi,[rax+4096]
 	mov	esi,WSB_SLOT - 4096
 	mov	edx,MADV_DONTNEED
 	mov	eax,SYS_madvise
 	syscall
-	pop	rcx
-.free:
-	mov	eax,[g_wsb_top]
-	mov	[g_wsb_free+rax*4],ecx
-	inc	dword [g_wsb_top]
+.next:
+	inc	ebx
+	cmp	ebx,WSB_N
+	jb	.each
+	pop	rbx
 .out:
 	ret
 

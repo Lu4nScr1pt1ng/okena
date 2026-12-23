@@ -616,6 +616,7 @@ tick_work:
 	call	zone_tick			; (zones: local servers up, per pool)
 	call	ph_expire
 	call	hbuf_tick			; freed sessions' buffers back to the kernel
+	call	wsb_tick			; and WebSocket spools free a whole tick
 	call	addon_bb_tick			; addons' body buffers of sessions gone
 	call	overload_tick
 	call	mg_tick				; near the cgroup's memory limit (memguard.inc)
