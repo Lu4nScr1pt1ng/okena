@@ -587,7 +587,8 @@ ring_reap:
 	mov	ecx,[rax]
 	mov	rdx,[g_cq_tail_ptr]
 	cmp	ecx,[rdx]
-	je	.done
+	je	.drained
+.have:
 	mov	edx,ecx
 	and	edx,[g_cq_mask]
 	shl	edx,4
@@ -663,6 +664,34 @@ ring_reap:
 @@:
 	dec	ebp
 	jnz	.next
+	jmp	.done
+	; The queue is empty but the kernel holds more of our completions:
+	; with DEFER_TASKRUN an enter runs at most IO_LOCAL_TW_DEFAULT_MAX (20)
+	; of them, the rest wait for the next enter. A worker holding requests
+	; (async: a thousand connections each answered 10 ms on) answers a
+	; hundred of them a turn and read only twenty: the reads fell behind,
+	; the requests came in clumps, and the worker slept between clumps with
+	; its answers late (8 workers, 8000 connections: 537K a second against
+	; epoll's 744K, on 4.8 CPUs of 8). So in again while the budget lasts.
+	; Not without held requests: a short turn's next wait takes the rest
+	; soon enough, and baseline lost 2% to the extra enters.
+.drained:
+	cmp	dword [g_fd_n],0
+	je	.done
+	mov	rax,[g_sq_flags_ptr]
+	test	dword [rax],IORING_SQ_TASKRUN
+	jz	.done
+	xor	edi,edi
+	call	ring_enter
+	mov	rax,[g_cq_head_ptr]
+	mov	ecx,[rax]
+	mov	rdx,[g_cq_tail_ptr]
+	mov	eax,[rdx]
+	sub	eax,ecx
+	jz	.done
+	add	[g_cq_batch],eax
+	mov	rax,[g_cq_head_ptr]
+	jmp	.have
 	; A long batch ends here, the rest left in the queue: the loop's own work
 	; (the tick, HTTP/2 and QUIC sends, hellos waiting for the budget) comes
 	; between batches, and its next wait returns at once for what is left.
