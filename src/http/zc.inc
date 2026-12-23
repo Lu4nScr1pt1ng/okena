@@ -68,8 +68,8 @@ zc_init:
 	push	rbx
 	mov	dword [g_zc_n],0
 	mov	dword [g_zc_free],NIL
-	mov	eax,[g_sessions]
-	imul	eax,eax,3
+	mov	eax,[g_sessions]		; past the clients' and the upstreams'
+	add	eax,[g_us_cap]			; slots (ring_register_files)
 	mov	[g_zc_base],eax
 	xor	ebx,ebx
 	cmp	dword [g_zc_room],0

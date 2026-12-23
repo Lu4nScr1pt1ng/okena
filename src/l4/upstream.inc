@@ -195,6 +195,11 @@ pool_drop_handle:
 	ret
 
 ; eax = a free upstream slot, or NIL.
+UPSLOT_FEW	:= 64			; upstream slots of a configuration with no pool
+bss
+	align 4
+	g_us_cap	dd ?		; upstream slots after the client ones (ring_register_files)
+end bss
 upslot_alloc:
 	mov	eax,[g_us_top]
 	test	eax,eax
@@ -205,9 +210,7 @@ upslot_alloc:
 	ret
 .fresh:
 	mov	eax,[g_us_hwm]
-	mov	ecx,[g_sessions]
-	add	ecx,ecx
-	cmp	eax,ecx
+	cmp	eax,[g_us_cap]
 	jae	.none
 	inc	dword [g_us_hwm]
 	add	eax,[g_sessions]		; after the client slots

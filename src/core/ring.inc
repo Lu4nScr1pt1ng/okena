@@ -204,8 +204,14 @@ ring_register_files:
 	sub	rsp,40
 	mov	dword [g_zc_room],ZC_PIPES * 2
 .again:
-	mov	eax,[g_sessions]
-	imul	eax,eax,3			; clients, then twice as many upstreams,
+	mov	eax,[g_sessions]		; upstreams: twice the clients when there
+	add	eax,eax				; are pools to connect to, else a few
+	cmp	dword [g_plan_pools],0		; (the table is kernel memory: 8 bytes
+	jne	@f				; an entry)
+	mov	eax,UPSLOT_FEW
+@@:
+	mov	[g_us_cap],eax
+	add	eax,[g_sessions]		; clients, then the upstreams,
 	add	eax,[g_zc_room]			; then the pipes of zero copy (zc.inc)
 	mov	[rsp],eax				; nr
 	mov	dword [rsp+4],IORING_RSRC_REGISTER_SPARSE

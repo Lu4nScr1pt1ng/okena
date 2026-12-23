@@ -359,11 +359,31 @@ sessions_init:
 	; entries (2^20): past it the registration failed and the worker with
 	; it (a descriptor limit of 2M: 699050 sessions, 2.1M entries)
 	cmp	dword [g_plan_engine],2
-	je	@f
+	je	.sess_set
 	cmp	r12d,URING_SESS_MAX
 	jbe	@f
 	mov	r12d,URING_SESS_MAX
 @@:
+	; and the table is the kernel's memory (8 bytes an entry, the cgroup's):
+	; a worker sized for every descriptor of the process held 8 MiB of it
+	; idle (a limit of 1M), 540 MiB over 64 workers. Twice a worker's share
+	; of the limit is room for an uneven spread (accepts balance, busy
+	; connections move: migrate.inc), at least URING_SESS_MIN
+	mov	rax,[g_nofile]
+	add	rax,rax
+	mov	ecx,[g_workers]
+	test	ecx,ecx
+	jz	.sess_set
+	xor	edx,edx
+	div	rcx
+	cmp	eax,URING_SESS_MIN
+	jae	@f
+	mov	eax,URING_SESS_MIN
+@@:
+	cmp	r12d,eax
+	jbe	.sess_set
+	mov	r12d,eax
+.sess_set:
 	mov	[g_sessions],r12d
 	mov	dword [g_sess_free],NIL
 	mov	dword [g_waitq_c_head],NIL
@@ -850,6 +870,7 @@ SID_LISTENER	:= 0xFFFF
 assert MAX_LISTENERS <= SID_LISTENER + 1
 
 URING_SESS_MAX	:= ((1 shl 20) - 2 * 64) / 3	; (2 * ZC_PIPES of zc.inc's pipes)
+URING_SESS_MIN	:= 4096
 
 ; edi = listener, esi = workers: eax = the sockets it is opened with.
 listener_nsocks:
