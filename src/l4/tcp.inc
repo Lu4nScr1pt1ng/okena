@@ -354,6 +354,16 @@ sessions_init:
 	jbe	@f
 	mov	r12d,1 shl 20
 @@:
+	; io_uring: the three descriptors of each and zc.inc's pipes in one
+	; registered table, which the kernel takes up to IORING_MAX_FIXED_FILES
+	; entries (2^20): past it the registration failed and the worker with
+	; it (a descriptor limit of 2M: 699050 sessions, 2.1M entries)
+	cmp	dword [g_plan_engine],2
+	je	@f
+	cmp	r12d,URING_SESS_MAX
+	jbe	@f
+	mov	r12d,URING_SESS_MAX
+@@:
 	mov	[g_sessions],r12d
 	mov	dword [g_sess_free],NIL
 	mov	dword [g_waitq_c_head],NIL
@@ -838,6 +848,8 @@ balance_stagger:
 SID_SHIFT	:= 16
 SID_LISTENER	:= 0xFFFF
 assert MAX_LISTENERS <= SID_LISTENER + 1
+
+URING_SESS_MAX	:= ((1 shl 20) - 2 * 64) / 3	; (2 * ZC_PIPES of zc.inc's pipes)
 
 ; edi = listener, esi = workers: eax = the sockets it is opened with.
 listener_nsocks:
