@@ -28,7 +28,7 @@ QRX_N		:= 32				; datagrams a recvmmsg takes
 QRX_BUDGET	:= 8				; recvmmsgs a turn of the loop, then the
 						; rest waits for the next (qs_resume)
 QRX_SZ		:= 65536			; (GRO: several datagrams of a flow at once)
-QTX_N		:= 16				; datagrams a sendmmsg sends
+QTX_N		:= 32				; datagrams a sendmmsg sends
 QTX_SZ		:= 65536				; a datagram's room (a large path: loopback)
 QUIC_ACK_HOLD	:= 5000				; µs an ACK alone waits for an answer
 QUIC_DGRAM	:= 1350				; the largest datagram okena sends
@@ -200,6 +200,9 @@ QUIC_UNVAL_SLOW	:= 30				; s: else (a client whose packets are lost
 						; 2.4, 4.8, 9.6...)
 QTOK_LIFE	:= 10000000			; a Retry token is good 10 s (µs)
 QUIC_CWND0	:= 14720			; the initial window
+QUIC_FAST_RTT	:= 1000				; µs: a path under it is a fast one (a LAN, loopback)
+QUIC_FAST_INFL	:= 1 shl 18			; bytes in flight there at most (256 KiB a millisecond
+						; at worst: 256 MB/s; the window is the limit elsewhere)
 QUIC_CWNDMIN	:= 2 * QUIC_DGRAM
 
 QCS_HS		:= 1				; handshaking
@@ -4263,6 +4266,11 @@ qc_build:
 	add	rax,QUIC_DGRAM
 	cmp	rax,[r15+QC_CWND]
 	ja	.cc_block
+	cmp	rax,QUIC_FAST_INFL		; a path under a millisecond: no more out
+	jbe	@f				; than a receiver's socket takes (past it,
+	cmp	qword [r15+QC_SRTT],QUIC_FAST_RTT	; a burst overflowed its buffer
+	jb	.cc_block			; and the datagrams were lost)
+@@:
 	call	qc_sp_next			; rdx = the record the next packet takes
 	mov	eax,[rdx+SP_FL]
 	and	eax,SPF_SENT or SPF_ACKEL or SPF_ACKED
