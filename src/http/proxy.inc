@@ -1086,6 +1086,8 @@ fault_flush:
 	push	rbx
 	push	r12
 	push	r13
+	push	qword [g_cq_batch]		; (answers a timer made are no batch of
+	mov	dword [g_cq_batch],0		; completions: io_uring writes them now)
 	xor	r12d,r12d			; i
 	xor	r13d,r13d			; the earliest left
 	mov	qword [g_fd_next],0		; (what is made due meanwhile says so here)
@@ -1196,6 +1198,7 @@ fault_flush:
 @@:
 	mov	[g_fd_next],r13
 .keep:
+	pop	qword [g_cq_batch]
 	pop	r13
 	pop	r12
 	pop	rbx
@@ -1213,6 +1216,9 @@ fault_flush:
 	jbe	.none
 .arm:
 	mov	[g_fd_armed],rax
+	push	rax				; (the clock now: the flush above may have
+	call	qs_clock			; taken a while, and a timer set from its
+	pop	rax				; start would come that much late)
 	sub	rax,[g_qnow]
 	cmp	rax,100
 	jge	@f
