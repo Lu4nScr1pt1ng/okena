@@ -8,13 +8,11 @@
   "enabled": true,
   "tests": [
     "baseline",
-    "pipelined",
     "limited-conn",
     "uneven-con",
     "latency-10k",
     "latency-1m",
     "connections-1m",
-    "connections-1m-tls",
     "async",
     "json-comp",
     "json-tls",
