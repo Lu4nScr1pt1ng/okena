@@ -44,6 +44,7 @@ bss
 	align 8
 	g_wait_ts	rq 2		; __kernel_timespec: how long a wait may last
 	g_wait_arg	rq 3		; io_uring_getevents_arg: no sigmask, ts = g_wait_ts
+	g_wt_armed	dq ?		; TSC the wake timer in the ring comes, 0 none
 end bss
 
 ; eax = 0 or -errno (or -1 when the kernel lacks a required feature).
@@ -438,19 +439,41 @@ ring_enter_tick:
 	cmp	rcx,rax
 	cmovb	rax,rcx
 .wait:
-	imul	rax,rax,1000
+	; rax = µs at most asleep. A timer in the ring wakes us, armed only when
+	; none is armed that comes as soon: a wait with its own timeout set up
+	; and took down a kernel timer every sleep, a request each at a low rate
+	; (most of them for the one-second tick, the same deadline each time)
+	mov	r8,rax
+	rdtsc
+	shl	rdx,32
+	or	rax,rdx
+	mov	rcx,r8
+	imul	rcx,[g_tsc_per_us]
+	add	rcx,rax				; the deadline (TSC)
+	mov	rdx,[g_wt_armed]
+	test	rdx,rdx
+	jz	.arm
+	cmp	rdx,rcx
+	jbe	.asleep				; (one as soon or sooner: it wakes us)
+.arm:
+	mov	[g_wt_armed],rcx
+	imul	rax,r8,1000
 	xor	edx,edx
 	mov	ecx,1000000000
 	div	rcx
 	mov	[g_wait_ts],rax
 	mov	[g_wait_ts+8],rdx
-	lea	rax,[g_wait_ts]
-	mov	[g_wait_arg+16],rax
-	lea	r8,[g_wait_arg]
-	mov	r9d,24
-	mov	r10d,[g_enter_flags]
-	or	r10d,IORING_ENTER_EXT_ARG
-	jmp	ring_enter_arg
+	call	ring_get_sqe
+	mov	byte [rax+SQE_OPCODE],IORING_OP_TIMEOUT
+	lea	rcx,[g_wait_ts]
+	mov	[rax+SQE_ADDR],rcx
+	mov	dword [rax+SQE_LEN],1
+	mov	dword [rax+SQE_OP_FLAGS],0
+	mov	rcx,OP_WAKE shl 56 or 0xFFFFFFFF
+	mov	[rax+SQE_USER_DATA],rcx
+.asleep:
+	mov	edi,1
+	jmp	ring_enter
 .due:
 	xor	edi,edi				; due already: no wait
 
@@ -549,7 +572,8 @@ OP_UD_RECV	:= 51		; udp: a backend's answer came into a slot
 OP_H_POLL	:= 52		; http: a client between reads has bytes (read as epoll does)
 OP_MPOLL	:= 53		; masque: its epoll is readable
 OP_H_RECV_B	:= 55		; http: a client's read into a provided buffer (engine.inc)
-OP_COUNT	:= 56			; (OP_ADDON = 48: addon/worker.inc; OP_MIG = 54: migrate.inc)
+OP_WAKE		:= 56		; the loop's wake timer (ring_enter_tick)
+OP_COUNT	:= 57			; (OP_ADDON = 48: addon/worker.inc; OP_MIG = 54: migrate.inc)
 
 rodata
 	align 8
@@ -565,8 +589,13 @@ rodata
 			dq on_zc_in, on_zc_out, on_zc_drain
 			dq on_zc_fd, on_zc_poll
 			dq on_b_fd_c, on_b_fd_u, on_b_rd_c, on_b_rd_u, on_b_wr_c, on_b_wr_u
-			dq on_addon, on_h_peek, on_ud_send, on_ud_recv, on_h_poll, on_mpoll, on_mig, on_h_recv_b
+			dq on_addon, on_h_peek, on_ud_send, on_ud_recv, on_h_poll, on_mpoll, on_mig, on_h_recv_b, on_wake
 end rodata
+
+; the wake timer came (or went: a ring torn down)
+on_wake:
+	mov	qword [g_wt_armed],0
+	ret
 
 ring_reap:
 	push	rbx
