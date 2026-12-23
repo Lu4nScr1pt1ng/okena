@@ -29,6 +29,7 @@ GCM256_SIZE	:= GCM_RK11 + 4 * 16		; what a context that may hold AES-256 needs
 rodata
 	align 16
 	gcm_bswap	db 15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0
+	gcm_poly	dq 1, 0xC200000000000000	; (the high half: x^128's reflected rest)
 end rodata
 
 ; xmm1 = the key so far, xmm2 = aeskeygenassist of it: the next round key
@@ -175,29 +176,18 @@ gcm_reduce:
 	por	xmm3,xmm7
 	por	xmm6,xmm8
 	por	xmm6,xmm9
-	; reduction modulo x^128 + x^7 + x^2 + x + 1
+	; reduction modulo x^128 + x^7 + x^2 + x + 1, in two folds of the low
+	; half by the polynomial's reflected constant (0xC2 << 56), each a
+	; carry-less product: what the shifts and XORs of the white paper do
+	movdqu	xmm8,xword [gcm_poly]
 	movdqa	xmm7,xmm3
-	movdqa	xmm8,xmm3
-	movdqa	xmm9,xmm3
-	pslld	xmm7,31
-	pslld	xmm8,30
-	pslld	xmm9,25
-	pxor	xmm7,xmm8
-	pxor	xmm7,xmm9
-	movdqa	xmm8,xmm7
-	pslldq	xmm7,12
-	psrldq	xmm8,4
+	pclmulqdq xmm7,xmm8,0x10
+	pshufd	xmm3,xmm3,0x4E
 	pxor	xmm3,xmm7
-	movdqa	xmm2,xmm3
-	movdqa	xmm4,xmm3
-	movdqa	xmm5,xmm3
-	psrld	xmm2,1
-	psrld	xmm4,2
-	psrld	xmm5,7
-	pxor	xmm2,xmm4
-	pxor	xmm2,xmm5
-	pxor	xmm2,xmm8
-	pxor	xmm3,xmm2
+	movdqa	xmm7,xmm3
+	pclmulqdq xmm7,xmm8,0x10
+	pshufd	xmm3,xmm3,0x4E
+	pxor	xmm3,xmm7
 	pxor	xmm6,xmm3
 	movdqa	xmm0,xmm6
 	ret
