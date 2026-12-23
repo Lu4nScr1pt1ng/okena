@@ -1098,6 +1098,7 @@ acc_again:
 	ret
 .rest:
 	mov	dword [g_acc_resting],1		; (acc_resume arms it again)
+	mov	qword [g_acc_rgap],ACC_RECHECK_US
 	call	rest_publish
 	jmp	.out
 
@@ -1114,11 +1115,14 @@ acc_again:
 ; arms them again once the others have caught up.
 ACC_SLACK	:= 2
 ACC_RECHECK_US	:= 100
+ACC_RECHECK_MAX	:= 1000000	; µs: the longest wait between looks while nothing changes
 
 bss
 	g_acc_resting	dd ?		; an accept was left unarmed by acc_rest
+	g_acc_lsum	dd ?		; the workers' sessions summed at the last look
 	align 8
 	g_acc_rchk	dq ?		; TSC of acc_resume's next look
+	g_acc_rgap	dq ?		; µs to the look after
 end bss
 
 ; g_acc_resting into this worker's heartbeat line. Clobbers rax, rcx.
@@ -1188,9 +1192,42 @@ acc_rest:
 	clc
 	ret
 
-; From the loop, every ACC_RECHECK_US while accepts rest: arm them again
-; (one on each socket that has none of this worker's) when this worker is no
-; longer the heavy one.
+; The workers' sessions summed (this generation's ready ones): eax.
+; Clobbers rcx, rdx, rsi.
+acc_lsum:
+	xor	eax,eax
+	mov	rsi,[g_hb]
+	test	rsi,rsi
+	jz	.out
+	mov	edx,[g_gen]
+	and	edx,1
+	imul	edx,edx,MAX_WORKERS
+	shl	rdx,6
+	add	rsi,rdx
+	xor	ecx,ecx
+.worker:
+	cmp	ecx,[g_workers]
+	jae	.out
+	mov	edx,ecx
+	shl	edx,6
+	cmp	dword [rsi+rdx+HB_READY_OFF],0
+	je	@f
+	add	eax,[rsi+rdx+HB_LOAD_OFF]
+@@:
+	inc	ecx
+	jmp	.worker
+.out:
+	ret
+
+; From the loop while accepts rest: arm them again (one on each socket that
+; has none of this worker's) when this worker is no longer the heavy one.
+; It looks every ACC_RECHECK_US while connections come and go (the sum of
+; the workers' sessions changed since the look before), twice as long after
+; each look that found nothing changed, ACC_RECHECK_MAX at most: with
+; connections held for good (a benchmark's), a worker heavier by a few
+; looked every 100 us for ever, 10000 wakeups a second with nothing to do
+; (5 workers of 8 resting at 64 connections: 8 wakeups a request at 6000
+; requests a second, kernel time per request doubled).
 acc_resume:
 	cmp	dword [g_acc_resting],0
 	je	.out
@@ -1199,8 +1236,27 @@ acc_resume:
 	or	rax,rdx
 	cmp	rax,[g_acc_rchk]
 	jb	.out
-	mov	rcx,[g_tsc_per_us]
-	imul	rcx,rcx,ACC_RECHECK_US
+	push	rax
+	call	acc_lsum
+	mov	rcx,[g_acc_rgap]
+	cmp	eax,[g_acc_lsum]
+	mov	[g_acc_lsum],eax
+	je	.same
+	mov	ecx,ACC_RECHECK_US
+	jmp	.gap
+.same:
+	add	rcx,rcx
+	cmp	rcx,ACC_RECHECK_MAX
+	jbe	.gap
+	mov	ecx,ACC_RECHECK_MAX
+.gap:
+	cmp	rcx,ACC_RECHECK_US
+	jae	@f
+	mov	ecx,ACC_RECHECK_US
+@@:
+	mov	[g_acc_rgap],rcx
+	pop	rax
+	imul	rcx,[g_tsc_per_us]
 	add	rax,rcx
 	mov	[g_acc_rchk],rax
 	cmp	dword [g_draining],0
