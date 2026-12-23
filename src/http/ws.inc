@@ -594,13 +594,22 @@ ws_unmask:
 	sub	ecx,8
 	jmp	@b
 @@:
-	test	ecx,ecx
+	; under 8 left: 4, 2 and 1 at a time (the key repeats every 4 bytes:
+	; after 4 it is where it was, after 2 turned by 16 bits)
+	test	ecx,4
+	jz	@f
+	xor	[rsi],edx
+	add	rsi,4
+@@:
+	test	ecx,2
+	jz	@f
+	xor	[rsi],dx
+	add	rsi,2
+	ror	rdx,16
+@@:
+	test	ecx,1
 	jz	@f
 	xor	[rsi],dl
-	ror	rdx,8
-	inc	rsi
-	dec	ecx
-	jmp	@b
 @@:
 	pop	rsi
 	pop	rcx
@@ -844,7 +853,53 @@ ws_message:
 @@:
 	mov	rsi,rcx
 	mov	ecx,edx
+	; under 126 bytes: two loads that overlap, then the stores (the
+	; message moved back 2 bytes onto itself is safe so: every byte is
+	; read before any is written). rep movsb's start was most of an echo's
+	; time in ws_message
+	cmp	ecx,16
+	ja	.s32
+	cmp	ecx,8
+	jae	.s16
+	cmp	ecx,4
+	jae	.s8
+	test	ecx,ecx
+	jz	.s_done
+	mov	r10d,ecx
+	shr	r10d,1
+	movzx	eax,byte [rsi]
+	movzx	r8d,byte [rsi+rcx-1]
+	movzx	r9d,byte [rsi+r10]
+	mov	[rdi],al
+	mov	[rdi+r10],r9b
+	mov	[rdi+rcx-1],r8b
+	jmp	.s_done
+.s8:
+	mov	eax,[rsi]
+	mov	r8d,[rsi+rcx-4]
+	mov	[rdi],eax
+	mov	[rdi+rcx-4],r8d
+	jmp	.s_done
+.s16:
+	mov	rax,[rsi]
+	mov	r8,[rsi+rcx-8]
+	mov	[rdi],rax
+	mov	[rdi+rcx-8],r8
+	jmp	.s_done
+.s32:
+	cmp	ecx,32
+	ja	.s_long
+	vmovdqu	xmm0,[rsi]
+	vmovdqu	xmm1,[rsi+rcx-16]
+	vmovdqu	[rdi],xmm0
+	vmovdqu	[rdi+rcx-16],xmm1
+	jmp	.s_done
+.s_long:
 	rep	movsb
+	mov	r13,rdi
+	jmp	.out
+.s_done:
+	add	rdi,rcx
 	mov	r13,rdi
 .out:
 	add	rsp,WM_SIZE
@@ -859,6 +914,40 @@ ws_message:
 ws_utf8:
 	lea	rdx,[rsi+rcx]
 	mov	r8,0x8080808080808080
+	; all ASCII, the usual text: whole words, then the last bytes in one
+	; look (words that overlap what was seen), not one at a time
+	cmp	ecx,8
+	jb	.small
+.words:
+	lea	rax,[rsi+8]
+	cmp	rax,rdx
+	ja	.tail8
+	test	[rsi],r8
+	jnz	.byte
+	add	rsi,8
+	jmp	.words
+.tail8:
+	test	[rdx-8],r8
+	jz	.ok
+	jmp	.byte
+.small:
+	cmp	ecx,4
+	jb	.tiny
+	mov	eax,[rsi]
+	or	eax,[rdx-4]
+	test	eax,0x80808080
+	jz	.ok
+	jmp	.byte
+.tiny:
+	test	ecx,ecx
+	jz	.ok
+	mov	al,[rsi]
+	or	al,[rdx-1]
+	shr	ecx,1
+	or	al,[rsi+rcx]
+	test	al,0x80
+	jz	.ok
+	jmp	.byte
 .ascii:
 	lea	rax,[rsi+8]
 	cmp	rax,rdx
