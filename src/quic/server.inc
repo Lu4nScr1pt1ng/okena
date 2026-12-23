@@ -28,7 +28,7 @@ QRX_N		:= 32				; datagrams a recvmmsg takes
 QRX_BUDGET	:= 8				; recvmmsgs a turn of the loop, then the
 						; rest waits for the next (qs_resume)
 QRX_SZ		:= 65536			; (GRO: several datagrams of a flow at once)
-QTX_N		:= 64				; datagrams a sendmmsg sends
+QTX_N		:= 16				; datagrams a sendmmsg sends
 QTX_SZ		:= 65536				; a datagram's room (a large path: loopback)
 QUIC_ACK_HOLD	:= 5000				; µs an ACK alone waits for an answer
 QUIC_DGRAM	:= 1350				; the largest datagram okena sends
@@ -555,6 +555,27 @@ qc_tp_check:
 .out:
 	pop	r12
 	pop	rbx
+	ret
+
+; rax = value (< 2^62): eax = how many bytes its shortest varint takes.
+; Keeps everything but rax.
+qv_len:
+	cmp	rax,64
+	jb	.one
+	cmp	rax,16384
+	jb	.two
+	cmp	rax,1 shl 30
+	jb	.four
+	mov	eax,8
+	ret
+.four:
+	mov	eax,4
+	ret
+.two:
+	mov	eax,2
+	ret
+.one:
+	mov	eax,1
 	ret
 
 ; rdi = out, rax = value (< 2^62): its shortest varint, rdi past it.

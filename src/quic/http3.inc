@@ -6135,10 +6135,27 @@ qc_app_write:
 	jmp	.done
 .write:
 	mov	[r15+QC_RR],ecx
-	; STREAM, OFF|LEN(|FIN): id, offset (8-byte varint), length (2 bytes)
+	; STREAM, OFF|LEN(|FIN): id, offset, length (varints): the room past its
+	; header as it will be (the packet filled with data, not padding)
 	mov	rcx,r14
 	sub	rcx,rdi
-	sub	rcx,1 + 8 + 8 + 4
+	push	rax
+	mov	rax,[r8+QST_ID]
+	call	qv_len
+	sub	rcx,rax
+	mov	rax,[r9+TX_SENT]
+	test	rax,rax
+	jz	@f
+	call	qv_len
+	sub	rcx,rax
+@@:
+	pop	rax
+	sub	rcx,1 + 2			; (the type; a length of 2 bytes: 4 past 16383)
+	cmp	rcx,16383
+	jbe	@f
+	sub	rcx,2
+@@:
+	test	rcx,rcx
 	jle	.done
 	cmp	rax,rcx
 	jbe	@f
