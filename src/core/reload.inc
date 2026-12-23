@@ -112,6 +112,7 @@ macro plan_regions action
 	action g_plan_mpevery, 4
 	action g_tuns, TNL_SIZE * MAX_TUNS, g_plan_tuns, TNL_SIZE
 	action g_plan_qcc, 4
+	action g_plan_qpoff, 4
 	action g_plan_qlb_len, 4
 	action g_plan_qlb_sid, 4
 	action g_plan_qlb_keyed, 4

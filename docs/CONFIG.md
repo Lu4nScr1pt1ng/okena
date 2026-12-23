@@ -2342,6 +2342,7 @@ with `Alt-Svc`. To be found on the first visit, publish a DNS HTTPS record:
 | `early_data on` | accept 0-RTT; only GET, HEAD and OPTIONS proceed, marked `Early-Data: 1` (HTTP/3 only) |
 | `preferred_address ADDR:PORT [ADDR:PORT]` | an address clients move to after the handshake (HTTP/3 only) |
 | `okena { quic_cc bbr }` | congestion control (CUBIC by default) |
+| `okena { quic_qpack off }` | offer clients no QPACK dynamic table for their requests (SETTINGS_QPACK_MAX_TABLE_CAPACITY 0): requests come in static references and literals, okena acknowledges no field sections and keeps no table for them. Answers still use okena's own table. On by default |
 | `okena { quic_server_id HEX key=HEX rotation=N }` | QUIC-LB connection IDs, so a load balancer in front can route by connection ID |
 
 

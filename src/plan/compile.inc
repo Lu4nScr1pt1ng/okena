@@ -360,6 +360,7 @@ bss
 	g_plan_tuns	dd ?
 	g_tuns:		rb TNL_SIZE * MAX_TUNS
 	g_plan_qcc		dd ?		; quic_cc: 0 cubic, 1 bbr
+	g_plan_qpoff		dd ?		; quic_qpack off: no QPACK dynamic table for requests
 	g_plan_qlb_len		dd ?		; quic_server_id: its bytes (0: none)
 	g_plan_qlb_sid		rb 4
 	g_plan_qlb_keyed	dd ?		; its key= was given
@@ -930,6 +931,9 @@ compile_settings:
 	lea	rcx,[dir_table + D_SIZE*DIR_QUIC_CC]
 	cmp	rax,rcx
 	je	.quic_cc
+	lea	rcx,[dir_table + D_SIZE*DIR_QUIC_QPACK]
+	cmp	rax,rcx
+	je	.quic_qpack
 	lea	rcx,[dir_table + D_SIZE*DIR_KEYLOG]
 	cmp	rax,rcx
 	je	.keylog
@@ -957,6 +961,16 @@ compile_settings:
 	cmp	dword [rax+A_VLEN],3		; (bbr; the schema allows no other of 3)
 	sete	cl
 	mov	[g_plan_qcc],ecx
+	jmp	.advance
+.quic_qpack:
+	; quic_qpack on|off: the QPACK dynamic table a client may use for its
+	; requests (SETTINGS_QPACK_MAX_TABLE_CAPACITY), for connections made
+	; from now on
+	mov	rax,[rbx+N_ARGS]
+	xor	ecx,ecx
+	cmp	dword [rax+A_VLEN],3		; (off; the schema allows no other of 3)
+	sete	cl
+	mov	[g_plan_qpoff],ecx
 	jmp	.advance
 .quic_sid:
 	; quic_server_id HEX: this instance's server ID in its QUIC connection

@@ -3296,6 +3296,11 @@ qp_uni_bytes:
 	jc	.parsed
 	cmp	rax,QP_CAPACITY
 	ja	.stream_error
+	test	rax,rax				; (none offered: quic_qpack off)
+	jz	@f
+	cmp	dword [g_plan_qpoff],0
+	jne	.stream_error
+@@:
 	mov	[r15+QC_QP_CAP],eax
 .shrink:
 	mov	eax,[r15+QC_QP_SIZE]
@@ -6022,9 +6027,12 @@ qc_app_write:
 	mov	dword [rdi+4],0x01030400	; 00, SETTINGS of 3 bytes: id 1,
 	mov	word [rdi+8],(QP_CAPACITY shr 8) or 0x40 or ((QP_CAPACITY and 255) shl 8)	; 2-byte value
 	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a client's: no dynamic table, the
-	jz	@f				; responses in static references and
-	mov	word [rdi+8],0x0040		; literals: h3u.inc decodes them as they
-@@:						; come, never blocked)
+	jnz	.no_table			; responses in static references and
+	cmp	dword [g_plan_qpoff],0		; literals: h3u.inc decodes them as they
+	je	@f				; come, never blocked; a server's with
+.no_table:					; quic_qpack off: requests the same)
+	mov	word [rdi+8],0x0040
+@@:
 	add	rdi,10
 	test	dword [r15+QC_FLAGS],QF_CLIENT	; a server: ENABLE_CONNECT_PROTOCOL
 	jnz	.xset_client			; (RFC 9220): WebSocket, connect-udp
