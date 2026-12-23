@@ -40,7 +40,8 @@ Z_DONE		:= 28				; d
 Z_BITS		:= 32				; q
 Z_HEAD		:= 40				; d: its gzip header went out
 Z_HASH		:= 64				; d each: the place + 1
-Z_WIN		:= Z_HASH + (4 shl Z_HBITS)
+Z_WIN		:= Z_HASH + (4 shl Z_HBITS) + 32	; (32 bytes between: zeros, the byte before the
+						; first a literal's context reads)
 Z_OUT		:= Z_WIN + Z_WINCAP
 Z_OUTCAP	:= 32768
 Z_SIZE		:= Z_OUT + Z_OUTCAP

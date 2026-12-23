@@ -1,5 +1,5 @@
 ; `compress br`: Brotli (RFC 7932) as the answer goes out, on compress.inc's context:
-; its window, a hash of four bytes with one place each, its LZ77: at each place the
+; its window, a hash of five bytes with one place each, its LZ77: at each place the
 ; last distance and the hash's candidate, a short copy giving way to a better one a
 ; byte later.
 ;
@@ -11,27 +11,36 @@
 ; would make larger goes as an uncompressed meta-block. The window is 64 KiB
 ; (WBITS 16), the distances at most 32 KiB, as the matcher finds them.
 ;
-; One literal tree, one insert-and-copy tree, one distance tree a meta-block: no
-; block switches, no context modeling; NPOSTFIX and NDIRECT 0; a distance that is
-; one of the last four is said by its code, the last one, with a short insert and
-; copy, by the command's symbol alone.
+; The literals are coded by what came before them (context mode UTF8): the class
+; of the byte before a literal (a digit, a letter, an opening bracket or a
+; separator, anything else) picks one of up to BR_NGRP literal trees, through a
+; context map sent with the meta-block. A class with too few literals goes with
+; the others' tree, and a short piece has one tree only. One insert-and-copy tree
+; and one distance tree a meta-block: no block switches; NPOSTFIX and NDIRECT 0; a
+; distance that is one of the last four is said by its code, the last one, with a
+; short insert and copy, by the command's symbol alone.
 
 Z_KIND		:= 44				; d: 0 gzip, 1 br, 2 zstd (compress.inc's context)
 Z_BRRING	:= 48				; 4 d: the last distances, the last first
 assert Z_BRRING + 16 <= Z_HASH
 BR_MAXLEN	:= 1024				; a copy, at most (as far as it is looked at)
 BR_MAXDIST	:= 65000			; WBITS 16: up to 65520 back
-BR_HBITS	:= 13				; the hash: 8192 places, one each (32 KiB)
+BR_HBITS	:= 13				; the hash: 8192 places
+assert 4 shl BR_HBITS <= 4 shl Z_HBITS		; (a place each: 32 KiB)
+BR_HMIN		:= 5				; the bytes hashed (a place needs this many left)
 BR_LAZY		:= 16				; a match this long is taken as it is
 BR_LAZY_GAIN	:= 3				; else one a byte later that saves this many
 						; more bits is taken there
 BR_IMPLICIT_BIT	:= 24				; the command's distance word: its symbol implies
 BR_IMPLICIT	:= 1 shl BR_IMPLICIT_BIT	; the last distance
-BR_HMUL		:= 0x1E35A7BD
 BR_LITBITS	:= 6				; what a literal takes, about
 BR_CMDBITS	:= 9				; an insert-and-copy symbol and its extras, about
 BR_DISTBITS	:= 3				; a given distance: its code past log2
 BR_CMDS		:= H_UP_CAP / 3 + 16		; commands a piece (each copy covers 3 bytes)
+BR_NGRP		:= 4				; literal trees a meta-block, at most
+BR_CTXMIN	:= 256				; a piece with fewer literals: one literal tree
+BR_GRPMIN	:= 24				; a class with fewer goes with group 0's tree
+BR_DISTMAX	:= 128				; a piece of more symbols than these: one tree
 assert H_UP_CAP < 65536				; (an insert, a meta-block's MLEN: 16 bits)
 assert H_UP_CAP * 10 / 8 + 4096 <= Z_OUTCAP - Z_FRAME - 64
 
@@ -49,16 +58,29 @@ bss
 	g_br_rwn	dd ?
 	g_z_kind	dd ?			; zip_request to zip_head: which one
 	g_br_one	dq ?			; br_oneshot's context
+	g_br_skip1	dd ?			; the place after a copy's first is in the hash
+	g_br_ntree	dd ?			; literal trees this meta-block
 	align 16
 	g_br_ring0	rd 4			; the ring as the block found it
+	g_br_gn		rd 8			; literals after each group's classes
+	g_br_gd		rd 8			; and the symbols among them
+	g_br_gofs	rd 8			; each group's tree, as an offset in g_br_lit
+	g_br_gtree	rb 8			; each group's tree (its index)
+	g_br_cm		rb 64			; the context map: a tree a context
+	g_br_mtf	rb 8
+	g_br_cmh	rd 24			; the context map's symbols: their histogram
+	g_br_cmc	rd 24			; and codes
+	g_br_cms	rw 72			; as written: symbol | extra << 8
+	g_br_ncms	dd ?
+	g_br_rlemax	dd ?
 	; the histograms, one after the other (cleared together)
 	align 64
-	g_br_hl		rd 256
+	g_br_hl		rd 256 * BR_NGRP	; (zstd.inc counts its literals in the first 256)
 	g_br_hc		rd 704
 	g_br_hd		rd 64
 	; the codes, as z_put_code wants them: code reversed | bits << 16
 	align 64
-	g_br_lit	rd 256
+	g_br_lit	rd 256 * BR_NGRP
 	g_br_cmdc	rd 704
 	g_br_dist	rd 64
 	g_br_clc	rd 18
@@ -71,6 +93,8 @@ bss
 	align 64
 	g_bh_k		rd 704			; Huffman: counts, sorted, then depths
 	g_bh_s		rw 704			; and their symbols
+	g_bh_t		rd 704			; (the radix sort's other side)
+	g_bh_h		rd 256			; (and its digits)
 	g_bh_nc		rd 34			; how many codes of each length
 	g_bc_next	rd 16
 	align 64
@@ -78,6 +102,8 @@ bss
 end bss
 
 rodata
+	align 8
+	br_hmul		dq 0x1FE35A7BD3579BD3	; the hash's multiplier (of the five bytes << 24)
 	align 4
 	br_ins_base	dd 0,1,2,3,4,5,6,8,10,14,18,26,34,50,66,98,130,194,322,578,1090,2114,6210,22594
 	br_cp_base	dd 2,3,4,5,6,7,8,9,10,12,14,18,22,30,38,54,70,102,134,198,326,582,1094,2118
@@ -90,7 +116,212 @@ rodata
 	br_clbits	db 2,4,3,2,2,4
 	align 2
 	br_gaps		dw 301,132,57,23,10,4,1		; (Ciura's)
+	; the literal groups: each of context mode UTF8's sixteen classes of the byte
+	; before (RFC 7932 7.1, its table for that byte, over four), and each byte's
+	; group (a byte from 128 up is class 0 there): 0 the others, 1 a digit, 2 a
+	; letter, 3 an opening bracket or a separator (, : ;)
+	; the insert codes of 0-129 and the copy codes of 2-133 (as br_cmdsym's)
+	br_icode:
+	repeat 130, i:0
+		if i < 6
+			db i
+		else
+			db ((bsr (i - 2) - 1) shl 1) + ((i - 2) shr (bsr (i - 2) - 1)) + 2
+		end if
+	end repeat
+	br_ccode:
+	repeat 134, i:0
+		if i < 2
+			db 0
+		else if i < 10
+			db i - 2
+		else
+			db ((bsr (i - 6) - 1) shl 1) + ((i - 6) shr (bsr (i - 6) - 1)) + 4
+		end if
+	end repeat
+	br_cgrp		db 0,0,0,0,0,0,3,0,3,0,0,1,2,2,2,2
+	br_lgrp		db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+			db 0,0,0,0,0,0,0,0,3,0,0,0,3,0,0,0,1,1,1,1,1,1,1,1,1,1,3,3,3,0,0,0
+			db 0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,0,0,0,0
+			db 0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,0,0,0,0
+			db 128 dup 0
 end rodata
+
+
+; The LZ77's pieces, in br_block_in's registers (rbx the place, r12, r13d the end,
+; r15d the absolute place + 1, ebp the last distance).
+
+; the literal at rbx counted, in its group's histogram (the group of the byte
+; before it: a guard of zeros before the window). rax, rcx go.
+macro br_literal
+	movzx	eax,byte [r12+Z_WIN+rbx]
+	movzx	ecx,byte [r12+Z_WIN+rbx-1]
+	movzx	ecx,byte [br_lgrp+rcx]
+	shl	ecx,8
+	add	eax,ecx
+	inc	dword [g_br_hl+rax*4]
+end macro
+
+; esi = a command, eax = its symbol, ecx = its insert code, edx = its copy code:
+; kept for the writing (g_br_csym). rdi goes.
+macro br_keep_sym
+	mov	edi,ecx
+	shl	edi,10
+	or	edi,eax
+	push	rdx
+	shl	edx,16
+	or	edi,edx
+	pop	rdx
+	mov	[g_br_csym+rsi*4],edi
+end macro
+
+; the place rbx + off into the hash (when five bytes are there). rcx, rdx, rdi go.
+macro br_put_at off
+	local	skip
+	lea	edi,[rbx+off]
+	mov	ecx,r13d
+	sub	ecx,edi
+	cmp	ecx,BR_HMIN
+	jb	skip
+	mov	rcx,[r12+Z_WIN+rdi]
+	shl	rcx,64 - 8 * BR_HMIN
+	imul	rcx,[br_hmul]
+	shr	rcx,64 - BR_HBITS
+	lea	edx,[r15+off]
+	mov	[r12+Z_HASH+rcx*4],edx
+skip:
+end macro
+
+; how many bytes are alike: r11 = here, rdi = there, r10d = room, len (eax or
+; r8d) = how many are known alike. rcx goes.
+macro br_len len, len64
+	local	q, diff, b, e
+q:
+	lea	ecx,[len+8]
+	cmp	ecx,r10d
+	ja	b
+	mov	rcx,[rdi+len64]
+	xor	rcx,[r11+len64]
+	jnz	diff
+	add	len,8
+	jmp	q
+diff:
+	tzcnt	rcx,rcx
+	shr	ecx,3
+	add	len,ecx
+	jmp	e
+b:
+	cmp	len,r10d
+	jae	e
+	mov	cl,[rdi+len64]
+	cmp	cl,[r11+len64]
+	jne	e
+	inc	len
+	jmp	b
+e:
+end macro
+
+; The best copy at the place rbx + k (k 0 or 1): the last distance (two bytes alike
+; are a copy), then the place the hash held for the next five bytes (four alike,
+; and longer than the last distance's); a distance that is one of the last four
+; costs its code. That place goes in the hash. eax = length (0: none), edx =
+; distance, r9d = score. rcx, rsi, rdi, r8, r10, r11 go.
+macro br_find k
+	local	nohash, ring, noring, cand, c0, c4, cmp_, done
+	mov	r10d,r13d			; room
+	sub	r10d,ebx
+if k
+	dec	r10d
+end if
+	mov	ecx,BR_MAXLEN
+	cmp	r10d,ecx
+	cmova	r10d,ecx
+	lea	r11,[r12+Z_WIN+rbx+k]		; here
+	lea	r8d,[rbx+k]			; how far back a copy may start: the
+	mov	ecx,BR_MAXDIST			; window's start, WBITS'
+	cmp	r8d,ecx
+	cmova	r8d,ecx
+	cmp	r10d,BR_HMIN
+	jb	nohash
+	mov	rsi,[r11]
+	shl	rsi,64 - 8 * BR_HMIN
+	imul	rsi,[br_hmul]
+	shr	rsi,64 - BR_HBITS
+	mov	edi,[r12+Z_HASH+rsi*4]
+	lea	edx,[r15+k]
+	mov	[r12+Z_HASH+rsi*4],edx
+	sub	edx,edi
+	mov	esi,edx				; (how far back the hash's is)
+	jmp	ring
+nohash:
+	xor	esi,esi
+ring:
+	cmp	r10d,2
+	jb	noring
+	cmp	ebp,r8d
+	ja	noring
+	mov	rdi,r11
+	sub	rdi,rbp
+	movzx	edx,word [r11]
+	cmp	dx,[rdi]
+	jne	noring
+	mov	eax,2
+	br_len	eax, rax
+	imul	r9d,eax,BR_LITBITS
+	sub	r9d,BR_CMDBITS
+	jle	noring
+	mov	edx,ebp
+	jmp	cand
+noring:
+	xor	eax,eax
+	xor	edx,edx
+	xor	r9d,r9d
+cand:
+	; the hash's (none: 0, or past the window, or stale: further than any)
+	lea	edi,[rsi-1]
+	cmp	edi,r8d
+	jae	done
+	cmp	esi,edx
+	je	done				; (the last distance's)
+	cmp	eax,r10d
+	jae	done				; (as long as it can be)
+	mov	rdi,r11
+	sub	rdi,rsi
+	movzx	r8d,byte [r11+rax]		; longer: its byte there alike
+	cmp	r8b,[rdi+rax]
+	jne	done
+	mov	r8d,[r11]
+	cmp	r8d,[rdi]
+	jne	done
+	mov	r8d,4
+	br_len	r8d, r8
+	imul	ecx,r8d,BR_LITBITS
+	sub	ecx,BR_CMDBITS
+	cmp	esi,ebp
+	je	c0
+	cmp	esi,[r12+Z_BRRING+4]
+	je	c4
+	cmp	esi,[r12+Z_BRRING+8]
+	je	c4
+	cmp	esi,[r12+Z_BRRING+12]
+	je	c4
+	bsr	edi,esi				; a distance given: its code, past log2
+	add	edi,BR_DISTBITS
+	sub	ecx,edi
+	jmp	cmp_
+c0:
+	sub	ecx,2
+	jmp	cmp_
+c4:
+	sub	ecx,4
+cmp_:
+	cmp	ecx,r9d
+	jle	done
+	mov	r9d,ecx
+	mov	eax,r8d
+	mov	edx,esi
+done:
+end macro
 
 ; zip_feed, a br context: r12, rbp as there, r8/r9d = the piece. Ends in zip_feed's
 ; .frame (its pushes).
@@ -125,64 +356,122 @@ br_block_in:
 	movdqu	xmm0,[r12+Z_BRRING]		; (back to them if the block goes as it is)
 	movdqu	dqword [g_br_ring0],xmm0
 	lea	rdi,[g_br_hl]
-	mov	ecx,256 + 704 + 64
+	mov	ecx,256 * BR_NGRP + 704 + 64
 	xor	eax,eax
 	rep	stosd
+	pxor	xmm0,xmm0
+	movdqu	dqword [g_br_gn],xmm0
+	movdqu	dqword [g_br_gn+16],xmm0
 	mov	dword [g_br_ncmd],0
-	mov	dword [g_br_ins],0
+	mov	dword [g_br_skip1],0
+	; the LZ77, in registers: rbx the place, r15d its absolute place + 1, r14d
+	; the literals since the last copy, ebp the last distance (the ring's first)
+	push	rbp
 	mov	ebx,[r12+Z_POS]
 	mov	r13d,[r12+Z_END]
+	mov	r15d,[r12+Z_ABS]
+	inc	r15d
+	xor	r14d,r14d
+	mov	ebp,[r12+Z_BRRING]
 .next:
 	cmp	ebx,r13d
-	jae	.lz_done
-	mov	edi,ebx
-	mov	esi,[r12+Z_ABS]
-	inc	esi
-	call	br_fast				; eax = length, edx = distance, ecx = kind, r9d = score
+	jae	.lz_end
+	br_find 0
 	test	eax,eax
 	jz	.literal
 	cmp	eax,BR_LAZY			; a longer one a byte later?
 	jae	.take
-	lea	edi,[rbx+1]
-	cmp	edi,r13d
+	lea	ecx,[rbx+1]
+	cmp	ecx,r13d
 	jae	.take
-	push	rax
-	push	rdx
-	push	rcx
-	push	r9
-	mov	esi,[r12+Z_ABS]
-	add	esi,2
-	call	br_fast
-	mov	r8d,r9d
-	pop	r9
-	pop	rcx
-	pop	rdx
-	pop	rax
-	sub	r8d,BR_LAZY_GAIN
-	cmp	r8d,r9d
-	jg	.literal			; (that one is taken there)
+	movd	xmm1,eax
+	movd	xmm2,edx
+	movd	xmm3,r9d
+	br_find 1
+	movd	ecx,xmm3
+	add	ecx,BR_LAZY_GAIN
+	cmp	r9d,ecx
+	jg	.later
+	movd	eax,xmm1
+	movd	edx,xmm2
+	mov	dword [g_br_skip1],1		; (the next place went in the hash)
+	jmp	.take
+.later:
+	; the later one: this byte a literal, that copy taken at the next place
+	; (which went in the hash)
+	movd	xmm1,eax
+	br_literal
+	movd	eax,xmm1
+	inc	ebx
+	inc	r15d
+	inc	r14d
 .take:
-	; a command: what was inserted, this copy
-	mov	r14d,eax			; length
-	mov	r15d,ecx			; kind: 0-3 a last distance, 4 given
+	; a command: what was inserted (r14d), this copy (eax), its distance (edx);
+	; the distance's kind: one of the last four (its code), or given
+	mov	r10d,eax
+	mov	r11d,edx
+	mov	r9d,4
+	cmp	edx,ebp
+	je	.kind0
+	cmp	edx,[r12+Z_BRRING+4]
+	je	.kind1
+	cmp	edx,[r12+Z_BRRING+8]
+	je	.kind2
+	cmp	edx,[r12+Z_BRRING+12]
+	jne	.kinded
+	mov	r9d,3
+	jmp	.kinded
+.kind2:
+	mov	r9d,2
+	jmp	.kinded
+.kind1:
+	mov	r9d,1
+	jmp	.kinded
+.kind0:
+	xor	r9d,r9d
+.kinded:
 	mov	esi,[g_br_ncmd]
+	mov	eax,r10d
 	shl	eax,16
-	or	eax,[g_br_ins]
+	or	eax,r14d
 	mov	dword [g_br_cmd+rsi*8],eax
-	mov	eax,ecx
+	mov	eax,r9d
 	shl	eax,16
-	or	eax,edx
+	or	eax,r11d
 	mov	dword [g_br_cmd+rsi*8+4],eax
 	inc	dword [g_br_ncmd]
+	; its symbol: the insert and copy codes (short ones from the tables)
+	cmp	r14d,130
+	jae	.sym_slow
+	cmp	r10d,134
+	jae	.sym_slow
+	movzx	ecx,byte [br_icode+r14]
+	movzx	edx,byte [br_ccode+r10]
+	test	r9d,r9d				; the last distance, short insert and copy:
+	jnz	.cell				; a symbol that implies it (no distance)
+	cmp	ecx,8
+	jae	.cell
+	cmp	edx,16
+	jae	.cell
+	mov	eax,edx				; (br_implicit)
+	and	eax,8
+	shl	eax,3
+	lea	eax,[rax+rcx*8]
+	mov	edi,edx
+	and	edi,7
+	add	eax,edi
+	br_keep_sym
+	inc	dword [g_br_hc+rax*4]
+	or	dword [g_br_cmd+rsi*8+4],BR_IMPLICIT
+	jmp	.counted
+.sym_slow:
+	mov	eax,r14d
+	mov	edx,r10d
 	push	rsi
-	push	rdx
-	mov	edx,r14d
-	mov	eax,[g_br_ins]
 	call	br_cmdsym			; eax = symbol, ecx = insert code, edx = copy code
-	pop	r8				; (the distance)
 	pop	rsi
-	test	r15d,r15d			; the last distance, short insert and copy:
-	jnz	.explicit			; a symbol that implies it (no distance)
+	test	r9d,r9d
+	jnz	.explicit
 	cmp	ecx,8
 	jae	.explicit
 	cmp	edx,16
@@ -192,73 +481,85 @@ br_block_in:
 	inc	dword [g_br_hc+rax*4]
 	or	dword [g_br_cmd+rsi*8+4],BR_IMPLICIT
 	jmp	.counted
+.cell:
+	mov	eax,ecx				; (br_cmdsym's .sym)
+	shr	eax,3
+	imul	eax,eax,3
+	mov	edi,edx
+	shr	edi,3
+	add	eax,edi
+	movzx	eax,word [br_cell+rax*2]
+	mov	edi,ecx
+	and	edi,7
+	lea	eax,[rax+rdi*8]
+	mov	edi,edx
+	and	edi,7
+	add	eax,edi
 .explicit:
-	call	.keep_sym
+	br_keep_sym
 	inc	dword [g_br_hc+rax*4]
-	mov	eax,r15d
+	mov	eax,r9d
 	cmp	eax,4
 	jb	@f
-	mov	edx,r8d
-	call	br_dcode
+	lea	edx,[r11+3]			; a given distance's code (br_dcode)
+	bsr	ecx,edx
+	dec	ecx
+	shr	edx,cl
+	and	edx,1
+	lea	eax,[rcx*2+rdx+14]
 @@:
 	inc	dword [g_br_hd+rax*4]
-	test	r15d,r15d			; every distance but the last one's code goes
+	test	r9d,r9d				; every distance but the last one's code goes
 	jz	.counted			; in the ring
 	mov	eax,[r12+Z_BRRING+8]		; (the oldest falls off)
 	mov	[r12+Z_BRRING+12],eax
 	mov	rax,[r12+Z_BRRING]
 	mov	[r12+Z_BRRING+4],rax
-	mov	[r12+Z_BRRING],r8d
+	mov	[r12+Z_BRRING],r11d
+	mov	ebp,r11d
 .counted:
-	mov	dword [g_br_ins],0
-	; the places it covers go in the hash: its first two and last two (the
-	; ones between rarely start what comes next, and each costs a store)
-	xor	r15d,r15d			; the place in it
-	call	.put_at
-	cmp	r14d,2
+	xor	r14d,r14d
+	; the places it covers go in the hash: its second and its last (its first is
+	; there; the ones between rarely start what comes next, and each costs a store)
+	cmp	r10d,2
 	jb	.covered
-	mov	r15d,1
-	call	.put_at
-	cmp	r14d,4
-	jb	@f
-	lea	r15d,[r14-2]
-	call	.put_at
+	cmp	dword [g_br_skip1],0
+	jne	@f
+	br_put_at 1
 @@:
-	cmp	r14d,3
+	cmp	r10d,3
 	jb	.covered
-	lea	r15d,[r14-1]
-	call	.put_at
+	br_put_at r10-1
 .covered:
-	add	ebx,r14d			; past it, at once
-	add	[r12+Z_ABS],r14d
+	mov	dword [g_br_skip1],0
+	add	ebx,r10d			; past it, at once
+	add	r15d,r10d
 	jmp	.next
 ; esi = a command, eax = its symbol, ecx = its insert code, edx = its copy
 ; code: kept for the writing (g_br_csym). Keeps all.
 .keep_sym:
 	push	rax
-	push	rcx
 	shl	ecx,10
 	or	eax,ecx
-	mov	ecx,edx
-	shl	ecx,16
-	or	eax,ecx
+	shr	ecx,10
+	push	rdx
+	shl	edx,16
+	or	eax,edx
+	pop	rdx
 	mov	[g_br_csym+rsi*4],eax
-	pop	rcx
 	pop	rax
 	ret
-; r15d = a place in the copy at ebx: into the hash
-.put_at:
-	lea	edi,[rbx+r15]
-	mov	esi,[r12+Z_ABS]
-	lea	esi,[rsi+r15+1]
-	jmp	br_put
 .literal:
-	movzx	eax,byte [r12+Z_WIN+rbx]	; (br_fast put its place in the hash)
-	inc	dword [g_br_hl+rax*4]
-	inc	dword [g_br_ins]
+	br_literal				; (br_find put its place in the hash)
 	inc	ebx
-	inc	dword [r12+Z_ABS]
+	inc	r15d
+	inc	r14d
 	jmp	.next
+.lz_end:
+	pop	rbp
+	dec	r15d
+	mov	[r12+Z_ABS],r15d
+	mov	[g_br_ins],r14d
 .lz_done:
 	mov	[r12+Z_POS],ebx
 	mov	eax,[g_br_ins]
@@ -277,6 +578,7 @@ br_block_in:
 	call	.keep_sym
 	inc	dword [g_br_hc+rax*4]
 @@:
+	call	br_groups			; the literal trees: which group has one
 	; the stream's header, once: WBITS 16
 	mov	r10,[r12+Z_BITS]
 	mov	r11d,[r12+Z_NBITS]
@@ -296,15 +598,35 @@ br_block_in:
 	shl	eax,3
 	mov	ecx,20
 	call	z_put
-	; one block type each, NPOSTFIX 0, NDIRECT 0, its context mode, one tree each
-	xor	eax,eax
-	mov	ecx,13
+	; one block type each, NPOSTFIX 0, NDIRECT 0, the literals' context mode
+	; UTF8, NTREESL (and the context map), NTREESD 1
+	mov	eax,2 shl 9
+	mov	ecx,11
 	call	z_put
-	lea	rsi,[g_br_hl]
+	call	br_cmap
+	xor	eax,eax
+	mov	ecx,1
+	call	z_put
+	; the literal trees, then the commands' and the distances'
+	xor	r13d,r13d			; the group
+.trees:
+	cmp	r13d,BR_NGRP
+	jae	.trees_done
+	cmp	dword [g_br_gn+r13*4],0
+	je	.tree_next
+	mov	esi,r13d
+	shl	esi,10
+	lea	rsi,[g_br_hl+rsi]
+	movzx	edi,byte [g_br_gtree+r13]
+	shl	edi,10
+	lea	rdi,[g_br_lit+rdi]
 	mov	ecx,256
 	mov	edx,8
-	lea	rdi,[g_br_lit]
 	call	br_prefix
+.tree_next:
+	inc	r13d
+	jmp	.trees
+.trees_done:
 	lea	rsi,[g_br_hc]
 	mov	ecx,704
 	mov	edx,10
@@ -318,52 +640,84 @@ br_block_in:
 	; the commands
 	mov	ebx,[g_br_start]		; the place of the next literal
 	xor	r13d,r13d
+	mov	r15d,[g_br_ncmd]
 .cmd:
-	cmp	r13d,[g_br_ncmd]
+	cmp	r13d,r15d
 	jae	.cmds_done
 	mov	r8,[g_br_cmd+r13*8]
-	mov	eax,[g_br_csym+r13*4]		; its symbol, insert and copy codes (.keep_sym)
+	mov	edx,[g_br_csym+r13*4]		; its symbol, insert and copy codes (.keep_sym)
 	inc	r13d
-	mov	ecx,eax
-	shr	ecx,10
-	and	ecx,31
-	mov	edx,eax
-	shr	edx,16
-	and	eax,1023
-	push	rdx
-	push	rcx
-	mov	eax,[g_br_cmdc+rax*4]
-	call	z_put_code
-	pop	rcx
-	movzx	r9d,r8w
-	movzx	eax,byte [br_ins_ext+rcx]
-	test	eax,eax
-	jz	@f
-	mov	edx,r9d
-	sub	edx,[br_ins_base+rcx*4]
-	mov	ecx,eax
+	; its symbol's code, the insert's extra bits and the copy's after it
 	mov	eax,edx
-	call	z_put
+	and	eax,1023
+	mov	eax,[g_br_cmdc+rax*4]
+	movzx	esi,ax				; the bits so far
+	shr	eax,16				; how many
+	mov	ecx,edx
+	shr	ecx,10
+	and	ecx,31				; the insert's code
+	movzx	r9d,r8w				; (the insert)
+	movzx	edi,byte [br_ins_ext+rcx]
+	mov	r14d,r9d
+	sub	r14d,[br_ins_base+rcx*4]
+	shlx	r14,r14,rax
+	or	rsi,r14
+	add	eax,edi
+	shr	edx,16				; the copy's code
+	movzx	edi,byte [br_cp_ext+rdx]
+	mov	r14d,r8d
+	shr	r14d,16
+	sub	r14d,[br_cp_base+rdx*4]
+	shlx	r14,r14,rax
+	or	rsi,r14
+	add	eax,edi				; (39 bits at most: in two puts past 32)
+	cmp	eax,32
+	jbe	@f
+	mov	r14d,esi
+	mov	ecx,r11d
+	shl	r14,cl
+	or	r10,r14
+	mov	[rbp],r10d			; (pending + 32: one whole word out)
+	add	rbp,4
+	shr	r10,32
+	shr	rsi,32
+	sub	eax,32
 @@:
-	pop	rdx
-	movzx	eax,byte [br_cp_ext+rdx]
-	test	eax,eax
-	jz	@f
-	mov	ecx,r8d
-	shr	ecx,16
-	sub	ecx,[br_cp_base+rdx*4]
-	xchg	eax,ecx
-	call	z_put
-@@:
-	; the literals
+	mov	ecx,r11d
+	shl	rsi,cl
+	or	r10,rsi
+	add	r11d,eax
+	cmp	r11d,32
+	jb	.lits
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
+.lits:
+	; the literals, each in its group's tree
 	test	r9d,r9d
 	jz	.distance
 	movzx	eax,byte [r12+Z_WIN+rbx]
-	mov	eax,[g_br_lit+rax*4]
-	call	z_put_code
+	movzx	ecx,byte [r12+Z_WIN+rbx-1]
+	movzx	ecx,byte [br_lgrp+rcx]
+	mov	ecx,[g_br_gofs+rcx*4]
+	mov	eax,[g_br_lit+rcx+rax*4]
+	mov	ecx,r11d
+	movzx	r14d,ax
+	shr	eax,16
+	shl	r14,cl
+	or	r10,r14
+	add	r11d,eax
+	cmp	r11d,32
+	jb	@f
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
+@@:
 	inc	ebx
 	dec	r9d
-	jmp	@b
+	jmp	.lits
 .distance:
 	mov	rdx,r8
 	shr	rdx,32
@@ -379,20 +733,40 @@ br_block_in:
 	cmp	eax,4
 	jae	.given
 	mov	eax,[g_br_dist+rax*4]
-	call	z_put_code
-	jmp	.cmd
+	movzx	r14d,ax
+	shr	eax,16
+	jmp	.dput
 .given:
+	; its code and extra bits (br_dcode): n with (2 + b) << n <= d + 3 < 4 << n
 	and	edx,0xFFFF
-	call	br_dcode			; eax = its code, ecx = bits, edx = extra
-	push	rcx
-	push	rdx
+	add	edx,3
+	bsr	ecx,edx
+	dec	ecx				; n
+	mov	esi,edx
+	shr	esi,cl
+	and	esi,1				; b
+	lea	eax,[rcx*2+14]
+	add	eax,esi				; the code
+	lea	edi,[rsi+2]
+	shl	edi,cl
+	sub	edx,edi				; the extra
 	mov	eax,[g_br_dist+rax*4]
-	call	z_put_code
-	pop	rax
-	pop	rcx
-	test	ecx,ecx
-	jz	.cmd
-	call	z_put
+	movzx	r14d,ax
+	shr	eax,16
+	shlx	rdx,rdx,rax
+	or	r14,rdx
+	add	eax,ecx
+.dput:
+	mov	ecx,r11d
+	shl	r14,cl
+	or	r10,r14
+	add	r11d,eax
+	cmp	r11d,32
+	jb	.cmd
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
 	jmp	.cmd
 .cmds_done:
 	; an empty metadata block: ISLAST 0, MNIBBLES 0 (11), reserved 0, MSKIPBYTES 0;
@@ -430,6 +804,360 @@ br_block_in:
 	mov	[r12+Z_BITS],r10
 	mov	[r12+Z_NBITS],r11d
 .empty:
+	ret
+
+; After the LZ77: which groups get a literal tree. A short piece has one (every
+; group's literals counted as group 0's); else a group with few literals goes
+; with group 0. g_br_gtree, g_br_gofs, g_br_ntree and the context map (g_br_cm)
+; follow. rax-rdx, rsi, rdi, r8, r9 go.
+br_groups:
+	; the literals of each group
+	xor	r8d,r8d
+.gsum:
+	mov	esi,r8d
+	shl	esi,10
+	vpxor	xmm0,xmm0,xmm0
+	xor	ecx,ecx
+@@:
+	vpaddd	ymm0,ymm0,yword [g_br_hl+rsi+rcx*4]
+	add	ecx,8
+	cmp	ecx,256
+	jb	@b
+	vextracti128 xmm1,ymm0,1
+	vpaddd	xmm0,xmm0,xmm1
+	vpshufd	xmm1,xmm0,0x4E
+	vpaddd	xmm0,xmm0,xmm1
+	vpshufd	xmm1,xmm0,0xB1
+	vpaddd	xmm0,xmm0,xmm1
+	vmovd	[g_br_gn+r8*4],xmm0
+	inc	r8d
+	cmp	r8d,BR_NGRP
+	jb	.gsum
+	; the symbols each group uses, and all of them together (eight counts a step:
+	; their bits not 0, or'd across the groups)
+	vpxor	xmm7,xmm7,xmm7
+	xor	ecx,ecx
+	xor	r9d,r9d				; together
+	mov	qword [g_br_gd],0
+	mov	qword [g_br_gd+8],0
+	mov	qword [g_br_gd+16],0
+.distinct:
+	xor	edx,edx				; this step's, together
+	xor	r8d,r8d				; the group
+@@:
+	mov	esi,r8d
+	shl	esi,10
+	vpcmpeqd ymm0,ymm7,yword [g_br_hl+rsi+rcx*4]
+	vmovmskps eax,ymm0
+	xor	eax,0xFF
+	or	edx,eax
+	popcnt	eax,eax
+	add	[g_br_gd+r8*4],eax
+	inc	r8d
+	cmp	r8d,BR_NGRP
+	jb	@b
+	popcnt	edx,edx
+	add	r9d,edx
+	add	ecx,8
+	cmp	ecx,256
+	jb	.distinct
+	vzeroupper
+	; one tree when the piece is short or its bytes are of all kinds (binary: the
+	; classes say nothing there, and each tree costs its description)
+	mov	eax,[g_br_gn]
+	add	eax,[g_br_gn+4]
+	add	eax,[g_br_gn+8]
+	add	eax,[g_br_gn+12]
+	add	eax,[g_br_gn+16]
+	xor	r10d,r10d			; all go: no
+	cmp	eax,BR_CTXMIN
+	jb	.all
+	cmp	r9d,BR_DISTMAX
+	jbe	@f
+.all:
+	mov	r10d,1
+@@:
+	mov	r8d,1				; the group
+.merge:
+	cmp	r8d,BR_NGRP
+	jae	.merged
+	mov	eax,[g_br_gn+r8*4]
+	test	eax,eax
+	jz	.m_next
+	test	r10d,r10d
+	jnz	.go
+	cmp	eax,BR_GRPMIN			; few literals, or few for its symbols: its
+	jb	.go				; tree would cost more than it saves
+	mov	edx,[g_br_gd+r8*4]
+	lea	edx,[rdx*2+rdx]
+	cmp	eax,edx
+	jae	.m_next
+.go:
+	add	[g_br_gn],eax			; its counts into group 0's
+	mov	dword [g_br_gn+r8*4],0
+	mov	esi,r8d
+	shl	esi,10
+	xor	ecx,ecx
+@@:
+	vmovdqu	ymm0,yword [g_br_hl+rsi+rcx*4]
+	vpaddd	ymm0,ymm0,yword [g_br_hl+rcx*4]
+	vmovdqu	yword [g_br_hl+rcx*4],ymm0
+	add	ecx,8
+	cmp	ecx,256
+	jb	@b
+	vzeroupper
+.m_next:
+	inc	r8d
+	jmp	.merge
+.merged:
+	; the trees, in group order (a meta-block has one even with no literal at
+	; all: group 0's, of a symbol never used)
+	mov	eax,[g_br_gn]
+	or	eax,[g_br_gn+4]
+	or	eax,[g_br_gn+8]
+	or	eax,[g_br_gn+12]
+	or	eax,[g_br_gn+16]
+	jnz	@f
+	mov	dword [g_br_gn],1
+	inc	dword [g_br_hl]
+@@:
+	xor	ecx,ecx				; trees so far
+	xor	r8d,r8d
+.tree:
+	xor	eax,eax
+	cmp	dword [g_br_gn+r8*4],0
+	je	@f
+	mov	eax,ecx
+	inc	ecx
+@@:
+	mov	[g_br_gtree+r8],al
+	shl	eax,10
+	mov	[g_br_gofs+r8*4],eax
+	inc	r8d
+	cmp	r8d,BR_NGRP
+	jb	.tree
+	mov	[g_br_ntree],ecx
+	; the context map: each class's group's tree, four contexts each (the
+	; class of the byte before, by the one before it); a class whose group has
+	; no literals takes the tree before it (a run, cheaper to say)
+	xor	ecx,ecx				; the class
+	xor	edx,edx				; the tree before
+.class:
+	movzx	eax,byte [br_cgrp+rcx]
+	cmp	dword [g_br_gn+rax*4],0
+	je	@f
+	movzx	edx,byte [g_br_gtree+rax]
+@@:
+	imul	eax,edx,0x01010101
+	mov	dword [g_br_cm+rcx*4],eax
+	inc	ecx
+	cmp	ecx,16
+	jb	.class
+	ret
+
+; r10, r11d, rbp: NTREESL (g_br_ntree) as RFC 7932 9.2's variable-length number,
+; and with two trees or more the literal context map (7.3): move-to-front, runs of
+; zeros, its own prefix code. rax-rdx, rsi, rdi, r8, r9, r13, r14 go.
+br_cmap:
+	mov	eax,[g_br_ntree]
+	dec	eax
+	jnz	@f
+	xor	eax,eax				; one tree
+	mov	ecx,1
+	jmp	z_put
+@@:
+	mov	r8d,eax				; NTREESL - 1: 1, 3 bits of its log2, the rest
+	bsr	r9d,eax
+	mov	eax,r9d
+	shl	eax,1
+	or	eax,1
+	mov	ecx,4
+	call	z_put
+	test	r9d,r9d
+	jz	@f
+	mov	eax,r8d
+	btr	eax,r9d
+	mov	ecx,r9d
+	call	z_put
+@@:
+	; move-to-front, in place
+	mov	qword [g_br_mtf],0
+	mov	dword [g_br_mtf],0x03020100
+	mov	byte [g_br_mtf+4],4
+	xor	ecx,ecx
+.mtf:
+	movzx	eax,byte [g_br_cm+rcx]
+	xor	edx,edx
+@@:
+	cmp	[g_br_mtf+rdx],al
+	je	@f
+	inc	edx
+	jmp	@b
+@@:
+	mov	[g_br_cm+rcx],dl		; its place in the list
+	test	edx,edx
+	jz	.mtf_next
+@@:
+	mov	sil,[g_br_mtf+rdx-1]		; to the front
+	mov	[g_br_mtf+rdx],sil
+	dec	edx
+	jnz	@b
+	mov	[g_br_mtf],al
+.mtf_next:
+	inc	ecx
+	cmp	ecx,64
+	jb	.mtf
+	; the longest run of zeros: RLEMAX
+	xor	ecx,ecx
+	xor	edx,edx				; this run
+	xor	r8d,r8d				; the longest
+.run:
+	cmp	byte [g_br_cm+rcx],0
+	jne	@f
+	inc	edx
+	cmp	edx,r8d
+	jbe	.run_next
+	mov	r8d,edx
+	jmp	.run_next
+@@:
+	xor	edx,edx
+.run_next:
+	inc	ecx
+	cmp	ecx,64
+	jb	.run
+	xor	r14d,r14d			; RLEMAX
+	cmp	r8d,2
+	jb	@f
+	bsr	r14d,r8d
+@@:
+	; the symbols: a run of zeros as RLEMAX codes (code k: 2^k .. 2^(k+1)-1 of
+	; them, k extra bits), a single zero as 0, a tree n as n + RLEMAX
+	lea	rdi,[g_br_cmh]
+	mov	ecx,24
+	xor	eax,eax
+	rep	stosd
+	mov	dword [g_br_ncms],0
+	xor	ecx,ecx
+.sym:
+	cmp	ecx,64
+	jae	.syms
+	movzx	eax,byte [g_br_cm+rcx]
+	test	eax,eax
+	jz	.zeros
+	add	eax,r14d
+	xor	edx,edx
+	call	.emit
+	inc	ecx
+	jmp	.sym
+.zeros:
+	mov	r9d,ecx				; how many
+@@:
+	inc	r9d
+	cmp	r9d,64
+	jae	@f
+	cmp	byte [g_br_cm+r9],0
+	je	@b
+@@:
+	sub	r9d,ecx
+	add	ecx,r9d
+.zrun:
+	test	r9d,r9d
+	jz	.sym
+	cmp	r9d,2
+	jb	.zone
+	test	r14d,r14d
+	jz	.zone
+	bsr	eax,r9d
+	cmp	eax,r14d
+	jbe	@f
+	mov	eax,r14d
+@@:
+	mov	edx,2				; the most code k says: 2^(k+1) - 1
+	push	rcx
+	mov	ecx,eax
+	shl	edx,cl
+	pop	rcx
+	dec	edx
+	cmp	r9d,edx
+	jbe	@f
+	sub	r9d,edx				; (a longer run: code k, all of it, and again)
+	mov	edx,1
+	push	rcx
+	mov	ecx,eax
+	shl	edx,cl
+	pop	rcx
+	dec	edx
+	call	.emit
+	jmp	.zrun
+@@:
+	mov	edx,1
+	push	rcx
+	mov	ecx,eax
+	shl	edx,cl
+	pop	rcx
+	neg	edx
+	add	edx,r9d				; the extra: the run past 2^k
+	xor	r9d,r9d
+	call	.emit
+	jmp	.zrun
+.zone:
+	xor	eax,eax
+	xor	edx,edx
+	call	.emit
+	dec	r9d
+	jmp	.zrun
+.syms:
+	mov	[g_br_rlemax],r14d		; (z_put takes r14)
+	; RLEMAX: 0, or 1 and 4 bits of RLEMAX - 1
+	xor	eax,eax
+	mov	ecx,1
+	test	r14d,r14d
+	jz	@f
+	lea	eax,[r14*2-1]
+	mov	ecx,5
+@@:
+	call	z_put
+	; its prefix code, over NTREESL + RLEMAX symbols
+	mov	ecx,[g_br_ntree]
+	add	ecx,[g_br_rlemax]
+	lea	eax,[rcx-1]
+	bsr	edx,eax
+	inc	edx				; the bits a symbol takes in the simple form
+	lea	rsi,[g_br_cmh]
+	lea	rdi,[g_br_cmc]
+	call	br_prefix
+	xor	r13d,r13d
+.put:
+	cmp	r13d,[g_br_ncms]
+	jae	.put_done
+	movzx	edx,word [g_br_cms+r13*2]
+	movzx	r8d,dl
+	mov	eax,[g_br_cmc+r8*4]
+	call	z_put_code
+	test	r8d,r8d
+	jz	.put_next
+	cmp	r8d,[g_br_rlemax]
+	ja	.put_next
+	movzx	eax,dh				; a run's extra bits
+	mov	ecx,r8d
+	call	z_put
+.put_next:
+	inc	r13d
+	jmp	.put
+.put_done:
+	mov	eax,1				; IMTF: the map is moved to front
+	mov	ecx,1
+	jmp	z_put
+; eax = a symbol, edx = its extra: into the sequence, counted. Keeps all but rdx.
+.emit:
+	inc	dword [g_br_cmh+rax*4]
+	shl	edx,8
+	or	edx,eax
+	push	rax
+	mov	eax,[g_br_ncms]
+	mov	[g_br_cms+rax*2],dx
+	inc	dword [g_br_ncms]
+	pop	rax
 	ret
 
 ; r12 = the one-shot context (a worker's, made the first time). CF when there is
@@ -569,158 +1297,14 @@ br_implicit:
 	pop	rdx
 	ret
 
-; edi = a place in the window, esi = its absolute place + 1: into the hash
-; (four bytes there). Keeps all but rax, rdi.
-br_put:
-	mov	eax,r13d
-	sub	eax,edi
-	cmp	eax,4
-	jb	.out
-	mov	eax,[r12+Z_WIN+rdi]
-	imul	eax,eax,BR_HMUL
-	shr	eax,32 - BR_HBITS
-	mov	[r12+Z_HASH+rax*4],esi
-.out:
-	ret
-
-; The best copy at a place: the last distance (two bytes
-; alike are a copy), and the one place the hash holds for the next four
-; bytes; a distance found there that is one of the other last three is
-; said by its code. edi = a place, esi = its absolute place + 1 (which goes
-; in the hash), r12, r13d as there. eax = length (0: none), edx = distance,
-; ecx = kind, r9d = score. rax-rdx, rsi, rdi, r8-r11, r14, r15 go.
-br_fast:
-	mov	r10d,r13d
-	sub	r10d,edi			; room
-	cmp	r10d,BR_MAXLEN
-	jbe	@f
-	mov	r10d,BR_MAXLEN
-@@:
-	xor	eax,eax
-	xor	edx,edx
-	mov	ecx,4
-	xor	r9d,r9d
-	mov	r15d,esi
-	cmp	r10d,2
-	jb	.out
-	lea	r11,[r12+Z_WIN+rdi]		; here
-	; the last distance (in the window: its place no earlier than the window's)
-	mov	r14d,[r12+Z_BRRING]
-	mov	rsi,r11
-	sub	rsi,r14
-	lea	rdi,[r12+Z_WIN]
-	cmp	rsi,rdi
-	jb	.hash
-	movzx	r8d,word [r11]
-	cmp	r8w,[rsi]
-	jne	.hash
-	call	.length
-	imul	r9d,r8d,BR_LITBITS
-	sub	r9d,BR_CMDBITS
-	jg	@f
-	xor	r9d,r9d
-	jmp	.hash
-@@:
-	mov	eax,r8d
-	mov	edx,r14d
-	xor	ecx,ecx
-.hash:
-	cmp	r10d,4
-	jb	.out
-	mov	r8d,[r11]
-	imul	esi,r8d,BR_HMUL
-	shr	esi,32 - BR_HBITS
-	lea	rsi,[r12+Z_HASH+rsi*4]
-	mov	r14d,[rsi]			; the place + 1 these bytes were last at
-	mov	[rsi],r15d			; (now this one)
-	test	r14d,r14d
-	jz	.out
-	mov	edi,r15d
-	sub	edi,r14d			; how far back
-	jbe	.out
-	cmp	edi,BR_MAXDIST
-	ja	.out
-	cmp	edi,edx
-	je	.out				; (the last distance's, found above)
-	mov	rsi,r11
-	sub	rsi,rdi
-	lea	r14,[r12+Z_WIN]
-	cmp	rsi,r14
-	jb	.out
-	cmp	r8d,[rsi]
-	jne	.out
-	mov	r14d,edi
-	call	.length
-	; one of the other last distances: its code, else the distance said
-	mov	edi,1
-	cmp	r14d,[r12+Z_BRRING+4]
-	je	.ring
-	inc	edi
-	cmp	r14d,[r12+Z_BRRING+8]
-	je	.ring
-	inc	edi
-	cmp	r14d,[r12+Z_BRRING+12]
-	je	.ring
-	bsr	esi,r14d
-	add	esi,BR_DISTBITS
-	mov	edi,4
-	jmp	.scored
-.ring:
-	mov	esi,4
-.scored:
-	push	r8
-	imul	r8d,r8d,BR_LITBITS
-	sub	r8d,BR_CMDBITS
-	sub	r8d,esi
-	cmp	r8d,r9d
-	pop	rsi				; (the length)
-	jle	.out
-	mov	r9d,r8d
-	mov	eax,esi
-	mov	edx,r14d
-	mov	ecx,edi
-.out:
-	test	r9d,r9d
-	jg	@f
-	xor	eax,eax
-	xor	r9d,r9d
-@@:
-	ret
-; r11 = here, rsi = there, r10d = room: r8d = how many bytes are alike.
-.length:
-	xor	r8d,r8d
-.q:
-	lea	edi,[r8+8]
-	cmp	edi,r10d
-	ja	.b
-	mov	rdi,[rsi+r8]
-	xor	rdi,[r11+r8]
-	jnz	.diff
-	add	r8d,8
-	jmp	.q
-.diff:
-	tzcnt	rdi,rdi
-	shr	edi,3
-	add	r8d,edi
-	ret
-.b:
-	cmp	r8d,r10d
-	jae	.lend
-	mov	dil,[rsi+r8]
-	cmp	dil,[r11+r8]
-	jne	.lend
-	inc	r8d
-	jmp	.b
-.lend:
-	ret
-
 ; eax = insert, edx = copy: eax = the insert-and-copy symbol, ecx = the insert's
 ; code, edx = the copy's. Keeps r8-r11.
 br_cmdsym:
-	; the insert's code (RFC 7932 5; as the reference encoder computes it)
-	cmp	eax,6
+	; the insert's code (RFC 7932 5; as the reference encoder computes it): a
+	; short one from the table
+	cmp	eax,130
 	jae	@f
-	mov	ecx,eax
+	movzx	ecx,byte [br_icode+rax]
 	jmp	.copy
 @@:
 	cmp	eax,130
@@ -747,6 +1331,11 @@ br_cmdsym:
 	jb	.copy
 	inc	ecx
 .copy:
+	cmp	edx,134
+	jae	@f
+	movzx	esi,byte [br_ccode+rdx]
+	jmp	.sym
+@@:
 	cmp	edx,10
 	jae	@f
 	lea	esi,[rdx-2]
@@ -814,12 +1403,6 @@ br_prefix:
 	mov	r12,rsi
 	mov	r13d,ecx
 	mov	rbx,rdi
-	push	rdx
-	lea	rdi,[g_br_len]
-	mov	ecx,704
-	xor	eax,eax
-	rep	stosb
-	pop	rdx
 	; the symbols used: four at most, the simple form
 	xor	r8d,r8d				; how many
 	xor	ecx,ecx
@@ -836,6 +1419,12 @@ br_prefix:
 	inc	ecx
 	jmp	.count
 .counted:
+	push	rdx
+	lea	rdi,[g_br_len]			; (the alphabet's: br_canon reads those)
+	mov	ecx,r13d
+	xor	eax,eax
+	rep	stosb
+	pop	rdx
 	test	r8d,r8d
 	jnz	@f
 	mov	dword [g_bp_sym],0		; none: one, never used
@@ -921,86 +1510,110 @@ br_prefix:
 	mov	edx,15
 	lea	rdi,[g_br_len]
 	call	br_huff
-	; the lengths as written: runs of zeros as 17s; their histogram
-	lea	rdi,[g_br_clh]
-	mov	ecx,18
-	xor	eax,eax
-	rep	stosd
-	mov	dword [g_br_nseq],0
-	mov	ecx,r13d			; the last one used
+	; the lengths as written: runs of zeros as 17s (into g_br_seq: symbol | extra
+	; << 8, r8d of them); their histogram
+	vpxor	xmm0,xmm0,xmm0
+	vmovdqu	yword [g_br_clh],ymm0
+	vmovdqu	yword [g_br_clh+32],ymm0
+	mov	qword [g_br_clh+64],0
+	mov	ecx,r13d			; the last one used: 32 lengths a step back
+.last:
+	lea	esi,[rcx-32]
+	test	esi,esi
+	jns	@f
+	xor	esi,esi
 @@:
-	dec	ecx
-	cmp	byte [g_br_len+rcx],0
-	je	@b
-	lea	r9d,[rcx+1]			; the end
+	vpcmpeqb ymm1,ymm0,yword [g_br_len+rsi]
+	vpmovmskb eax,ymm1
+	not	eax
+	mov	edx,ecx
+	sub	edx,esi
+	bzhi	eax,eax,edx
+	test	eax,eax
+	jnz	@f
+	mov	ecx,esi
+	jmp	.last
+@@:
+	lzcnt	eax,eax
+	neg	eax
+	lea	r9d,[rsi+rax+32]		; the end: past it
 	xor	ecx,ecx
+	xor	r8d,r8d
 .seq:
 	cmp	ecx,r9d
 	jae	.seq_done
 	movzx	eax,byte [g_br_len+rcx]
 	test	eax,eax
 	jz	.zeros
-	xor	edx,edx
-	call	.emit
+	inc	dword [g_br_clh+rax*4]
+	mov	[g_br_seq+r8*2],ax
+	inc	r8d
 	inc	ecx
 	jmp	.seq
 .zeros:
-	mov	esi,ecx				; how many
+	mov	esi,ecx				; how many: to the next not 0, 32 a step
 @@:
-	inc	esi
-	cmp	byte [g_br_len+rsi],0
-	je	@b
+	vpcmpeqb ymm1,ymm0,yword [g_br_len+rsi]
+	vpmovmskb eax,ymm1
+	not	eax
+	test	eax,eax
+	jnz	@f
+	add	esi,32
+	jmp	@b
+@@:
+	tzcnt	eax,eax
+	add	esi,eax
 	mov	edx,esi
-	sub	edx,ecx
+	sub	edx,ecx				; the run
 	mov	ecx,esi
-	cmp	edx,11
+	cmp	edx,11				; (eleven: a 0, then ten)
 	jne	@f
-	xor	eax,eax
-	push	rdx
-	xor	edx,edx
-	call	.emit
-	pop	rdx
+	inc	dword [g_br_clh]
+	mov	word [g_br_seq+r8*2],0
+	inc	r8d
 	dec	edx
 @@:
 	cmp	edx,3
 	jae	.reps
-.single:
-	test	edx,edx
+	test	edx,edx				; one or two: 0s
 	jz	.seq
-	xor	eax,eax
-	push	rdx
-	xor	edx,edx
-	call	.emit
-	pop	rdx
-	dec	edx
-	jmp	.single
+	add	[g_br_clh],edx
+	mov	word [g_br_seq+r8*2],0
+	mov	word [g_br_seq+r8*2+2],0
+	add	r8d,edx
+	jmp	.seq
 .reps:
+	; 17s: the run - 3 in base 8 (RFC 7932 3.5: each next 17 multiplies), the
+	; digits written from the last, then turned
 	sub	edx,3
-	mov	r8d,[g_br_nseq]			; (written backwards, then turned)
+	mov	esi,r8d
 @@:
-	mov	eax,17
-	push	rdx
-	and	edx,7
-	call	.emit
-	pop	rdx
+	mov	eax,edx
+	and	eax,7
+	shl	eax,8
+	or	eax,17
+	mov	[g_br_seq+r8*2],ax
+	inc	r8d
+	inc	dword [g_br_clh+17*4]
 	shr	edx,3
 	jz	@f
 	dec	edx
 	jmp	@b
 @@:
-	mov	esi,[g_br_nseq]
-	dec	esi
+	lea	edi,[r8-1]
 .turn:
-	cmp	r8d,esi
+	cmp	esi,edi
 	jae	.seq
-	mov	ax,[g_br_seq+r8*2]
-	mov	dx,[g_br_seq+rsi*2]
-	mov	[g_br_seq+r8*2],dx
-	mov	[g_br_seq+rsi*2],ax
-	inc	r8d
-	dec	esi
+	mov	ax,[g_br_seq+rsi*2]
+	mov	dx,[g_br_seq+rdi*2]
+	mov	[g_br_seq+rsi*2],dx
+	mov	[g_br_seq+rdi*2],ax
+	inc	esi
+	dec	edi
 	jmp	.turn
 .seq_done:
+	vzeroupper
+	mov	[g_br_nseq],r8d
 	; the code lengths' code: five bits at most
 	lea	rsi,[g_br_clh]
 	mov	ecx,18
@@ -1024,53 +1637,88 @@ br_prefix:
 .the_one:
 	mov	dword [g_br_clc+rcx*4],0
 @@:
-	xor	eax,eax				; HSKIP 0
-	mov	ecx,2
-	call	z_put
-	mov	r9d,32				; the room left
+	; HSKIP 0, then the code lengths' lengths in their order (as br_clval
+	; and br_clbits say each), till the code is whole: gathered in rdx, r9d bits
+	xor	edx,edx
+	mov	r9d,2
+	mov	edi,32				; the room left
 	xor	r8d,r8d
 .cl:
 	cmp	r8d,18
 	jae	.cl_done
 	movzx	eax,byte [br_clorder+r8]
-	movzx	edx,byte [g_br_cll+rax]
-	movzx	eax,byte [br_clval+rdx]
-	movzx	ecx,byte [br_clbits+rdx]
-	call	z_put
+	movzx	esi,byte [g_br_cll+rax]
+	movzx	eax,byte [br_clval+rsi]
+	movzx	ecx,byte [br_clbits+rsi]
+	shlx	rax,rax,r9
+	or	rdx,rax
+	add	r9d,ecx
+	cmp	r9d,32				; (a whole word: out, the rest kept)
+	jb	@f
+	push	rax
+	mov	ecx,r11d
+	mov	r14d,edx
+	shl	r14,cl
+	or	r10,r14
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	shr	rdx,32
+	sub	r9d,32
+	pop	rax
+@@:
 	inc	r8d
-	test	edx,edx
+	test	esi,esi
 	jz	.cl
 	mov	eax,32
-	mov	ecx,edx
+	mov	ecx,esi
 	shr	eax,cl
-	sub	r9d,eax
+	sub	edi,eax
 	jg	.cl
 .cl_done:
+	mov	r14,rdx
+	mov	eax,r9d
+@@:
+	mov	ecx,r11d
+	shl	r14,cl
+	or	r10,r14
+	add	r11d,eax
+	cmp	r11d,32
+	jb	@f
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
+@@:
 	xor	r8d,r8d
 .put:
 	cmp	r8d,[g_br_nseq]
 	jae	.lengths
 	movzx	edx,word [g_br_seq+r8*2]
 	movzx	eax,dl
-	mov	eax,[g_br_clc+rax*4]
-	call	z_put_code
+	mov	eax,[g_br_clc+rax*4]		; its code | bits << 16, and a 17's three
+	movzx	r14d,ax				; extra bits after it: one put
+	shr	eax,16
 	cmp	dl,17
 	jne	@f
-	movzx	eax,dh
-	mov	ecx,3
-	call	z_put
+	movzx	esi,dh
+	shlx	esi,esi,eax
+	or	r14d,esi
+	add	eax,3
+@@:
+	mov	ecx,r11d
+	shl	r14,cl
+	or	r10,r14
+	add	r11d,eax
+	cmp	r11d,32
+	jb	@f
+	mov	[rbp],r10d
+	add	rbp,4
+	shr	r10,32
+	sub	r11d,32
 @@:
 	inc	r8d
 	jmp	.put
-; eax = a code length symbol, edx = its extra: into the sequence, counted
-.emit:
-	inc	dword [g_br_clh+rax*4]
-	shl	edx,8
-	or	eax,edx
-	mov	edx,[g_br_nseq]
-	mov	[g_br_seq+rdx*2],ax
-	inc	dword [g_br_nseq]
-	ret
 
 ; rsi = counts, ecx = how many symbols, edx = the longest a code may be, rdi = their
 ; lengths (bytes): Huffman, limited (one symbol: length 1). eax = symbols used.
@@ -1080,64 +1728,142 @@ br_huff:
 	push	rbp
 	push	r12
 	push	r13
+	push	r14
 	push	r15
 	mov	r12,rsi
 	mov	r13d,ecx
 	mov	ebp,edx
 	mov	r15,rdi
+	; their lengths: none yet
+	vpxor	xmm7,xmm7,xmm7
 	xor	eax,eax
-	push	rcx
-	rep	stosb
-	pop	rcx
-	; the used ones, sorted by count (then symbol): count << 10 | symbol keys
-	; (a count is a piece's at most: 2^22 leaves room), Shell's sort with
-	; Ciura's gaps, then the two apart
+@@:
+	cmp	ecx,32
+	jb	@f
+	vmovdqu	yword [rdi],ymm7
+	add	rdi,32
+	sub	ecx,32
+	jmp	@b
+@@:
+	cmp	ecx,8
+	jb	@f
+	mov	[rdi],rax
+	add	rdi,8
+	sub	ecx,8
+	jmp	@b
+@@:
+	test	ecx,ecx
+	jz	@f
+	mov	[rdi],al
+	inc	rdi
+	dec	ecx
+	jmp	@b
+@@:
+	; the used ones, in the symbols' order: count << 10 | symbol (a count is a
+	; piece's at most: 2^22 leaves room), eight counts looked at a step
 	xor	r9d,r9d				; m
-	xor	ecx,ecx
+	xor	r8d,r8d				; the step's first symbol
+	xor	ebx,ebx				; every count or'd: how wide they are
 .collect:
-	cmp	ecx,r13d
+	cmp	r8d,r13d
 	jae	.collected
-	mov	eax,[r12+rcx*4]
+	vpcmpeqd ymm0,ymm7,yword [r12+r8*4]
+	vmovmskps eax,ymm0
+	not	eax
+	movzx	eax,al
+	mov	ecx,r13d
+	sub	ecx,r8d
+	cmp	ecx,8
+	jae	.bits
+	mov	edx,1				; (past the last symbol: not counts)
+	shl	edx,cl
+	dec	edx
+	and	eax,edx
+.bits:
 	test	eax,eax
 	jz	.c_next
-	shl	eax,10
-	or	eax,ecx
-	mov	[g_bh_k+r9*4],eax
+	tzcnt	ecx,eax
+	blsr	eax,eax
+	add	ecx,r8d
+	mov	edx,[r12+rcx*4]
+	or	ebx,edx
+	shl	edx,10
+	or	edx,ecx
+	mov	[g_bh_k+r9*4],edx
 	inc	r9d
+	jmp	.bits
 .c_next:
-	inc	ecx
+	add	r8d,8
 	jmp	.collect
 .collected:
-	xor	r8d,r8d				; the gap's index
-.gap:
-	movzx	ebx,word [br_gaps+r8*2]
-	inc	r8d
-	cmp	ebx,r9d
-	jae	.gap_next			; (wider than the list)
-	mov	ecx,ebx				; i
-.gi:
-	cmp	ecx,r9d
-	jae	.gap_next
-	mov	eax,[g_bh_k+rcx*4]
-	mov	edx,ecx				; j
+	vzeroupper
+	; sorted by count, then symbol (they came in its order: a stable sort by
+	; count): first by the count's highest bit (32 buckets, in place through
+	; g_bh_t), which leaves only what a bucket holds out of order, then by
+	; insertion
+	cmp	r9d,8
+	jbe	.ins0
+	vpxor	xmm0,xmm0,xmm0
+	vmovdqu	yword [g_bh_h],ymm0
+	vmovdqu	yword [g_bh_h+32],ymm0
+	vmovdqu	yword [g_bh_h+64],ymm0
+	vmovdqu	yword [g_bh_h+96],ymm0
+	vzeroupper
+	xor	ecx,ecx
 @@:
-	cmp	edx,ebx
-	jb	@f
-	mov	esi,edx
-	sub	esi,ebx
-	mov	edi,[g_bh_k+rsi*4]
-	cmp	edi,eax
+	mov	eax,[g_bh_k+rcx*4]
+	shr	eax,10
+	bsr	eax,eax
+	inc	dword [g_bh_h+rax*4]
+	inc	ecx
+	cmp	ecx,r9d
+	jb	@b
+	xor	ecx,ecx				; each bucket's first place
+	xor	edx,edx
+@@:
+	mov	eax,[g_bh_h+rcx*4]
+	mov	[g_bh_h+rcx*4],edx
+	add	edx,eax
+	inc	ecx
+	cmp	ecx,32
+	jb	@b
+	xor	ecx,ecx
+@@:
+	mov	esi,[g_bh_k+rcx*4]
+	mov	eax,esi
+	shr	eax,10
+	bsr	eax,eax
+	mov	edx,[g_bh_h+rax*4]
+	inc	dword [g_bh_h+rax*4]
+	mov	[g_bh_t+rdx*4],esi
+	inc	ecx
+	cmp	ecx,r9d
+	jb	@b
+	lea	rsi,[g_bh_t]
+	lea	rdi,[g_bh_k]
+	mov	ecx,r9d
+	rep	movsd
+.ins0:
+	mov	ecx,1
+.ins:
+	cmp	ecx,r9d
+	jae	.apart
+	mov	eax,[g_bh_k+rcx*4]
+	mov	edx,ecx
+@@:
+	test	edx,edx
+	jz	@f
+	mov	esi,[g_bh_k+rdx*4-4]
+	cmp	esi,eax
 	jbe	@f
-	mov	[g_bh_k+rdx*4],edi
-	mov	edx,esi
+	mov	[g_bh_k+rdx*4],esi
+	dec	edx
 	jmp	@b
 @@:
 	mov	[g_bh_k+rdx*4],eax
 	inc	ecx
-	jmp	.gi
-.gap_next:
-	cmp	ebx,1
-	jne	.gap
+	jmp	.ins
+.apart:
 	xor	ecx,ecx
 @@:
 	cmp	ecx,r9d
@@ -1219,11 +1945,19 @@ br_huff:
 	dec	edx
 	jmp	.mk2
 .mk2_done:
+	; the leaves at each depth, counted as phase 3 finds them (none longer than
+	; 32 here: deeper ones counted at 32)
+	vpxor	xmm0,xmm0,xmm0
+	vmovdqu	yword [g_bh_nc],ymm0
+	vmovdqu	yword [g_bh_nc+32],ymm0
+	vmovdqu	yword [g_bh_nc+64],ymm0
+	vmovdqu	yword [g_bh_nc+96],ymm0
+	vzeroupper
+	mov	qword [g_bh_nc+128],0
 	mov	esi,1				; available
 	xor	edi,edi				; used
 	xor	ecx,ecx				; depth
 	lea	ebx,[r9-2]			; root
-	lea	edx,[r9-1]			; next
 .mk3:
 	test	esi,esi
 	jz	.mk3_done
@@ -1236,34 +1970,26 @@ br_huff:
 	dec	ebx
 	jmp	.mk3a
 .mk3b:
-	cmp	esi,edi
+	mov	eax,esi				; the leaves here: what is available, past
+	sub	eax,edi				; what the nodes use
 	jbe	.mk3c
-	mov	[r8+rdx*4],ecx
-	dec	edx
-	dec	esi
-	jmp	.mk3b
+	mov	edx,ecx
+	cmp	edx,32
+	jbe	@f
+	mov	edx,32
+@@:
+	add	[g_bh_nc+rdx*4],eax
 .mk3c:
 	lea	esi,[rdi*2]
 	inc	ecx
 	xor	edi,edi
 	jmp	.mk3
 .mk3_done:
-	; how many of each length, then none longer than allowed
-	lea	rdi,[g_bh_nc]
-	mov	ecx,34
-	xor	eax,eax
-	rep	stosd
-	xor	ecx,ecx
-@@:
-	mov	eax,[r8+rcx*4]
-	cmp	eax,32
-	jbe	.len_ok
-	mov	eax,32
-.len_ok:
-	inc	dword [g_bh_nc+rax*4]
-	inc	ecx
-	cmp	ecx,r9d
-	jb	@b
+	; none longer than allowed (the deepest is ecx - 1): the longer ones at the
+	; longest, then the total back to a whole by lengthening shorter ones
+	dec	ecx
+	cmp	ecx,ebp
+	jbe	.fixed
 	lea	ecx,[rbp+1]
 @@:
 	cmp	ecx,32
@@ -1275,14 +2001,12 @@ br_huff:
 @@:
 	xor	edx,edx				; the total, in 2^-max units
 	mov	ecx,1
+	lea	esi,[rbp-1]			; (max - length)
 @@:
 	mov	eax,[g_bh_nc+rcx*4]
-	push	rcx
-	neg	ecx
-	add	ecx,ebp
-	shl	eax,cl
-	pop	rcx
+	shlx	eax,eax,esi
 	add	edx,eax
+	dec	esi
 	inc	ecx
 	cmp	ecx,ebp
 	jbe	@b
@@ -1330,6 +2054,7 @@ br_huff:
 	mov	eax,r9d
 .out:
 	pop	r15
+	pop	r14
 	pop	r13
 	pop	r12
 	pop	rbp
@@ -1337,27 +2062,61 @@ br_huff:
 	ret
 
 ; rsi = code lengths (bytes), ecx = how many, rdi = the table: canonical codes,
-; reversed, | length << 16 (0: none, or no bits). Keeps rbx, rbp, r8-r15.
+; reversed, | length << 16 (0: none, or no bits). Thirty-two lengths looked at a
+; step, only the ones not 0 taken. Keeps rbx, rbp, r8-r15.
 br_canon:
 	push	rbx
 	push	r12
 	push	r13
+	push	r14
 	mov	r12,rsi
 	mov	r13d,ecx
 	mov	rbx,rdi
-	lea	rdi,[g_bh_nc]
-	mov	ecx,16
-	xor	eax,eax
-	rep	stosd
-	xor	ecx,ecx
+	; the table: 0 each (eight a store, then one by one)
+	vpxor	xmm0,xmm0,xmm0
+	mov	rdi,rbx
+	mov	ecx,r13d
 @@:
-	movzx	eax,byte [r12+rcx]
-	inc	dword [g_bh_nc+rax*4]
-	inc	ecx
-	cmp	ecx,r13d
-	jb	@b
+	cmp	ecx,8
+	jb	@f
+	vmovdqu	yword [rdi],ymm0
+	add	rdi,32
+	sub	ecx,8
+	jmp	@b
+@@:
+	test	ecx,ecx
+	jz	@f
+	mov	dword [rdi],0
+	add	rdi,4
+	dec	ecx
+	jmp	@b
+@@:
+	vmovdqu	yword [g_bh_nc],ymm0		; how many of each length
+	vmovdqu	yword [g_bh_nc+32],ymm0
+	; counted
+	xor	r14d,r14d
+.count:
+	cmp	r14d,r13d
+	jae	.counted
+	vpcmpeqb ymm1,ymm0,yword [r12+r14]
+	vpmovmskb eax,ymm1
+	not	eax
+	call	.tail
+@@:
+	test	eax,eax
+	jz	@f
+	tzcnt	ecx,eax
+	blsr	eax,eax
+	add	ecx,r14d
+	movzx	ecx,byte [r12+rcx]
+	inc	dword [g_bh_nc+rcx*4]
+	jmp	@b
+@@:
+	add	r14d,32
+	jmp	.count
+.counted:
 	mov	dword [g_bh_nc],0
-	xor	eax,eax				; the code
+	xor	eax,eax				; the first code of each length
 	mov	ecx,1
 @@:
 	add	eax,[g_bh_nc+rcx*4-4]
@@ -1366,29 +2125,56 @@ br_canon:
 	inc	ecx
 	cmp	ecx,16
 	jb	@b
-	xor	ecx,ecx
+	; each, in the symbols' order: its code, reversed (z_rev8 a byte)
+	xor	r14d,r14d
 .sym:
-	cmp	ecx,r13d
+	cmp	r14d,r13d
 	jae	.out
-	movzx	esi,byte [r12+rcx]
-	xor	eax,eax
-	test	esi,esi
-	jz	.put
+	vpxor	xmm0,xmm0,xmm0
+	vpcmpeqb ymm1,ymm0,yword [r12+r14]
+	vpmovmskb eax,ymm1
+	not	eax
+	call	.tail
+.one:
+	test	eax,eax
+	jz	.next
+	tzcnt	ecx,eax
+	blsr	eax,eax
+	add	ecx,r14d			; the symbol
+	movzx	esi,byte [r12+rcx]		; its length
 	mov	edi,[g_bc_next+rsi*4]
 	inc	dword [g_bc_next+rsi*4]
+	movzx	edx,dil
+	movzx	edx,byte [z_rev8+rdx]
+	shl	edx,8
+	shr	edi,8
+	movzx	edi,byte [z_rev8+rdi]
+	or	edx,edi
 	push	rcx
-	push	rsi
-	call	z_rev
-	pop	rsi
+	mov	ecx,16
+	sub	ecx,esi
+	shr	edx,cl
 	pop	rcx
 	shl	esi,16
-	or	eax,esi
-.put:
-	mov	[rbx+rcx*4],eax
-	inc	ecx
+	or	edx,esi
+	mov	[rbx+rcx*4],edx
+	jmp	.one
+.next:
+	add	r14d,32
 	jmp	.sym
 .out:
+	vzeroupper
+	pop	r14
 	pop	r13
 	pop	r12
 	pop	rbx
+	ret
+; eax = a step's mask: only the symbols before the last (r13d). ecx goes.
+.tail:
+	mov	ecx,r13d
+	sub	ecx,r14d
+	cmp	ecx,32
+	jae	@f
+	bzhi	eax,eax,ecx
+@@:
 	ret
