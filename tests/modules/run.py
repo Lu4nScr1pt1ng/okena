@@ -119,6 +119,27 @@ http 127.0.0.1:{TLS} {{
         check("OPTIONS *: 200 and the methods, no route needed", r and r[0][0] == 200 and "OPTIONS" in r[0][1].get("allow", ""), r)
         r = exchange([req("POST", "/e/p", "payload")])
         check("POST, Content-Length: its body", r and r[0][2] == "POST /e/p|the-arg|payload|hello", r)
+        # Expect: 100-continue, the body held back until the 100 comes (RFC 9110
+        # 10.1.1): the 100, then the answer to the body sent after it
+        with socket.create_connection(("127.0.0.1", LST), timeout=3) as c:
+            c.sendall(b"POST /e/x HTTP/1.1\r\nHost: t\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n")
+            try:
+                first = c.recv(100)
+            except OSError as e:
+                first = repr(e).encode()
+            c.sendall(b"body")
+            rest = b""
+            while b"|hello" not in rest:
+                try:
+                    more = c.recv(1000)
+                except OSError:
+                    break
+                if not more:
+                    break
+                rest += more
+        check("Expect: 100-continue: the 100 before the body, then its answer",
+              first.startswith(b"HTTP/1.1 100 Continue\r\n\r\n") and rest.endswith(b"POST /e/x|the-arg|body|hello"),
+              (first, rest[-60:]))
         r = exchange([req("POST", "/e/c", "chunked-body", chunked=True)])
         check("POST, chunked: its body undone (extension, trailer)", r and r[0][2] == "POST /e/c|the-arg|chunked-body|hello", r)
         whole = req("POST", "/e/f", "fragmented", chunked=True)

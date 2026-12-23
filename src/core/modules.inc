@@ -626,6 +626,12 @@ mod_request:
 	call	mod_buf_ptr
 	lea	rdi,[rax+rcx]
 .read:
+	test	dword [r15+H_FLAGS],HX_CONTINUE	; the client waits for 100 Continue
+	jz	@f				; before its body: said, then (the
+	and	dword [r15+H_FLAGS],not HX_CONTINUE	; Expect field out of the
+	call	ad_continue_send		; head) the request again
+	ret					; (addon_cont_sent)
+@@:
 	push	rdi
 	push	rsi
 	mov	dword [r15+H_STATE],HS_MBODY
