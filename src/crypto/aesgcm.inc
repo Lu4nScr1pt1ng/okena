@@ -26,10 +26,20 @@ GCM_SIZE	:= GCM_K256 + 16		; what AES-128 needs
 GCM_RK11	:= GCM_SIZE			; AES-256: round keys 11 to 14
 GCM256_SIZE	:= GCM_RK11 + 4 * 16		; what a context that may hold AES-256 needs
 
+bss
+	align 16
+	g_gcm_ctr	rb 16		; gcm_ctr_stitch: the next counter block, byte-reversed
+end bss
+
 rodata
 	align 16
 	gcm_bswap	db 15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0
 	gcm_poly	dq 1, 0xC200000000000000	; (the high half: x^128's reflected rest)
+	align 16
+	gcm_inc:
+	repeat 9, i:0
+		dd i, 0, 0, 0
+	end repeat
 end rodata
 
 ; xmm1 = the key so far, xmm2 = aeskeygenassist of it: the next round key
@@ -533,23 +543,34 @@ end macro
 gcm_ctr_stitch:
 	push	r11
 	mov	r11,[g_gcm_sd]
+	; the counter block byte-reversed: its counter a little-endian dword at the
+	; bottom, so eight counters are eight additions (mod 2^32, as GCM's inc32)
+	vmovdqa	xmm0,xmm11
+	mov	eax,r10d
+	bswap	eax
+	vpinsrd	xmm0,xmm0,eax,3
+	vpshufb	xmm0,xmm0,xword [gcm_bswap]
+	vmovdqu	xword [g_gcm_ctr],xmm0
 	xor	ecx,ecx				; 0: the first 128, nothing to hash yet
 .chunk:
 	cmp	r8,[g_gcm_lim]
 	jb	@f
 	xor	r11d,r11d
 @@:
+	vmovdqu	xmm8,xword [g_gcm_ctr]
 	repeat 8, i:0
-		movdqa	xmm#i,xmm11
-		lea	eax,[r10+i]
-		bswap	eax
-		pinsrd	xmm#i,eax,3
+		vpaddd	xmm#i,xmm8,xword [gcm_inc+i*16]
+		vpshufb	xmm#i,xmm#i,xword [gcm_bswap]
 	end repeat
+	vpaddd	xmm8,xmm8,xword [gcm_inc+8*16]
+	vmovdqu	xword [g_gcm_ctr],xmm8
 	add	r10d,8
 	movdqu	xmm8,[rdi+GCM_RK]
 	repeat 8, i:0
 		pxor	xmm#i,xmm8
 	end repeat
+	test	ecx,ecx
+	jz	.first
 	vpxor	xmm12,xmm12,xmm12
 	vpxor	xmm13,xmm13,xmm13
 	vpxor	xmm14,xmm14,xmm14
@@ -560,8 +581,6 @@ gcm_ctr_stitch:
 		end repeat
 		if r <= 8
 			; the 128 before: its block r-1 times H^(9-r)
-			test	ecx,ecx
-			jz	@f
 			vmovdqu	xmm9,[r8-128+(r-1)*16]
 			vpshufb	xmm9,xmm9,xword [gcm_bswap]
 			if r = 1
@@ -575,9 +594,17 @@ gcm_ctr_stitch:
 			vpxor	xmm14,xmm14,xmm15
 			vpclmulqdq xmm15,xmm9,xword [rdi+GCM_HP+(8-r)*16],0x01
 			vpxor	xmm14,xmm14,xmm15
-		@@:
 		end if
 	end repeat
+	jmp	.last_rounds
+.first:
+	repeat 9, r:1
+		movdqu	xmm8,[rdi+GCM_RK+r*16]
+		repeat 8, i:0
+			aesenc	xmm#i,xmm8
+		end repeat
+	end repeat
+.last_rounds:
 	mov	eax,GCM_RK+160
 	cmp	dword [rdi+GCM_K256],0
 	je	@f
