@@ -263,6 +263,8 @@ worker_main:
 	call	ph_fine
 	call	pace_run			; (limit_rate)
 	call	ring_reap
+	call	qs_tick_due			; QUIC: timers, when due (where the
+						; ring's timer ran them)
 	call	ep_http_ready			; user-space TLS deliveries
 	call	addon_flush			; addons' answers
 	call	fault_flush			; requests held by fault delay=
@@ -327,6 +329,8 @@ worker_main:
 	call	pace_run			; (limit_rate)
 	call	bp_seen
 	call	ring_reap
+	call	qs_tick_due			; QUIC: timers, when due (where the
+						; ring's timer ran them)
 	call	ep_http_ready			; user-space TLS deliveries
 	call	addon_flush			; addons' answers
 	call	fault_flush			; requests held by fault delay=

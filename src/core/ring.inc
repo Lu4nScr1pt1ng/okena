@@ -395,6 +395,14 @@ ring_enter_tick:
 	jbe	@f
 	mov	rcx,[g_acc_rchk]
 @@:
+	cmp	dword [g_qc_count],0		; QUIC connections: their 10 ms clock
+	je	@f				; (qs_tick_due)
+	cmp	qword [g_qt_len],0
+	je	@f
+	cmp	rcx,[g_qt_due]
+	jbe	@f
+	mov	rcx,[g_qt_due]
+@@:
 	rdtsc
 	shl	rdx,32
 	or	rax,rdx

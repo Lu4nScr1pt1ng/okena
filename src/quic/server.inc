@@ -1028,9 +1028,20 @@ qs_worker_init:
 	inc	ecx
 	cmp	ecx,QRX_N
 	jb	@b
-	; the timer: a QUIC tick every 10 ms (io_uring; epoll waits that long)
+	; the tick every 10 ms while there are connections: epoll waits no
+	; longer than that then; io_uring runs it on the loop's TSC clock
+	; (qs_tick_due), and the ring's multishot timer only without one (it
+	; woke an idle worker 100 times a second: 25 us of CPU each, the most of
+	; what a worker spent under a light load)
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.out
+	mov	rax,[g_tsc_per_us]
+	test	rax,rax
+	jz	.ring_timer
+	imul	rax,rax,QS_TICK_US
+	mov	[g_qt_len],rax
+	jmp	.out
+.ring_timer:
 	call	qs_arm_timer
 .out:
 	pop	r12
@@ -1061,6 +1072,31 @@ qs_watch:
 	mov	rcx,OP_QPOLL shl 56
 	or	rcx,rsi
 	mov	[rax+SQE_USER_DATA],rcx
+	ret
+
+QS_TICK_US	:= 10000
+bss
+	align 8
+	g_qt_len	dq ?		; io_uring: TSC ticks between QUIC ticks (0: the ring's timer)
+	g_qt_due	dq ?		; the TSC of the next
+end bss
+
+; io_uring, each turn of the loop: the QUIC tick when it is due and there
+; are connections (ring_enter_tick waits no longer than g_qt_due then)
+qs_tick_due:
+	cmp	dword [g_qc_count],0
+	je	.out
+	cmp	qword [g_qt_len],0
+	je	.out
+	rdtsc
+	shl	rdx,32
+	or	rax,rdx
+	cmp	rax,[g_qt_due]
+	jb	.out
+	add	rax,[g_qt_len]
+	mov	[g_qt_due],rax
+	jmp	qs_tick
+.out:
 	ret
 
 qs_arm_timer:
