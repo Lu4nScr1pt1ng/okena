@@ -21,6 +21,7 @@
 
 MIG_SLACK	:= 32		; busy connections over twice the mean before any move
 MIG_COOL	:= 2		; ticks after a move before the next decision
+MIG_PERSIST	:= 2		; ticks running over the bound before a move
 MIG_MAGIC	:= 'OKMG'
 MIG_PL		:= 48		; d magic, d generation, d listener, d 0, 28 address, pad
 MIG_CMSG_CLOEXEC := 0x40000000
@@ -36,6 +37,7 @@ end bss
 hot
 	align 4
 	g_mig_n		dd ?		; pairs made (0: no moves)
+	g_mig_over	dd ?		; ticks running this worker was over the bound
 end hot
 bss
 end bss
@@ -398,7 +400,13 @@ mig_tick:
 	mov	r13d,eax			; mean
 	lea	eax,[rax*2+MIG_SLACK]
 	cmp	r12d,eax
-	jbe	.done
+	jbe	.even
+	; over it a second tick running: a load that stays uneven, not the
+	; passing skew of connections still being made (moving on that one sent
+	; the excess of a moment to a few workers, and left them heavy for good)
+	inc	dword [g_mig_over]
+	cmp	dword [g_mig_over],MIG_PERSIST
+	jb	.done
 	; the lighter ones: below the mean
 	xor	ecx,ecx
 	xor	edx,edx
@@ -430,6 +438,8 @@ mig_tick:
 	sub	eax,r13d
 	mov	[g_mig_quota],eax
 	mov	dword [g_mig_cool],MIG_COOL
+.even:
+	mov	dword [g_mig_over],0
 .done:
 	pop	r13
 	pop	r12
