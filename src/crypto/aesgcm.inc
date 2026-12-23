@@ -29,6 +29,7 @@ GCM256_SIZE	:= GCM_RK11 + 4 * 16		; what a context that may hold AES-256 needs
 bss
 	align 16
 	g_gcm_ctr	rb 16		; gcm_ctr_stitch: the next counter block, byte-reversed
+	g_gcm_hk	rq 8		; and H^1..H^8's halves XORed (Karatsuba)
 end bss
 
 rodata
@@ -551,6 +552,14 @@ gcm_ctr_stitch:
 	vpinsrd	xmm0,xmm0,eax,3
 	vpshufb	xmm0,xmm0,xword [gcm_bswap]
 	vmovdqu	xword [g_gcm_ctr],xmm0
+	; each power of H's two halves XORed, for the middle product of
+	; Karatsuba's three (once a call: kept here, not in the context)
+	repeat 8, k:0
+		vmovdqu	xmm0,[rdi+GCM_HP+k*16]
+		vpshufd	xmm1,xmm0,0x4E
+		vpxor	xmm0,xmm0,xmm1
+		vmovq	qword [g_gcm_hk+k*8],xmm0
+	end repeat
 	xor	ecx,ecx				; 0: the first 128, nothing to hash yet
 .chunk:
 	cmp	r8,[g_gcm_lim]
@@ -586,16 +595,20 @@ gcm_ctr_stitch:
 			if r = 1
 				vpxor	xmm9,xmm9,xmm10
 			end if
+			; Karatsuba: low, high, and (lo ^ hi) x (H's lo ^ hi)
 			vpclmulqdq xmm15,xmm9,xword [rdi+GCM_HP+(8-r)*16],0x00
 			vpxor	xmm12,xmm12,xmm15
 			vpclmulqdq xmm15,xmm9,xword [rdi+GCM_HP+(8-r)*16],0x11
 			vpxor	xmm13,xmm13,xmm15
-			vpclmulqdq xmm15,xmm9,xword [rdi+GCM_HP+(8-r)*16],0x10
-			vpxor	xmm14,xmm14,xmm15
-			vpclmulqdq xmm15,xmm9,xword [rdi+GCM_HP+(8-r)*16],0x01
+			vpshufd	xmm15,xmm9,0x4E
+			vpxor	xmm9,xmm9,xmm15
+			vmovq	xmm15,qword [g_gcm_hk+(8-r)*8]
+			vpclmulqdq xmm15,xmm9,xmm15,0x00
 			vpxor	xmm14,xmm14,xmm15
 		end if
 	end repeat
+	vpxor	xmm14,xmm14,xmm12		; (the middle less the low and the high)
+	vpxor	xmm14,xmm14,xmm13
 	jmp	.last_rounds
 .first:
 	repeat 9, r:1
