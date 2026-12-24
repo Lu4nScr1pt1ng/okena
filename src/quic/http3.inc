@@ -5258,9 +5258,13 @@ qp_encode:
 	mov	cl,4
 	mov	dl,0x50
 	call	hp_put_int
+	mov	eax,r15d			; the value as it is (H=0, a 7-bit length):
+	mov	cl,7				; Huffman saved the client a few bytes and
+	xor	edx,edx				; cost it the decoding (h2load-h3 at
+	call	hp_put_int			; static-h3: a percent of its CPU)
 	mov	rsi,r14
 	mov	ecx,r15d
-	call	hp_put_str			; (H, a 7-bit length: as HPACK's)
+	rep	movsb
 	jmp	.out
 .literal:
 	mov	rdi,rbp
