@@ -32,7 +32,12 @@ H2_INCAP	:= 33280
 assert H2_INCAP >= 16384 + 9 + TLS_RECORD_MAX + 256	; a frame not yet whole, and the record
 							; that ends it: with less, neither
 							; ever moves and the worker spins
-H2_OUTCAP	:= 32768
+H2_OUTCAP	:= 65536				; OUT (and the worker's, g_h2_wout): a read's
+						; answers in one send or two, not four (the sends
+						; and their segments and ACKs: json-h2c's kernel
+						; time a request, 1.32 us to 0.90 with 32 KiB)
+H2_OUTCAP_TLS	:= 32768				; user-space TLS's: two records a send, so the
+						; rest of a bigger OUT moved up each time
 H2_HBCAP	:= 16384			; a header block (HEADERS + CONTINUATION)
 H2_STRCAP	:= 16384
 H2_MAXFIELDS	:= 128
@@ -119,8 +124,10 @@ S2_SESS		:= 4
 S2_GEN		:= 8
 S2_SIZE		:= 16
 HB_H2IN		:= HB_H2 + 4096
-HB_H2OUT	:= HB_H2IN + H2_INCAP
-HB_H2HP		:= HB_H2OUT + H2_OUTCAP		; the HPACK decoder
+HB_H2OUT	:= (1 shl HB_SHIFT) - H2_OUTCAP	; at the buffer's end, past the memos (a
+						; read's answers go in the worker's own,
+						; g_h2_wout: this one is for what is left)
+HB_H2HP		:= HB_H2IN + H2_INCAP		; the HPACK decoder
 HB_H2FLD	:= HB_H2HP + 8192		; decoded fields
 HB_H2STR	:= HB_H2FLD + H2_MAXFIELDS * HP_SIZE
 HB_H2HB		:= HB_H2STR + H2_STRCAP
@@ -141,6 +148,8 @@ assert C2_HTSLOT + HT_SLOTS * HT_SLOT <= 4000
 C2_OPTR		:= 4000				; q: where OUT is (HB_H2OUT, or an arena slot's
 						; tail on io_uring: h2_send)
 C2_OSLOT	:= 4008				; q: that slot, 0 none
+C2_OCAP		:= 4016				; d: OUT's size (H2_OUTCAP, or _TLS: c2_ocap)
+C2_OT0		:= 4020				; d: where its tail starts (that less H2_TAILCAP)
 assert HPD_BYTES <= 8192
 assert HB_H2HB + H2_HBCAP <= HB_LOW
 ; The last answer head h2_head_out encoded, and its block: the same head again
@@ -222,7 +231,7 @@ assert HB_H2C + H2C_ENT + H2C_N * H2C_E <= 1 shl HB_SHIFT
 ; a few requests had their heads differ at every answer (a length each)
 H2RC_N		:= 8
 HB_H2RC		:= HB_H2C + H2C_ENT + H2C_N * H2C_E	; d: the next entry, then them
-assert HB_H2RC + H2C_ENT + H2RC_N * H2RM_SIZE <= 1 shl HB_SHIFT
+assert HB_H2RC + H2C_ENT + H2RC_N * H2RM_SIZE <= HB_H2OUT
 
 C2F_RECV	:= 1				; a receive in flight
 C2F_SEND	:= 2				; a send in flight
@@ -428,6 +437,19 @@ macro c2_regs
 	lea	r13,[r14+HB_H2]
 end macro
 
+; c2 registers, a connection starting: OUT's size, by its TLS. Clobbers eax.
+macro c2_ocap
+	local tls
+	mov	eax,H2_OUTCAP
+	cmp	dword [r15+H_UTLS],0
+	je	tls
+	mov	eax,H2_OUTCAP_TLS
+tls:
+	mov	[r13+C2_OCAP],eax
+	sub	eax,H2_TAILCAP
+	mov	[r13+C2_OT0],eax
+end macro
+
 ; ------------------------------------------------------------ the start
 
 ; ebx = an http session that turns into an HTTP/2 connection; edi = how
@@ -457,6 +479,7 @@ h2_start:
 	mov	dword [r13+C2_HTPEER],4096
 	lea	rax,[r14+HB_H2OUT]
 	mov	[r13+C2_OPTR],rax
+	c2_ocap
 	mov	dword [r13+C2_RWIN],H2_CONN_WIN
 	lea	rdi,[r14+HB_H2HP]
 	mov	esi,4096
@@ -517,10 +540,10 @@ h2_out_raw:
 
 ; eax = room in OUT. c2 registers.
 h2_room:
-	mov	eax,H2_OUTCAP
+	mov	eax,[r13+C2_OCAP]
 	cmp	dword [r13+C2_TAIL],0
 	je	@f
-	mov	eax,H2_T0			; (the tail is in use: up to it)
+	mov	eax,[r13+C2_OT0]		; (the tail is in use: up to it)
 @@:
 	sub	eax,[r13+C2_OUTLEN]
 	ret
@@ -558,7 +581,8 @@ h2_merge:
 	mov	rdi,[r13+C2_OPTR]
 	lea	rdi,[rdi+rax]
 	mov	rsi,[r13+C2_OPTR]
-	lea	rsi,[rsi+H2_T0]
+	mov	ecx,[r13+C2_OT0]
+	add	rsi,rcx
 	mov	ecx,[r13+C2_TAIL]
 	add	eax,ecx
 	mov	[r13+C2_OUTLEN],eax
@@ -605,7 +629,11 @@ h2_frame:
 	mov	byte [g_h2_totail],0
 	mov	eax,[r13+C2_TAIL]
 	mov	rdi,[r13+C2_OPTR]
-	lea	rdi,[rdi+H2_T0+rax]
+	add	rdi,rax
+	push	rax
+	mov	eax,[r13+C2_OT0]
+	add	rdi,rax
+	pop	rax
 	lea	eax,[rax+rsi+9]
 	mov	[r13+C2_TAIL],eax
 .header:
@@ -1282,7 +1310,9 @@ h2_append:
 	irp r, r15,r11,r10,r9,r8
 		pop	r
 	end irp
-	cmp	dword [r13+C2_OUTLEN],H2_OUTCAP - 4096	; room made?
+	mov	eax,[r13+C2_OCAP]
+	sub	eax,4096
+	cmp	[r13+C2_OUTLEN],eax		; room made?
 	jae	.no
 	clc
 	ret
@@ -4732,7 +4762,8 @@ h2_stream_out:
 	lea	eax,[rax+r12+9]
 	cmp	eax,H2_TAILCAP
 	ja	@f
-	cmp	dword [r13+C2_OUTLEN],H2_T0
+	mov	eax,[r13+C2_OUTLEN]
+	cmp	eax,[r13+C2_OT0]
 	ja	@f
 	mov	byte [g_h2_totail],1
 @@:
