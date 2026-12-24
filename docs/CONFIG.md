@@ -2396,6 +2396,7 @@ okena {
 |---|---|---|
 | `workers N\|auto` | auto | one per CPU allowed by the affinity mask and the cgroup quota (at most 1024) |
 | `io_engine auto\|io_uring\|epoll` | auto | io_uring when the kernel and seccomp allow it, otherwise epoll (okena logs why) |
+| `accept_queue shared\|worker` | shared | io_uring: `shared` puts every worker's accepts on one queue a listener (connections go round the workers, few clients spread evenly); `worker` gives each worker a queue of its own (SO_REUSEPORT, as epoll always does): with connections opened and closed at a high rate, a shared queue's arrival wakes one accept, a busy worker's, while idle ones sleep |
 | `profile` | balanced | `latency` (busy-poll), `throughput` (never poll), `memory-lean` (fewer idle connections, smaller cache) |
 | `pin_workers auto\|on\|off` | auto | `auto` pins a worker past half a core of load and unpins it under a fifth |
 | `busy_poll auto\|DURATION` | auto | poll instead of sleeping: `auto` polls only while events arrive within 50 µs of each other, and only on a pinned worker; `200us` always polls that long; `0us` never |

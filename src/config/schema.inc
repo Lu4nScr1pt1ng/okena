@@ -124,6 +124,7 @@ M_ALERTS	:= 1 shl CTX_ALERTS
 M_ADDON		:= 1 shl CTX_ADDON
 
 enumdef e_io_engine, 'auto', 'io_uring', 'epoll'
+enumdef e_accept_queue, 'shared', 'worker'
 enumdef e_samesite, 'lax', 'strict', 'none'
 enumdef e_balance, 'round-robin', 'least-conn', 'random', 'least-request', 'peak-ewma', 'maglev', 'ring-hash', 'source-hash', 'first'
 enumdef e_server_flags, 'backup'
@@ -252,6 +253,7 @@ end rodata
 dirdef DIR_OKENA, 'okena',       M_TOP,     CTX_OKENA,   F_BLOCK_REQ or F_UNIQUE, 0, 0, T_NONE, T_NONE, 0
 dirdef DIR_WORKERS, 'workers',     M_OKENA,   0,           F_UNIQUE, 1, 1, T_WORKERS, T_NONE, 0
 dirdef DIR_IO_ENGINE, 'io_engine',   M_OKENA,   0,           F_UNIQUE, 1, 1, e_io_engine, T_NONE, 0
+dirdef DIR_ACCEPT_QUEUE, 'accept_queue', M_OKENA, 0,        F_UNIQUE, 1, 1, e_accept_queue, T_NONE, 0
 dirdef DIR_UPGRADE, 'upgrade',  M_OKENA,   0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
 dirdef DIR_ADMIN, 'admin',      M_OKENA,   0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0
 dirdef DIR_USER, 'user',        M_OKENA,   0,           F_UNIQUE, 1, 1, T_ANY, T_NONE, 0

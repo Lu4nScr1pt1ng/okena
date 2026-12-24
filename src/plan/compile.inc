@@ -343,6 +343,7 @@ bss
 	g_plan_servers		dd ?
 	g_plan_workers		dd ?		; 0 = auto
 	g_plan_engine		dd ?		; 0 auto, 1 io_uring, 2 epoll
+	g_plan_accq		dd ?		; accept_queue: 0 shared (io_uring), 1 a worker's own
 	g_plan_drain_delay	dq ?		; microseconds
 	g_plan_drain_timeout	dq ?
 	g_plan_watchdog		dq ?
@@ -826,6 +827,9 @@ compile_settings:
 	lea	rcx,[dir_table + D_SIZE*DIR_IO_ENGINE]
 	cmp	rax,rcx
 	je	.engine
+	lea	rcx,[dir_table + D_SIZE*DIR_ACCEPT_QUEUE]
+	cmp	rax,rcx
+	je	.accept_queue
 	lea	rcx,[dir_table + D_SIZE*DIR_WATCHDOG]
 	cmp	rax,rcx
 	je	.watchdog
@@ -1085,6 +1089,14 @@ compile_settings:
 	call	node_decimal
 	jc	.advance			; "auto"
 	mov	[g_plan_workers],eax
+	jmp	.advance
+.accept_queue:
+	mov	rax,[rbx+N_ARGS]
+	mov	rdi,[rax+A_VAL]
+	mov	esi,[rax+A_VLEN]
+	lea	rdx,[e_accept_queue]
+	call	list_index
+	mov	[g_plan_accq],eax
 	jmp	.advance
 .engine:
 	mov	rax,[rbx+N_ARGS]

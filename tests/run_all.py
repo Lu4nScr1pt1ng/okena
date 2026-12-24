@@ -104,6 +104,7 @@ SUITES = [
     ("source io_uring", ["tests/l4/source.py", "io_uring"]),
     ("source epoll", ["tests/l4/source.py", "epoll"]),
     ("mss io_uring", ["tests/l4/mss.py", "io_uring"]),
+    ("acceptq io_uring", ["tests/http/acceptq.py"]),
     ("mss epoll", ["tests/l4/mss.py", "epoll"]),
     ("tls policy io_uring", ["tests/tls/policy.py", "io_uring"]),
     ("tls policy epoll", ["tests/tls/policy.py", "epoll"]),

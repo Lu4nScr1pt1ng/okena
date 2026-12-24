@@ -885,9 +885,11 @@ listener_nsocks:
 	je	.each
 	cmp	dword [g_plan_engine],2
 	je	.each
-	mov	eax,1
-	ret
-.each:
+	cmp	dword [g_plan_accq],0		; accept_queue worker: as epoll (with
+	jne	.each				; connections opened and closed at a
+	mov	eax,1				; high rate, one queue's arrivals woke
+	ret					; one accept, a busy worker's, while the
+.each:						; idle ones slept: a tail of 16 ms)
 	mov	eax,esi
 	ret
 
@@ -914,10 +916,10 @@ for_each_socket:
 	cmp	ebx,[g_plan_listeners]
 	jae	.done
 	xor	r12d,r12d			; socket index: all of them, or on epoll
-	cmp	dword [g_engine],ENGINE_EPOLL	; with a socket a worker, this
-	jne	.socket				; worker's (its id, then a worker count
-	cmp	dword [g_lsocks+rbx*4],1	; on, as udp_each_socket: more sockets
-	jbe	.socket				; than workers after a reload)
+	call	fes_own				; (or accept_queue worker) with a socket
+	jne	.socket				; a worker, this worker's (its id, then
+	cmp	dword [g_lsocks+rbx*4],1	; a worker count on, as udp_each_socket:
+	jbe	.socket				; more sockets than workers after a reload)
 	mov	r12d,[g_worker_id]
 .socket:
 	cmp	r12d,[g_lsocks+rbx*4]
@@ -930,7 +932,7 @@ for_each_socket:
 	or	edi,ebx
 	call	r13
 	inc	r12d
-	cmp	dword [g_engine],ENGINE_EPOLL
+	call	fes_own
 	jne	.socket
 	cmp	dword [g_lsocks+rbx*4],1
 	jbe	.socket
@@ -944,6 +946,15 @@ for_each_socket:
 	pop	r13
 	pop	r12
 	pop	rbx
+	ret
+
+; ZF when a worker accepts on its own sockets only (epoll, accept_queue
+; worker). Keeps all but the flags.
+fes_own:
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	@f
+	cmp	dword [g_plan_accq],1
+@@:
 	ret
 
 ; Accepts on every socket. One waits on each at rest, so that arrivals go
@@ -1154,6 +1165,8 @@ load_publish:
 acc_rest:
 	cmp	dword [g_engine],ENGINE_EPOLL
 	je	.no
+	cmp	dword [g_plan_accq],0		; (a queue of its own: no other takes
+	jne	.no				; what arrives there)
 	mov	rsi,[g_hb]
 	test	rsi,rsi
 	jz	.no
