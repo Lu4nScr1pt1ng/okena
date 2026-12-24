@@ -352,6 +352,9 @@ bss
 	g_h2_sync	db ?			; h2_flush: io_uring sends written at once (h2_sock_send)
 	align 4
 	g_h2_gen0	dd ?			; h2_start: the last connection's first HPD_GEN
+	g_h2_wown	dd ?			; h2_wout_on: the connection whose OUT is g_h2_wout, + 1
+	align 64
+	g_h2_wout	rb H2_OUTCAP		; a read's answers, in the worker's one OUT (hot) while it is answered
 	align 8
 	g_h2c_tmp	rb H2C_E		; h2_h2c_find's swap
 	g_h2rc_tmp	rb H2RM_SIZE		; h2_rc_find's
@@ -1321,6 +1324,18 @@ h2_sock_send:
 	cmp	rax,-EAGAIN
 	jne	h2_sent				; (all, part, or an error: as a completion)
 .ring:
+	lea	rax,[g_h2_wout]
+	cmp	rdi,rax
+	jb	@f
+	lea	rax,[g_h2_wout+H2_OUTCAP]
+	cmp	rdi,rax
+	jae	@f
+	sub	rdi,[r13+C2_OPTR]		; the worker's OUT: to the connection's
+	push	rcx				; own first (the ring reads it later)
+	call	h2_wout_move
+	pop	rcx
+	add	rdi,[r13+C2_OPTR]
+@@:
 	push	rdi
 	push	rsi
 	mov	edi,OP_H2_SEND
@@ -1672,6 +1687,7 @@ h2_received:
 	rep	movsb
 	jmp	.open
 .process:
+	call	h2_wout_on
 	call	h2_process_all
 	c2_regs
 	cmp	dword [r15+H_UTLS],0
@@ -1708,7 +1724,69 @@ h2_received:
 	mov	byte [g_h2_sync],1
 	call	h2_send
 	mov	byte [g_h2_sync],0
+	c2_regs
+	call	h2_wout_off
 	jmp	h2_pump
+
+; c2 registers, before a read's frames are processed: on io_uring, a client's
+; cleartext connection on a normal descriptor with nothing waiting in OUT
+; writes its answers in the worker's own OUT (g_h2_wout), one hot buffer for
+; every connection instead of each one's own (thousands of them: cold, the
+; writes and the kernel's copy both missing the cache); h2_wout_off after
+; the read's send moves what did not go to the connection's OUT
+h2_wout_on:
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	.out
+	cmp	dword [g_h2_wown],0
+	jne	.out				; (in use: one at a time)
+	test	dword [r13+C2_FLAGS],C2F_CLIENT or C2F_SEND
+	jnz	.out
+	cmp	dword [r15+H_UTLS],0
+	jne	.out
+	cmp	qword [r13+C2_OSLOT],0
+	jne	.out
+	cmp	dword [r13+C2_OUTLEN],0
+	jne	.out
+	cmp	dword [r13+C2_TAIL],0
+	jne	.out
+	cmp	dword [r13+C2_CLEN],0
+	jne	.out
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_RAW
+	jz	.out
+	lea	rax,[g_h2_wout]
+	mov	[r13+C2_OPTR],rax
+	lea	eax,[ebx+1]
+	mov	[g_h2_wown],eax
+.out:
+	ret
+
+; c2 registers: OUT back to the connection's own, what g_h2_wout still holds
+; (OUT's bytes, its tail's) copied there. Keeps all but rax, rcx.
+h2_wout_off:
+	lea	rax,[g_h2_wout]
+	cmp	[r13+C2_OPTR],rax
+	jne	h2_wout_free			; (moved on already: a slot)
+h2_wout_move:
+	push	rsi
+	push	rdi
+	lea	rsi,[g_h2_wout]
+	lea	rdi,[r14+HB_H2OUT]
+	mov	[r13+C2_OPTR],rdi
+	mov	ecx,[r13+C2_OUTLEN]
+	rep	movsb
+	mov	ecx,[r13+C2_TAIL]
+	test	ecx,ecx
+	jz	@f
+	lea	rsi,[g_h2_wout+H2_T0]
+	lea	rdi,[r14+HB_H2OUT+H2_T0]
+	rep	movsb
+@@:
+	pop	rdi
+	pop	rsi
+h2_wout_free:
+	mov	dword [g_h2_wown],0
+	ret
 
 ; the connection ends at once (the socket failed or the client left):
 ; its streams close, then it does.
