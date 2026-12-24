@@ -4,6 +4,93 @@ okena follows [semantic versioning](https://semver.org). Until 1.0 the
 configuration language may still change between minor versions; each change
 is listed here, with what to write instead.
 
+## 0.6.0 — 2026-12-24
+
+A release of speed, mostly on io_uring: HTTP/1 and HTTP/2 connections read
+in the ring (HTTP/1 by one multishot receive between requests), HTTP/2
+answers written right after each read from one hot buffer of the worker,
+held requests answered on time, and light load kept on fewer workers. Two
+new settings decide how a worker takes connections (`accept_queue`,
+`consolidate`); neither changes anything unless set. Nothing to change in
+an existing configuration.
+
+### Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Lu4nScr1pt1ng/okena/v0.6.0/scripts/install.sh | sh
+docker run -p 8080:8080 ghcr.io/lu4nscr1pt1ng/okena:0.6.0
+```
+
+Or download `okena-0.6.0-linux-x86_64.tar.gz` below and check it against its
+`.sha256`.
+
+### New
+
+- **`accept_queue shared|worker`** (in `okena { }`): `worker` gives each
+  io_uring worker a listening socket of its own (SO_REUSEPORT, as epoll
+  always did). With connections opened and closed at a high rate, one shared
+  queue woke a busy worker's accept while idle ones slept. `shared` stays
+  the default.
+- **`consolidate on|off`** (default off): below one CPU's worth of work, all
+  workers summed, only as many workers as it needs keep working; the others
+  stop accepting and hand their connections over between two requests, and
+  all work again past one and a half CPUs or one worker past 75%. About a
+  tenth less CPU a request at 10,000 requests a second. A connection may
+  then change workers, and with it whose circuit breaker and limits it
+  meets.
+- **`quic_qpack off`**: no QPACK dynamic table offered to clients for their
+  requests, so they send no encoder instructions and okena acknowledges no
+  field section. Answers still use okena's own table.
+- **Busy connections move to idle workers** (HTTP/1.1 in the clear, both
+  engines) when the load stays uneven two ticks running.
+- **WebSocket messages larger than the connection's buffer**, up to 1 MiB,
+  in a spool of the worker's.
+
+### Faster
+
+- io_uring: an HTTP/1 client is read in the ring, into a provided buffer,
+  and between requests by one multishot receive instead of one armed per
+  request; an HTTP/2 connection is read in the ring too.
+- io_uring: a worker holding requests reads all its deferred completions,
+  not twenty a turn (held requests were answered in clumps); the loop's wake
+  timer is armed only when sooner than the one already there; the QUIC tick
+  runs on the loop's clock.
+- HTTP/2: a read's answers are written right after it, from one hot buffer
+  of the worker's, in sends of up to 64 KiB (32 KiB on user-space TLS);
+  each connection keeps its last eight request and answer header blocks,
+  and repeats skip the HPACK work.
+- HTTP/3: QPACK values go without Huffman coding (the client's decoding cost
+  more than the bytes saved); a STREAM frame's header is counted as it is
+  written; on a path under a millisecond, no more than 256 KiB in flight.
+- AES-GCM: GHASH reduced by two carry-less folds, the stitched loop's
+  counters by vector additions, a block hashed in three products
+  (Karatsuba).
+- Brotli: literals coded by the class of the byte before them, a five-byte
+  hash, the LZ77 loop in registers.
+- An HTTP/1.1 head the same as the connection's last one is not parsed
+  again; a request skips ACME's look, QUIC's flush and the idle trim's clock
+  when they have nothing to do; an HTTP/1.1-only TLS connection holds 0.6 KB
+  between requests, not 2.4.
+
+### Fixed
+
+- **HTTP/2 MadeYouReset:** resets a client makes okena send count against
+  its reset budget, and no stream opens while one waits for a window the
+  client never gives.
+- **WebSocket fragment floods:** past 16 messages closed for size, no spool
+  is lent until it cools; new connections no longer wait behind 1 MiB reads.
+- A request body of over 1024 tiny chunks is refused and reset.
+- Handlers: a request with `Expect: 100-continue` gets its 100 before okena
+  waits for the body.
+- io_uring: a held request is answered on time; a worker's sessions are
+  capped so its descriptor table fits the kernel's 2^20 entries; an idle
+  connection holds no buffer and no poll under light load.
+- QUIC: the control and encoder streams count against MAX_DATA.
+- Near the cgroup's memory limit, HTTP/1.1 and WebSocket connections are
+  reset mid-request too.
+- A lingering connection's receive buffer is fixed small; idle keep-alive
+  connections arm their trim clock again.
+
 ## 0.5.0 — 2026-12-05
 
 A release of tests and of what they found: a check build that poisons freed
