@@ -170,6 +170,8 @@ H2Q_VALID	:= 0				; d
 H2Q_BLEN		:= 4				; d
 H2Q_GEN		:= 8				; d: the decoder's HPD_GEN after it
 H2Q_NF		:= 12				; d: its fields
+H2Q_NOFLD	:= 16				; d: 1 when HB_H2FLD is not its fields (a
+						; memo taken back from H2C: its head only)
 H2Q_BLOCK	:= 64
 H2Q_BCAP		:= 512
 H2Q_SIZE		:= H2Q_BLOCK + H2Q_BCAP
@@ -203,6 +205,19 @@ assert HB_H2P + H2P_SIZE <= HB_LOW
 ; uses there; HTTP/1.1 uses the HTTP/2 area for its own, HB_PIPE among them)
 HB_H1P		:= HB_LOW
 assert HB_H1P + H2P_SIZE <= 1 shl HB_SHIFT
+; A connection's memos of request blocks before the last (H2C): a client
+; that goes round a few requests (json-h2c's 7 paths, each on the next
+; stream) had the last one's memo miss at every block. Each entry is an
+; H2Q and its H2T; a new stream's block found here is the same head (its
+; decoder table as it was then: the generation, unique to the connection,
+; says so), swapped in as the last one's. Past HB_LOW: an HTTP/2
+; connection has nothing else there.
+H2C_N		:= 8
+H2C_E		:= H2Q_SIZE + H2T_SIZE
+HB_H2C		:= HB_LOW + 4096		; d: the next entry to take, then the entries
+H2C_ENT		:= 64
+assert HB_H1P + H2P_SIZE <= HB_H2C
+assert HB_H2C + H2C_ENT + H2C_N * H2C_E <= 1 shl HB_SHIFT
 
 C2F_RECV	:= 1				; a receive in flight
 C2F_SEND	:= 2				; a send in flight
@@ -330,6 +345,10 @@ bss
 	g_h2_nowc	dd ?			; (its connection)
 	g_h2_procc	dd ?			; h2_process_all: the connection + 1, while it runs
 	g_h2_sync	db ?			; h2_flush: io_uring sends written at once (h2_sock_send)
+	align 4
+	g_h2_gen0	dd ?			; h2_start: the last connection's first HPD_GEN
+	align 8
+	g_h2c_tmp	rb H2C_E		; h2_h2c_find's swap
 	g_h2_inl	db ?			; h2_append: and h2_sent only counts what went
 	g_h2_sh		dd ?			; and the queue it set aside
 	g_h2_st		dd ?
@@ -434,6 +453,22 @@ h2_start:
 	mov	esi,4096
 	call	hpack_init
 	c2_regs
+	; the decoder's generation unique to this connection in the worker:
+	; memos a slot's earlier connection left (H2Q, H2C) never match its
+	; blocks, which read another table
+	add	dword [g_h2_gen0],1 shl 16
+	mov	eax,[g_h2_gen0]
+	mov	[r14+HB_H2HP+HPD_GEN],eax
+	mov	dword [r14+HB_H2RQ+H2Q_VALID],0
+	mov	dword [r14+HB_H2T+H2T_VALID],0
+	mov	dword [r14+HB_H2RM+H2RM_VALID],0
+	xor	eax,eax				; (and H2C's: whatever the slot held past
+	mov	ecx,H2C_N			; HB_LOW, an HTTP/3 stream's ring among it)
+@@:
+	imul	edx,eax,H2C_E
+	mov	dword [r14+HB_H2C+H2C_ENT+rdx+H2Q_VALID],0
+	inc	eax
+	loop	@b
 	mov	ecx,[r15+H_INLEN]		; what was read already
 	mov	eax,[r15+H_INOFF]
 	sub	ecx,eax
@@ -2930,6 +2965,135 @@ http_parse_head:
 	stc
 	ret
 
+; h2_rq_keep, before H2Q changes: the memo it holds (with its head, H2T)
+; into H2C's next entry. c2 registers. Keeps all but rax, rcx, rsi, rdi.
+h2_h2c_save:
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	.out
+	cmp	dword [r14+HB_H2RQ+H2Q_VALID],0
+	je	.out
+	cmp	dword [r14+HB_H2T+H2T_VALID],0
+	je	.out
+	mov	eax,[r14+HB_H2C]		; the entry
+	inc	eax
+	cmp	eax,H2C_N
+	jb	@f
+	xor	eax,eax
+@@:
+	mov	[r14+HB_H2C],eax
+	imul	eax,eax,H2C_E
+	lea	rdi,[r14+HB_H2C+H2C_ENT+rax]
+	lea	rsi,[r14+HB_H2RQ]
+	call	h2_h2c_copy
+.out:
+	ret
+
+; rsi = an H2Q (its H2T after it, at H2Q_SIZE), rdi = where: the used bytes
+; of both copied. Keeps all but rax, rcx, rsi, rdi.
+h2_h2c_copy:
+	push	rsi
+	push	rdi
+	mov	ecx,[rsi+H2Q_BLEN]
+	add	ecx,H2Q_BLOCK
+	call	copy_small
+	pop	rdi
+	pop	rsi
+	; (H2T: HB_H2T follows HB_H2RQ at H2Q_SIZE, as in an entry)
+	add	rsi,H2Q_SIZE
+	add	rdi,H2Q_SIZE
+	mov	ecx,[rsi+H2T_LEN]
+	add	ecx,H2T_TEXT
+	jmp	copy_small
+
+; h2_block_done, a new stream's block not the last one: CF clear when it is
+; one of H2C's (the same bytes, the decoder's table as that left it): that
+; entry and the last one's change places, ecx = its fields (not decoded:
+; H2Q_NOFLD, its head comes from H2T). c2 registers. Keeps rbx, r12-r15.
+h2_h2c_find:
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	.no
+	mov	ecx,[r13+C2_HBLEN]
+	cmp	ecx,H2Q_BCAP
+	ja	.no
+	mov	eax,[r14+HB_H2HP+HPD_GEN]
+	lea	rdx,[r14+HB_H2RQ]		; the last one, its fields gone (a swap):
+	cmp	dword [rdx+H2Q_VALID],0		; its head still
+	je	.cache
+	cmp	[rdx+H2Q_BLEN],ecx
+	jne	.cache
+	cmp	[rdx+H2Q_GEN],eax
+	jne	.cache
+	cmp	dword [rdx+H2Q_SIZE+H2T_VALID],0
+	je	.cache
+	push	rax
+	push	rcx
+	lea	rsi,[r14+HB_H2HB]
+	lea	rdi,[rdx+H2Q_BLOCK]
+	call	mem_same
+	pop	rcx
+	pop	rax
+	jne	.cache
+	mov	ecx,[r14+HB_H2RQ+H2Q_NF]
+	clc
+	ret
+.cache:
+	push	rbp
+	xor	ebp,ebp
+.entry:
+	cmp	ebp,H2C_N
+	jae	.none
+	imul	edx,ebp,H2C_E
+	lea	rdx,[r14+HB_H2C+H2C_ENT+rdx]
+	inc	ebp
+	cmp	dword [rdx+H2Q_VALID],0
+	je	.entry
+	cmp	[rdx+H2Q_BLEN],ecx
+	jne	.entry
+	cmp	[rdx+H2Q_GEN],eax
+	jne	.entry
+	cmp	dword [rdx+H2Q_SIZE+H2T_VALID],0
+	je	.entry
+	push	rax
+	push	rcx
+	push	rdx
+	lea	rsi,[r14+HB_H2HB]
+	lea	rdi,[rdx+H2Q_BLOCK]
+	call	mem_same
+	pop	rdx
+	pop	rcx
+	pop	rax
+	jne	.entry
+	; found: it and the last one change places (through the scratch)
+	push	rdx
+	lea	rsi,[r14+HB_H2RQ]
+	lea	rdi,[g_h2c_tmp]
+	mov	eax,[rsi+H2Q_VALID]
+	call	h2_h2c_copy
+	mov	rsi,[rsp]
+	lea	rdi,[r14+HB_H2RQ]
+	call	h2_h2c_copy
+	pop	rdi
+	lea	rsi,[g_h2c_tmp]
+	cmp	dword [rsi+H2Q_VALID],0
+	je	.no_last
+	cmp	dword [rsi+H2Q_SIZE+H2T_VALID],0
+	je	.no_last
+	call	h2_h2c_copy
+	jmp	.swapped
+.no_last:
+	mov	dword [rdi+H2Q_VALID],0
+.swapped:
+	mov	dword [r14+HB_H2RQ+H2Q_NOFLD],1
+	mov	ecx,[r14+HB_H2RQ+H2Q_NF]
+	pop	rbp
+	clc
+	ret
+.none:
+	pop	rbp
+.no:
+	stc
+	ret
+
 ; h2_block_done's memo (HB_H2RQ), a server's connection: CF clear when the
 ; block (HB_H2HB, C2_HBLEN) is the last one decoded and the decoder's table is
 ; as that left it: ecx = its fields (in HB_H2FLD still). c2 registers. Keeps
@@ -2940,6 +3104,8 @@ h2_rq_same:
 	lea	rdx,[r14+HB_H2RQ]
 	cmp	dword [rdx+H2Q_VALID],0
 	je	.no
+	cmp	dword [rdx+H2Q_NOFLD],0		; (its fields are not in HB_H2FLD:
+	jne	.no				; h2_h2c_find, for a new stream only)
 	mov	ecx,[r13+C2_HBLEN]
 	cmp	ecx,[rdx+H2Q_BLEN]
 	jne	.no
@@ -2966,8 +3132,10 @@ h2_rq_keep:
 	push	rcx
 	push	rsi
 	push	rdi
+	call	h2_h2c_save			; the last one's, kept in H2C
 	lea	rdi,[r14+HB_H2RQ]
 	mov	dword [rdi+H2Q_VALID],0
+	mov	dword [rdi+H2Q_NOFLD],0
 	mov	dword [r14+HB_H2T+H2T_VALID],0	; (its head was made of the fields before)
 	test	dword [r13+C2_FLAGS],C2F_CLIENT
 	jnz	.out
@@ -3048,6 +3216,11 @@ h2_block_done:
 	mov	r12d,eax			; the stream id
 	call	h2_rq_same			; the same block as the last: decoded already
 	jnc	.decoded
+	cmp	r12d,[r13+C2_LASTSID]		; a new stream's: one of those before
+	jbe	@f
+	call	h2_h2c_find
+	jnc	.decoded
+@@:
 	sub	rsp,HPO_SIZE
 	lea	rax,[r14+HB_H2FLD]		; where it decodes to
 	mov	[rsp+HPO_FIELDS],rax
