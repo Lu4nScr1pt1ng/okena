@@ -45,6 +45,9 @@ WS_BIG_MAX	:= 1 shl 20	; a message's bytes, at most
 WS_CTL_MAX	:= 8192		; control frames among one message's fragments (their pongs fit OUT)
 WSB_N		:= 32		; a worker's spools
 WSB_CAP		:= WS_BIG_MAX + (64 shl 10)	; a spool's frames: the message, heads, control frames
+WSB_OVER	:= 16		; spooled messages closed for size, halved each tick: past it no spool
+				; is lent (a flood of them reads WS_BIG_MAX a connection, and new
+				; connections wait behind it); a message must fit IN until it cools
 WSB_GIVE	:= 256 shl 10	; past this, a spool's pages go back once it stayed free a tick
 ; a spool
 WB_SESS		:= 0		; d: whose, -1 free
@@ -80,6 +83,7 @@ bss
 	g_ws_bigp	dq ?		; ws_message: an answer in the spool, its head in front
 	g_ws_bign	dd ?		; and its bytes (0 none)
 	g_wsb_top	dd ?
+	g_wsb_over	dd ?		; spooled messages closed for size (WSB_OVER)
 	g_wsb_base	dq ?		; the spools, 0 none (no handlers, or no memory)
 	g_wsb_free	rd WSB_N
 	g_wsb_of	rb 1 shl 20	; a session's spool + 1, 0 none
@@ -1118,6 +1122,8 @@ wsb_worker_init:
 wsb_take:
 	cmp	ebx,1 shl 20
 	jae	.none
+	cmp	dword [g_wsb_over],WSB_OVER
+	jae	.none
 	cmp	qword [g_wsb_base],0
 	je	.none
 .have:
@@ -1214,6 +1220,7 @@ wsb_put:
 ; Each second: the pages of a spool that held much and was free at the
 ; tick before too go back to the kernel.
 wsb_tick:
+	shr	dword [g_wsb_over],1
 	cmp	qword [g_wsb_base],0
 	je	.out
 	push	rbx
@@ -1375,4 +1382,7 @@ ws_big:
 .proto:
 	neg	eax
 	mov	[g_ws_close],eax
+	cmp	eax,1009
+	jne	ws_frames.close_now
+	inc	dword [g_wsb_over]		; past WS_BIG_MAX in its spool
 	jmp	ws_frames.close_now
