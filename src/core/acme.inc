@@ -363,6 +363,20 @@ acme_tick:
 ; ebx = session, r15 = state, g_hm the request: rax = the challenge's slot when
 ; it is a GET (or HEAD) of /.well-known/acme-challenge/TOKEN for a token being
 ; asked for, else 0. Keeps rbx, rdx, r10-r15.
+hot
+	align 4
+	g_acme_any	dd ?		; ACME on, or its http->https redirects: 1 (acme_flags)
+end hot
+
+; worker start: g_acme_any
+acme_flags:
+	mov	eax,[g_plan_acme+ACM_ON]
+	or	eax,[g_plan_acme+ACM_REDIRN]
+	setnz	al
+	movzx	eax,al
+	mov	[g_acme_any],eax
+	ret
+
 acme_challenge:
 	xor	eax,eax
 	cmp	dword [g_plan_acme+ACM_ON],0

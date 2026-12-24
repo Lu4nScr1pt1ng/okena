@@ -884,6 +884,19 @@ http_next_request:
 	mov	byte [g_h_pf],1			; (after an answer: the client's next
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S	; bytes are rarely there yet)
 	jnz	.read				; (a stream: one exchange, its head queued
+	cmp	dword [g_engine],ENGINE_EPOLL	; io_uring, a light load: its read gives
+	je	.trim				; its lent buffer back (hur_recv), nothing
+	cmp	qword [g_lend_base],0		; is left to trim, and the clock was a list
+	je	.trim				; link, a look and an expiry a request
+	cmp	dword [g_cq_batch],HUR_KEEP_LOAD ; (125K connections asking every 4 s)
+	jae	.trim
+	cmp	dword [r15+H_UTLS],0
+	jne	.trim
+	mov	ecx,[rax+S_LST]
+	imul	rcx,rcx,LS_SIZE
+	cmp	dword [g_listeners+rcx+LS_TLS],0
+	je	.read
+.trim:
 	mov	edi,ebx				; whole, its connection's own clocks)
 	mov	esi,PH_TRIM
 	call	ph_arm
@@ -1424,10 +1437,13 @@ http_request:
 	mov	r13d,[rax+HB_MIRS]
 	jmp	.pool_chosen
 .routing:
+	cmp	dword [g_acme_any],0		; (no ACME: neither, without a look at its
+	je	@f				; plan, a cache line a request)
 	call	acme_challenge			; /.well-known/acme-challenge/: okena's own
 	test	rax,rax
 	jnz	acme_answer
 	call	acme_redirect			; then a name from the CA: to https (acmeauto.inc)
+@@:
 	call	canonical_redirect		; www and the apex: one (canonical.inc)
 	call	http_route			; eax = route entry, -1 none, -2 unsafe path
 	cmp	eax,-1

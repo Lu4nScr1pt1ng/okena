@@ -137,6 +137,7 @@ ep_main:
 	call	bulk_pipes_make			; (splice for large directions; before seccomp)
 	call	ep_add_listeners
 	call	mig_worker_init			; connections from the other workers (migrate.inc)
+	call	acme_flags			; (acme.inc: whether a request looks at all)
 	call	qs_worker_init			; http3: the UDP sockets
 	call	udp_worker_init
 	call	mq_worker_init

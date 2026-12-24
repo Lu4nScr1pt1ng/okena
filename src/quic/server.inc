@@ -5244,6 +5244,13 @@ qtx_send_each:
 ; The worker's loop, after the deliveries: what the connections have to
 ; send, then the batch
 qs_flush:
+	cmp	dword [g_qdirty_n],0		; (nothing to send, nothing paced: every
+	jne	@f				; turn of a worker that serves no QUIC
+	cmp	dword [g_qtx_n],0		; came here twice for nothing)
+	jne	@f
+	cmp	qword [g_qpace_next],0
+	je	.out
+@@:
 	cmp	dword [g_qs_n],0
 	je	.out
 	push	rbx
