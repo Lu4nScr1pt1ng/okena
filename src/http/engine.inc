@@ -156,6 +156,8 @@ hur_recv:
 ; the read of session ebx, as hur_recv left it (H_EP*)
 hur_submit:
 	h_rec
+	call	hms_want			; (a multishot read: mshot.inc)
+	jc	.taken
 	cmp	qword [r15+H_BUF],0
 	jne	.held
 	mov	edi,OP_H_RECV_B
@@ -180,6 +182,7 @@ hur_submit:
 	xor	ecx,ecx
 	call	h_sqe_fd
 	or	byte [rax+SQE_FLAGS],IOSQE_BUFFER_SELECT
+.taken:
 	ret
 .held:
 	; a buffer kept (a request under way, kTLS records): into it

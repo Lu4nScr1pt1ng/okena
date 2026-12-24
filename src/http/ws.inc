@@ -250,7 +250,8 @@ mod_ws:
 	call	http_count
 	mov	edi,ebx
 	call	ph_disarm			; (a WebSocket waits as long as it likes)
-	pop	rsi				; the answer's end
+	call	hms_upgrade			; (a multishot read stops: frames are not
+	pop	rsi				; heads, mshot.inc); the answer's end
 	h_rec
 	mov	dword [r15+H_STATE],HS_WS_UP
 	mov	rdi,[r15+H_BUF]

@@ -694,6 +694,9 @@ end macro
 
 ; A new client connection: wait for its first request.
 http_start:
+	mov	eax,ebx				; (no multishot read for its first head:
+	shl	rax,4				; HTTP/2's preface may be it)
+	mov	byte [g_hms+rax+HMS_FL],0
 	call	mg_new_h1			; (memguard.inc: a look every so many)
 	call	alx_conn_start			; (access log: no TLS seen yet)
 	sess_ptr
@@ -6814,6 +6817,9 @@ on_h2t_send:
 ; One exchange is over: drop the upstream connection, then the next
 ; request on the client connection, or close it.
 http_exchange_done:
+	mov	eax,ebx				; (an exchange over: the connection's
+	shl	rax,4				; next heads may be read multishot,
+	or	byte [g_hms+rax+HMS_FL],HMF_OK	; mshot.inc)
 	h_rec
 	; a file or the cache answered: okena's own (cache_finish forgets which)
 	sess_ptr

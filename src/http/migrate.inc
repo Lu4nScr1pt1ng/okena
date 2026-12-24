@@ -494,6 +494,12 @@ mig_give:
 	jne	.keep
 	test	dword [g_listeners+r8+LS_FLAGS],LSF_PP_IN
 	jnz	.keep
+	push	rdx				; a multishot read armed: cancelled first,
+	call	hms_may_go			; it goes when its last completion is in
+	pop	rdx				; (mshot.inc)
+	jnc	.keep
+	sess_ptr
+	mov	ecx,[rax+S_FLAGS]
 	; the datagram: who it is, and its socket
 	mov	dword [g_mig_spl],MIG_MAGIC
 	mov	r8d,[g_gen]

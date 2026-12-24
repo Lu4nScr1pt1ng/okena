@@ -573,7 +573,8 @@ OP_H_POLL	:= 52		; http: a client between reads has bytes (read as epoll does)
 OP_MPOLL	:= 53		; masque: its epoll is readable
 OP_H_RECV_B	:= 55		; http: a client's read into a provided buffer (engine.inc)
 OP_WAKE		:= 56		; the loop's wake timer (ring_enter_tick)
-OP_COUNT	:= 57			; (OP_ADDON = 48: addon/worker.inc; OP_MIG = 54: migrate.inc)
+OP_H_RECV_M	:= 57		; http: a client's multishot read (mshot.inc)
+OP_COUNT	:= 58			; (OP_ADDON = 48: addon/worker.inc; OP_MIG = 54: migrate.inc)
 
 rodata
 	align 8
@@ -589,7 +590,7 @@ rodata
 			dq on_zc_in, on_zc_out, on_zc_drain
 			dq on_zc_fd, on_zc_poll
 			dq on_b_fd_c, on_b_fd_u, on_b_rd_c, on_b_rd_u, on_b_wr_c, on_b_wr_u
-			dq on_addon, on_h_peek, on_ud_send, on_ud_recv, on_h_poll, on_mpoll, on_mig, on_h_recv_b, on_wake
+			dq on_addon, on_h_peek, on_ud_send, on_ud_recv, on_h_poll, on_mpoll, on_mig, on_h_recv_b, on_wake, on_h_recv_m
 end rodata
 
 ; the wake timer came (or went: a ring torn down)

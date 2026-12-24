@@ -137,6 +137,7 @@ worker_main:
 						; ring makes normal descriptors; before seccomp)
 	call	arm_accepts
 	call	mig_worker_init			; connections from the other workers (migrate.inc)
+	call	hms_plan			; listeners read multishot (mshot.inc)
 	call	tick_clock_init
 	call	arm_signal
 	call	addon_arm

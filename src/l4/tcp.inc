@@ -4052,6 +4052,7 @@ session_maybe_free:
 	call	session_close_fds
 	jmp	.done
 .free:
+	call	hms_drop			; bytes a multishot read kept (mshot.inc)
 	; buffers still held (their sends completed with an error); a pipe of
 	; bulk.inc goes back emptied of what was on its way
 	mov	edi,[r12+S_CU_BID]

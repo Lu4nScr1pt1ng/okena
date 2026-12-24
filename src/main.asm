@@ -190,6 +190,7 @@ include 'gw/acl.inc'
 include 'gw/geoip.inc'
 include 'gw/idem.inc'
 include 'http/engine.inc'
+include 'http/mshot.inc'	; (HTTP/1 clients read multishot)
 include 'http/resprw.inc'
 include 'http/pace.inc'
 include 'http/tls.inc'
