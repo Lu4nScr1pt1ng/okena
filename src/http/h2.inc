@@ -218,6 +218,11 @@ HB_H2C		:= HB_LOW + 4096		; d: the next entry to take, then the entries
 H2C_ENT		:= 64
 assert HB_H1P + H2P_SIZE <= HB_H2C
 assert HB_H2C + H2C_ENT + H2C_N * H2C_E <= 1 shl HB_SHIFT
+; and of the answer heads before the last (H2RM's): a client going round
+; a few requests had their heads differ at every answer (a length each)
+H2RC_N		:= 8
+HB_H2RC		:= HB_H2C + H2C_ENT + H2C_N * H2C_E	; d: the next entry, then them
+assert HB_H2RC + H2C_ENT + H2RC_N * H2RM_SIZE <= 1 shl HB_SHIFT
 
 C2F_RECV	:= 1				; a receive in flight
 C2F_SEND	:= 2				; a send in flight
@@ -349,6 +354,7 @@ bss
 	g_h2_gen0	dd ?			; h2_start: the last connection's first HPD_GEN
 	align 8
 	g_h2c_tmp	rb H2C_E		; h2_h2c_find's swap
+	g_h2rc_tmp	rb H2RM_SIZE		; h2_rc_find's
 	g_h2_inl	db ?			; h2_append: and h2_sent only counts what went
 	g_h2_sh		dd ?			; and the queue it set aside
 	g_h2_st		dd ?
@@ -462,13 +468,16 @@ h2_start:
 	mov	dword [r14+HB_H2RQ+H2Q_VALID],0
 	mov	dword [r14+HB_H2T+H2T_VALID],0
 	mov	dword [r14+HB_H2RM+H2RM_VALID],0
-	xor	eax,eax				; (and H2C's: whatever the slot held past
-	mov	ecx,H2C_N			; HB_LOW, an HTTP/3 stream's ring among it)
+	xor	eax,eax				; (and H2C's, H2RC's: whatever the slot held
+	mov	ecx,H2C_N			; past HB_LOW, an HTTP/3 stream's ring among it)
 @@:
 	imul	edx,eax,H2C_E
 	mov	dword [r14+HB_H2C+H2C_ENT+rdx+H2Q_VALID],0
+	imul	edx,eax,H2RM_SIZE
+	mov	dword [r14+HB_H2RC+H2C_ENT+rdx+H2RM_VALID],0
 	inc	eax
 	loop	@b
+	assert H2C_N = H2RC_N
 	mov	ecx,[r15+H_INLEN]		; what was read already
 	mov	eax,[r15+H_INOFF]
 	sub	ecx,eax
@@ -5283,6 +5292,9 @@ h2_rm_look:
 .stage_vz:
 	vzeroupper
 .stage:
+	call	h2_rc_find			; one of the heads before: swapped in
+	jnc	.hit
+	call	h2_rc_save			; else the last one kept there
 	; kept aside as it is now (the encoding lowers names in place)
 	mov	dword [rdx+H2RM_VALID],0
 	push	rsi
@@ -5293,6 +5305,113 @@ h2_rm_look:
 	mov	[rdx+H2RM_TLEN],ebp
 	mov	dword [g_rm_staged],1
 .miss:
+	stc
+	ret
+
+; rsi = an H2RM, rdi = where: its used bytes. Keeps all but rax, rcx, rsi, rdi.
+h2_rc_copy:
+	push	rsi
+	push	rdi
+	mov	ecx,[rsi+H2RM_TLEN]
+	add	ecx,H2RM_TEXT
+	call	copy_small
+	mov	rdi,[rsp]
+	mov	rsi,[rsp+8]
+	add	rsi,H2RM_BLOCK
+	add	rdi,H2RM_BLOCK
+	mov	ecx,[rsi-H2RM_BLOCK+H2RM_BLEN]
+	call	copy_small
+	pop	rdi
+	pop	rsi
+	ret
+
+; h2_rm_look, rdx = the connection's H2RM about to change: it into H2RC's
+; next entry when it holds a block. Keeps all but rax, rcx, rdi.
+h2_rc_save:
+	cmp	dword [rdx+H2RM_VALID],0
+	je	.out
+	push	rsi
+	lea	rax,[rdx-HB_H2RM]
+	mov	ecx,[rax+HB_H2RC]
+	inc	ecx
+	cmp	ecx,H2RC_N
+	jb	@f
+	xor	ecx,ecx
+@@:
+	mov	[rax+HB_H2RC],ecx
+	imul	ecx,ecx,H2RM_SIZE
+	lea	rdi,[rax+HB_H2RC+H2C_ENT+rcx]
+	mov	rsi,rdx
+	call	h2_rc_copy
+	pop	rsi
+.out:
+	ret
+
+; h2_rm_look, rdx = H2RM, rsi/ebp = the head, r9d = its key: CF clear when
+; one of H2RC's is that head encoded with the table as it is now; that and
+; H2RM change places (rdx is H2RM still). Keeps rsi, rbp, rdx, r9.
+h2_rc_find:
+	push	rbx
+	push	r8
+	lea	rbx,[rdx-HB_H2RM+HB_H2RC+H2C_ENT]
+	xor	r8d,r8d
+.entry:
+	cmp	r8d,H2RC_N
+	jae	.none
+	cmp	dword [rbx+H2RM_VALID],0
+	je	.next
+	cmp	ebp,[rbx+H2RM_TLEN]
+	jne	.next
+	cmp	r9d,[rbx+H2RM_KEY]
+	jne	.next
+	mov	eax,[r13+C2_HTPEER]
+	cmp	eax,[rbx+H2RM_HT]
+	jne	.next
+	mov	eax,[r13+C2_HTMAX]
+	cmp	eax,[rbx+H2RM_HT+4]
+	jne	.next
+	mov	eax,[r13+C2_HTINS]
+	cmp	eax,[rbx+H2RM_HT+8]
+	jne	.next
+	mov	eax,[r13+C2_HTEV]
+	cmp	eax,[rbx+H2RM_HT+12]
+	jne	.next
+	mov	eax,[r13+C2_HTSZ]
+	cmp	eax,[rbx+H2RM_HT+16]
+	jne	.next
+	push	rsi
+	push	rdx
+	lea	rdi,[rbx+H2RM_TEXT]
+	mov	ecx,ebp
+	call	mem_same
+	pop	rdx
+	pop	rsi
+	je	.found
+.next:
+	add	rbx,H2RM_SIZE
+	inc	r8d
+	jmp	.entry
+.found:
+	push	rsi
+	push	rdx
+	mov	rsi,rdx				; H2RM and it change places
+	lea	rdi,[g_h2rc_tmp]
+	call	h2_rc_copy
+	mov	rsi,rbx
+	mov	rdi,[rsp]
+	call	h2_rc_copy
+	lea	rsi,[g_h2rc_tmp]
+	mov	rdi,rbx
+	call	h2_rc_copy
+	pop	rdx
+	pop	rsi
+	pop	r8
+	pop	rbx
+	clc
+	ret
+.none:
+	pop	r8
+	pop	rbx
 	stc
 	ret
 
