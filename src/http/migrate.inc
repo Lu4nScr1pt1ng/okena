@@ -76,6 +76,7 @@ bss
 	g_cons_a	dd ?		; workers working (the others park), 0 not known yet
 	g_cons_low	dd ?		; ticks running that wanted fewer
 	g_cons_parked	dd ?		; 1 while this worker parks
+	g_cons_bsum	dd ?		; busy connections, all workers, at the last tick
 	align 8
 	g_cons_cpu	dq ?		; this worker's CPU (ns) at the last tick
 	g_cons_wall	dq ?		; and the clock
@@ -560,6 +561,7 @@ cons_tick:
 	xor	r9d,r9d				; sessions
 	xor	r10d,r10d			; ready workers
 	xor	edi,edi				; the most one used
+	mov	dword [g_cons_bsum],0		; busy connections
 .sum:
 	cmp	ecx,[g_mig_n]
 	jae	.summed
@@ -574,6 +576,8 @@ cons_tick:
 	mov	edi,edx
 .lower:
 	add	r9d,[rsi+rax+HB_LOAD_OFF]
+	mov	edx,[rsi+rax+HB_BUSY_OFF]
+	add	[g_cons_bsum],edx
 	inc	r10d
 @@:
 	inc	ecx
@@ -593,9 +597,11 @@ cons_tick:
 @@:
 	cmp	r8d,CONS_LOW
 	jae	.want
-	test	r8d,r8d				; idle: as they are (parked before any load,
-	jz	.want				; every connection a benchmark then opened
-	lea	eax,[r8+CONS_UTIL-1]		; went to the first worker)
+	cmp	dword [g_cons_bsum],0		; idle (no exchange anywhere): as they are
+	jz	.want				; (parked before any load, every connection
+	lea	eax,[r8+CONS_UTIL-1]		; a benchmark then opened went to the first
+						; worker; a light load's CPU, in whole percent,
+						; is 0 too, so not that)
 	xor	edx,edx
 	mov	ecx,CONS_UTIL
 	div	ecx

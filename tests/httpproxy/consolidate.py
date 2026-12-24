@@ -131,7 +131,7 @@ http 127.0.0.1:{PORT} {{
             try:
                 while not stop.is_set():
                     get(s, buf)
-                    time.sleep(0.02)
+                    time.sleep(0.1)
             except OSError as e:
                 errors.append(repr(e))
         ts = [threading.Thread(target=drive, args=c, daemon=True) for c in conns]

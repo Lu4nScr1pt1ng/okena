@@ -89,11 +89,15 @@ def serve(c):
         c.close()
 
 
+listening = threading.Event()
+
+
 def backend():
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", B))
     s.listen(64)
+    listening.set()
     while True:
         c, _ = s.accept()
         threading.Thread(target=serve, args=(c,), daemon=True).start()
@@ -111,6 +115,8 @@ WS = b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
 
 def main():
     threading.Thread(target=backend, daemon=True).start()
+    listening.wait(5)                       # (a loaded machine: the first request found
+                                            # no backend yet, and okena said 502)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-streaming-"))
     conf = tmp / "okena.conf"
     conf.write_text(f"okena {{ overload off; workers 1; io_engine {ENGINE}; drain delay=0s timeout=2s }}\npool b {{ server 127.0.0.1:{B} }}\n"
