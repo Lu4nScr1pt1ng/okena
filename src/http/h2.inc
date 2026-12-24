@@ -2626,6 +2626,16 @@ h2q_serve:
 ; edi = stream session, esi = stream id, edx = error: RST_STREAM it and
 ; end its exchange
 h2_stream_reset:
+	; a reset the client made us send counts as one it sent (MadeYouReset,
+	; CVE-2025-8671: a WINDOW_UPDATE of 0 on each stream it opens has the
+	; server open, answer and reset them as fast as rapid reset did)
+	test	dword [r13+C2_FLAGS],C2F_CLIENT
+	jnz	@f
+	push	rcx
+	call	h2_rst_count
+	pop	rcx
+	jc	.calm
+@@:
 	push	rdi
 	call	h2_out_rst
 	pop	rdi
@@ -2638,6 +2648,9 @@ h2_stream_reset:
 	jmp	h2_stream_abort
 .out:
 	ret
+.calm:
+	mov	edx,H2E_CALM
+	jmp	h2_goaway
 
 ; edi = stream session: its exchange stops (the connection code goes on)
 h2_stream_abort:
@@ -3095,6 +3108,16 @@ h2_block_done:
 	cmp	dword [g_mg_tight],0
 	jne	.refuse
 .mem_ok:
+	; a client that gives streams no window at all (INITIAL_WINDOW_SIZE 0)
+	; while one of its answers already waits for some: a new stream refused
+	; (REFUSED_STREAM: it may send it again) instead of answered into memory
+	; to wait as well (window-stall: 64 streams of a large answer on each of
+	; 32768 connections took the box's CPUs for seconds, and memory)
+	cmp	dword [r13+C2_PINIT],0
+	jne	@f
+	cmp	dword [r13+C2_BLKH],0
+	jne	.refuse
+@@:
 	mov	edi,ecx				; how many fields
 	mov	esi,r12d
 	call	h2_stream_new
