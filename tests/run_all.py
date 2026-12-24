@@ -57,6 +57,8 @@ SUITES = [
     ("streaming io_uring", ["tests/httpproxy/streaming.py", "io_uring"]),
     ("streaming epoll", ["tests/httpproxy/streaming.py", "epoll"]),
     ("migrate io_uring", ["tests/httpproxy/migrate.py", "io_uring"]),
+    ("consolidate io_uring", ["tests/httpproxy/consolidate.py", "io_uring"]),
+    ("consolidate epoll", ["tests/httpproxy/consolidate.py", "epoll"]),
     ("migrate epoll", ["tests/httpproxy/migrate.py", "epoll"]),
     ("cachedge io_uring", ["tests/gateway/cachedge.py", "io_uring"]),
     ("cachedge epoll", ["tests/gateway/cachedge.py", "epoll"]),

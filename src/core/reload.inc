@@ -76,6 +76,7 @@ macro plan_regions action
 	action g_plan_workers, 4
 	action g_plan_engine, 4
 	action g_plan_accq, 4
+	action g_plan_cons, 4
 	action g_plan_drain_delay, 8
 	action g_plan_drain_timeout, 8
 	action g_plan_watchdog, 8

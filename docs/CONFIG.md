@@ -2396,6 +2396,7 @@ okena {
 |---|---|---|
 | `workers N\|auto` | auto | one per CPU allowed by the affinity mask and the cgroup quota (at most 1024) |
 | `io_engine auto\|io_uring\|epoll` | auto | io_uring when the kernel and seccomp allow it, otherwise epoll (okena logs why) |
+| `consolidate on\|off` | off | light load on fewer workers: below one CPU's worth of work, all workers summed, only as many as it needs at about 40% each keep working, and the others stop accepting and hand their connections (HTTP/1.1 in the clear) to them between two requests; past one and a half CPUs, or one worker past 75%, all work again. A request that wakes a sleeping worker pays the scheduler's wake on an idle CPU; a few awake ones take it for less (10,000 requests a second: about a tenth less CPU each). A connection may then change workers, and with it whose circuit breaker and limits it meets |
 | `accept_queue shared\|worker` | shared | io_uring: `shared` puts every worker's accepts on one queue a listener (connections go round the workers, few clients spread evenly); `worker` gives each worker a queue of its own (SO_REUSEPORT, as epoll always does): with connections opened and closed at a high rate, a shared queue's arrival wakes one accept, a busy worker's, while idle ones sleep |
 | `profile` | balanced | `latency` (busy-poll), `throughput` (never poll), `memory-lean` (fewer idle connections, smaller cache) |
 | `pin_workers auto\|on\|off` | auto | `auto` pins a worker past half a core of load and unpins it under a fifth |

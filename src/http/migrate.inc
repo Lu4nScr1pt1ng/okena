@@ -20,6 +20,26 @@
 ; no HTTP/2, no upstream held, no PROXY header listener, no body replay.
 
 MIG_SLACK	:= 32		; busy connections over twice the mean before any move
+; Light load, with `consolidate on`: the work on fewer workers. Each worker says the CPU it used over
+; the last tick (HB_UTIL_OFF, percent of one); the workers wanted are the sum
+; over CONS_UTIL each (and the sessions over CONS_SESS each), and those past
+; that number (by index) park: their accepts rest and their connections go to
+; the ones before them, as moves do. A request that wakes a sleeping worker
+; costs the scheduler's wake on an idle CPU each time (10,000 requests a
+; second on 8 workers: 13.0 us of CPU each, on one: 10.8); a few awake take
+; them for less. More load wants more workers at once (the next tick); less
+; parks them only after CONS_PERSIST ticks of it.
+CONS_UTIL	:= 40		; percent of a CPU a working worker is given, about
+CONS_SESS	:= 32768	; sessions a working worker is given, at most
+CONS_PERSIST	:= 3		; ticks wanting fewer before they park
+CONS_LOW	:= 100		; percent of a CPU, all workers summed: below, fewer may work
+CONS_HIGH	:= 150		; and past this, all of them (between: as they are; at
+				; 125,000 requests a second on 8 workers, 1.3 CPUs, four
+				; working ran one at 82%: its tail, 55 us to 353 us)
+CONS_HOT	:= 75		; one worker past this percent of a CPU: all of them work
+CONS_QUOTA	:= 64		; connections a parked worker hands over a tick, at most
+				; (load that comes all at once unparks it first)
+HB_UTIL_OFF	:= 32		; d: CPU percent over the last tick (heartbeat line)
 MIG_COOL	:= 2		; ticks after a move before the next decision
 MIG_PERSIST	:= 2		; ticks running over the bound before a move
 MIG_MAGIC	:= 'OKMG'
@@ -53,6 +73,12 @@ hot
 end hot
 bss
 	g_mig_cool	dd ?
+	g_cons_a	dd ?		; workers working (the others park), 0 not known yet
+	g_cons_low	dd ?		; ticks running that wanted fewer
+	g_cons_parked	dd ?		; 1 while this worker parks
+	align 8
+	g_cons_cpu	dq ?		; this worker's CPU (ns) at the last tick
+	g_cons_wall	dq ?		; and the clock
 	g_mig_ntgt	dd ?
 	g_mig_rr	dd ?
 	g_mig_armed	dd ?		; the recvmsg is in the ring
@@ -357,19 +383,23 @@ mig_tick:
 	mov	ecx,[g_hb_slot]
 	mov	[rsi+rcx+HB_BUSY_OFF],eax
 	mov	dword [g_mig_quota],0
+	call	cons_tick
 	cmp	dword [g_draining],0
 	jne	.done
-	cmp	dword [g_mig_cool],0
-	je	@f
-	dec	dword [g_mig_cool]
-	jmp	.done
-@@:
+	mov	rsi,[g_hb]
 	; this generation's lines: the mean over the ready workers
 	mov	eax,[g_gen]
 	and	eax,1
 	imul	eax,eax,MAX_WORKERS
 	shl	rax,6
 	add	rsi,rax
+	cmp	dword [g_cons_parked],0
+	jne	.park
+	cmp	dword [g_mig_cool],0
+	je	@f
+	dec	dword [g_mig_cool]
+	jmp	.done
+@@:
 	xor	ecx,ecx
 	xor	r8d,r8d				; sum
 	xor	r9d,r9d				; workers
@@ -419,6 +449,8 @@ mig_tick:
 	shl	eax,6
 	cmp	dword [rsi+rax+HB_READY_OFF],0
 	je	.pick_next
+	cmp	ecx,[g_cons_a]			; (a parked one takes none)
+	jae	.pick_next
 	cmp	[rsi+rax+HB_BUSY_OFF],r13d
 	jae	.pick_next
 	mov	[g_mig_tgt+rdx*4],ecx
@@ -445,6 +477,172 @@ mig_tick:
 	pop	r12
 	pop	rbx
 .out:
+	ret
+.park:
+	; parked: every connection to the working ones, at its next exchange
+	xor	ecx,ecx
+	xor	edx,edx
+.ptgt:
+	cmp	ecx,[g_cons_a]
+	jae	.ptgt_done
+	cmp	ecx,[g_mig_n]
+	jae	.ptgt_done
+	mov	eax,ecx
+	shl	eax,6
+	cmp	dword [rsi+rax+HB_READY_OFF],0
+	je	@f
+	mov	[g_mig_tgt+rdx*4],ecx
+	inc	edx
+@@:
+	inc	ecx
+	jmp	.ptgt
+.ptgt_done:
+	test	edx,edx
+	jz	.done
+	mov	[g_mig_ntgt],edx
+	mov	eax,[g_worker_id]
+	xor	edx,edx
+	div	dword [g_mig_ntgt]
+	mov	[g_mig_rr],edx
+	mov	eax,[g_active]
+	cmp	eax,CONS_QUOTA
+	jbe	@f
+	mov	eax,CONS_QUOTA
+@@:
+	mov	[g_mig_quota],eax
+	mov	dword [g_mig_over],0
+	jmp	.done
+
+; mig_tick: this worker's CPU over the tick said (HB_UTIL_OFF), and the
+; workers wanted worked out from everyone's: g_cons_a, g_cons_parked.
+; Clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
+cons_tick:
+	cmp	dword [g_plan_cons],0
+	je	.all
+	call	load_publish			; (its sessions: HB_LOAD_OFF, read below)
+	sub	rsp,16
+	mov	edi,CLOCK_PROCESS_CPUTIME_ID
+	mov	rsi,rsp
+	mov	eax,SYS_clock_gettime
+	syscall
+	imul	r8,[rsp],1000000000
+	add	r8,[rsp+8]
+	mov	edi,CLOCK_MONOTONIC
+	mov	rsi,rsp
+	mov	eax,SYS_clock_gettime
+	syscall
+	imul	r9,[rsp],1000000000
+	add	r9,[rsp+8]
+	add	rsp,16
+	mov	rcx,r8
+	xchg	rcx,[g_cons_cpu]
+	mov	rdx,r9
+	xchg	rdx,[g_cons_wall]
+	test	rdx,rdx
+	jz	.out				; (the first tick: from now on)
+	sub	r9,rdx
+	jz	.out
+	sub	r8,rcx
+	imul	rax,r8,100
+	xor	edx,edx
+	div	r9				; percent of one CPU
+	mov	rsi,[g_hb]
+	mov	ecx,[g_hb_slot]
+	mov	[rsi+rcx+HB_UTIL_OFF],eax
+	; everyone's: CPU and sessions summed
+	mov	eax,[g_gen]
+	and	eax,1
+	imul	eax,eax,MAX_WORKERS
+	shl	rax,6
+	add	rsi,rax
+	xor	ecx,ecx
+	xor	r8d,r8d				; CPU, percent
+	xor	r9d,r9d				; sessions
+	xor	r10d,r10d			; ready workers
+	xor	edi,edi				; the most one used
+.sum:
+	cmp	ecx,[g_mig_n]
+	jae	.summed
+	mov	eax,ecx
+	shl	eax,6
+	cmp	dword [rsi+rax+HB_READY_OFF],0
+	je	@f
+	mov	edx,[rsi+rax+HB_UTIL_OFF]
+	add	r8d,edx
+	cmp	edx,edi
+	jbe	.lower
+	mov	edi,edx
+.lower:
+	add	r9d,[rsi+rax+HB_LOAD_OFF]
+	inc	r10d
+@@:
+	inc	ecx
+	jmp	.sum
+.summed:
+	cmp	r10d,2
+	jb	.all
+	mov	r11d,[g_mig_n]			; busy: all of them
+	cmp	r8d,CONS_HIGH
+	jae	.want
+	cmp	edi,CONS_HOT			; (one of them hot: the same)
+	jae	.want
+	mov	r11d,[g_cons_a]			; between: as they are
+	test	r11d,r11d
+	jnz	@f
+	mov	r11d,[g_mig_n]			; (all, to start with)
+@@:
+	cmp	r8d,CONS_LOW
+	jae	.want
+	test	r8d,r8d				; idle: as they are (parked before any load,
+	jz	.want				; every connection a benchmark then opened
+	lea	eax,[r8+CONS_UTIL-1]		; went to the first worker)
+	xor	edx,edx
+	mov	ecx,CONS_UTIL
+	div	ecx
+	mov	r11d,eax			; wanted for the CPU
+	lea	eax,[r9+CONS_SESS-1]
+	xor	edx,edx
+	mov	ecx,CONS_SESS
+	div	ecx
+	cmp	eax,r11d
+	jbe	@f
+	mov	r11d,eax			; for the sessions
+@@:
+	cmp	r11d,1
+	jae	@f
+	mov	r11d,1
+@@:
+.want:
+	cmp	r11d,[g_mig_n]
+	jbe	@f
+	mov	r11d,[g_mig_n]
+@@:
+	mov	eax,[g_cons_a]
+	test	eax,eax
+	jnz	@f
+	mov	eax,[g_mig_n]			; (all work to start with)
+	mov	[g_cons_a],eax
+@@:
+	cmp	r11d,eax
+	jae	.set				; more: at once
+	inc	dword [g_cons_low]
+	cmp	dword [g_cons_low],CONS_PERSIST
+	jb	.park_or_not
+.set:
+	mov	[g_cons_a],r11d
+	mov	dword [g_cons_low],0
+.park_or_not:
+	xor	eax,eax
+	mov	ecx,[g_worker_id]
+	cmp	ecx,[g_cons_a]
+	setae	al
+	mov	[g_cons_parked],eax
+.out:
+	ret
+.all:
+	mov	eax,[g_mig_n]
+	mov	[g_cons_a],eax
+	mov	dword [g_cons_parked],0
 	ret
 
 ; http_next_request, between two exchanges of a client connection (ebx,

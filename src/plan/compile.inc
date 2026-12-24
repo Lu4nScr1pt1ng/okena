@@ -344,6 +344,7 @@ bss
 	g_plan_workers		dd ?		; 0 = auto
 	g_plan_engine		dd ?		; 0 auto, 1 io_uring, 2 epoll
 	g_plan_accq		dd ?		; accept_queue: 0 shared (io_uring), 1 a worker's own
+	g_plan_cons		dd ?		; consolidate on: light load on fewer workers (migrate.inc)
 	g_plan_drain_delay	dq ?		; microseconds
 	g_plan_drain_timeout	dq ?
 	g_plan_watchdog		dq ?
@@ -830,6 +831,9 @@ compile_settings:
 	lea	rcx,[dir_table + D_SIZE*DIR_ACCEPT_QUEUE]
 	cmp	rax,rcx
 	je	.accept_queue
+	lea	rcx,[dir_table + D_SIZE*DIR_CONSOLIDATE]
+	cmp	rax,rcx
+	je	.consolidate
 	lea	rcx,[dir_table + D_SIZE*DIR_WATCHDOG]
 	cmp	rax,rcx
 	je	.watchdog
@@ -1089,6 +1093,13 @@ compile_settings:
 	call	node_decimal
 	jc	.advance			; "auto"
 	mov	[g_plan_workers],eax
+	jmp	.advance
+.consolidate:
+	mov	rax,[rbx+N_ARGS]
+	xor	ecx,ecx
+	cmp	dword [rax+A_VLEN],2		; (on; the schema allows no other of 2)
+	sete	cl
+	mov	[g_plan_cons],ecx
 	jmp	.advance
 .accept_queue:
 	mov	rax,[rbx+N_ARGS]

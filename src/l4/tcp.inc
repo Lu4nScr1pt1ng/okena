@@ -1167,6 +1167,8 @@ acc_rest:
 	je	.no
 	cmp	dword [g_plan_accq],0		; (a queue of its own: no other takes
 	jne	.no				; what arrives there)
+	cmp	dword [g_cons_parked],0		; parked (migrate.inc): the working
+	jne	.yes				; ones take them
 	mov	rsi,[g_hb]
 	test	rsi,rsi
 	jz	.no
