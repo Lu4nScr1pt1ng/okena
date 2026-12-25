@@ -139,6 +139,8 @@ hur_recv:
 	mov	[r15+H_EPLEN],esi
 	cmp	qword [r15+H_BUF],0
 	je	hur_submit
+	call	hms_ws_armed			; a WebSocket read multishot: its buffer
+	jnc	.back				; back always (its receive fills the ring's)
 	; between requests: its buffer back, unless the worker is loaded (this
 	; batch of completions HUR_KEEP_LOAD at least) and has few out: a busy
 	; connection's next request soon takes one again, and the buffers that

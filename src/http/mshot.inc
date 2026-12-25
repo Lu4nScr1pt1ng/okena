@@ -442,6 +442,31 @@ hms_upgrade:
 ; ahead into the ring's buffers, and a flood of fragments or of large frames
 ; (ws-fragment-bomb, ws-deflate-bomb: 32768 connections) would hold them all,
 ; every new connection's head waiting for one. Keeps all but rax, r8.
+; hur_recv, a read between a WebSocket's messages (r15 = its record): CF
+; clear when it reads multishot (its kept buffer goes back: a read into it
+; would be one-shot). Keeps all but rax, rcx, r8.
+hms_ws_armed:
+	cmp	dword [r15+H_STATE],HS_WS
+	jne	.no
+	cmp	dword [r15+H_INLEN],0
+	jne	.no
+	cmp	byte [g_hms_off],0
+	jne	.no
+	hms_rec	r8
+	mov	al,[r8+HMS_FL]
+	and	al,HMF_OK or HMF_ONE
+	cmp	al,HMF_OK
+	jne	.no
+	sess_ptr
+	mov	ecx,[rax+S_LST]
+	cmp	byte [g_ls_hms+rcx],0
+	je	.no
+	clc
+	ret
+.no:
+	stc
+	ret
+
 WS_MS_MAX	:= 4096
 WS_KEEP		:= 2		; buffers a WebSocket's receive may fill ahead of its reads
 hms_ws_seen:

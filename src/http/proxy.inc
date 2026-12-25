@@ -378,7 +378,11 @@ lend_get:
 .got:
 	shl	rax,HB_SHIFT
 	add	rax,[g_lend_base]
-	mov	qword [rax+HB_CW],0		; (HB_CPASS too: no pass left by the slot's last)
+	mov	ecx,[g_plan_caches]		; (only caches and idempotency read them:
+	or	ecx,[g_plan_idems]		; without, a line far in the buffer left
+	jz	@f				; cold, a store a message: lend_get 11% of
+	mov	qword [rax+HB_CW],0		; echo-ws; HB_CPASS too: no pass left by
+@@:						; the slot's last)
 	ret
 
 ; rdi = a buffer: given back when it is a lent one (CF), else NC. Keeps
