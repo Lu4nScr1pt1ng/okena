@@ -28,7 +28,7 @@ QRX_N		:= 32				; datagrams a recvmmsg takes
 QRX_BUDGET	:= 8				; recvmmsgs a turn of the loop, then the
 						; rest waits for the next (qs_resume)
 QRX_SZ		:= 65536			; (GRO: several datagrams of a flow at once)
-QTX_N		:= 32				; datagrams a sendmmsg sends
+QTX_N		:= 128				; datagrams a sendmmsg sends
 QTX_SZ		:= 65536				; a datagram's room (a large path: loopback)
 QUIC_ACK_HOLD	:= 5000				; µs an ACK alone waits for an answer
 QUIC_DGRAM	:= 1350				; the largest datagram okena sends
@@ -201,8 +201,10 @@ QUIC_UNVAL_SLOW	:= 30				; s: else (a client whose packets are lost
 QTOK_LIFE	:= 10000000			; a Retry token is good 10 s (µs)
 QUIC_CWND0	:= 14720			; the initial window
 QUIC_FAST_RTT	:= 1000				; µs: a path under it is a fast one (a LAN, loopback)
-QUIC_FAST_INFL	:= 1 shl 18			; bytes in flight there at most (256 KiB a millisecond
-						; at worst: 256 MB/s; the window is the limit elsewhere)
+QUIC_FAST_INFL	:= 192 * 1024			; bytes in flight there at most (a client socket's
+						; 208 KB by default, its datagrams' overhead
+						; and all; 192 KiB a millisecond at worst:
+						; 192 MB/s; the window is the limit elsewhere)
 QUIC_CWNDMIN	:= 2 * QUIC_DGRAM
 
 QCS_HS		:= 1				; handshaking
@@ -2687,6 +2689,7 @@ qc_migrate:
 	mov	qword [r15+QC_RTTVAR],166500
 	call	qc_bbr_reset
 	mov	dword [r15+QC_MTU],QUIC_MTU_MIN	; another path: its MTU is not known
+	mov	qword [r15+QC_MINRTT],0		; (nor its RTT)
 	call	qc_mtu_next
 	mov	rax,[g_qnow]
 	mov	[r15+QC_RECOV],rax		; (what is lost on the old path is no event)
@@ -3570,6 +3573,8 @@ qc_on_ack:
 .mark:
 	push	rsi
 	push	rdx
+	mov	dword [g_spr_s],NIL		; (http3.inc: streams looked up in turn,
+	mov	byte [g_spr_on],1		; this window's only)
 	imul	eax,[rsp+16+8+QA_LEVEL],PS_SIZE
 	mov	r8,[r15+QC_PS+rax+PS_NEXT]
 	cmp	r12,r8
@@ -3653,6 +3658,7 @@ qc_on_ack:
 	inc	r10
 	jmp	.mark_one
 .mark_out:
+	mov	byte [g_spr_on],0
 	pop	rdx
 	pop	rsi
 	ret
@@ -3664,6 +3670,14 @@ qc_rtt_sample:
 	mov	eax,1
 @@:
 	mov	[r15+QC_LATEST],rax
+	mov	rcx,[r15+QC_MINRTT]		; (min_rtt, RFC 9002 5.2)
+	test	rcx,rcx
+	jz	@f
+	cmp	rax,rcx
+	jae	.min_kept
+@@:
+	mov	[r15+QC_MINRTT],rax
+.min_kept:
 	mov	rcx,[r15+QC_SRTT]
 	cmp	rcx,333000
 	jne	.update
@@ -4121,7 +4135,7 @@ qc_send:
 .level:
 	cmp	r12d,3
 	jae	.done
-	mov	r13d,32				; at most this many packets a level a call
+	mov	r13d,QTX_N			; at most this many packets a level a call
 .more:
 	mov	ecx,r12d
 	call	qc_build
@@ -4304,9 +4318,11 @@ qc_build:
 	ja	.cc_block
 	cmp	rax,QUIC_FAST_INFL		; a path under a millisecond: no more out
 	jbe	@f				; than a receiver's socket takes (past it,
-	cmp	qword [r15+QC_SRTT],QUIC_FAST_RTT	; a burst overflowed its buffer
-	jb	.cc_block			; and the datagrams were lost)
-@@:
+	mov	rcx,[r15+QC_MINRTT]		; a burst overflowed its buffer and the
+	dec	rcx				; datagrams were lost). By its lowest RTT:
+	cmp	rcx,QUIC_FAST_RTT - 1		; a loaded receiver's late ACKs raise the
+	jb	.cc_block			; smoothed one past it, and the cap went
+@@:						; when it mattered most (0: none yet)
 	call	qc_sp_next			; rdx = the record the next packet takes
 	mov	eax,[rdx+SP_FL]
 	and	eax,SPF_SENT or SPF_ACKEL or SPF_ACKED
@@ -5004,7 +5020,7 @@ qtx_commit:
 ; ECN mark go as one message the kernel segments (UDP_SEGMENT); a device
 ; that cannot (no checksum offload: EIO) turns that off in this worker and
 ; they go one by one.
-QGSO_MAX	:= 32
+QGSO_MAX	:= 64
 qtx_send:
 	push	rbx
 	push	r12
@@ -5855,7 +5871,7 @@ qc_mtu_next:
 	ret
 ; what is tried, in turn: Ethernet's, then larger (jumbo frames, loopback),
 ; each only past the last one taken and up to what the client takes
-.sizes	dw 1350, 1452, 8952, 16384, 32768, 60000, 0
+.sizes	dw 1350, 1452, 1472, 8952, 16384, 32768, 60000, 0
 assert 60000 + 64 <= QTX_SZ
 
 ; a congestion event (r15 = connection): CUBIC's reduction to 0.7 of the
@@ -6229,7 +6245,9 @@ qc_detect_lost:
 	jns	@f
 	mov	qword [r15+QC_INFL],0
 @@:
-	mov	rax,[r8+SP_TIME]
+	test	dword [r8+SP_FL],SPF_MTU	; a path MTU probe lost: a size too
+	jnz	@f				; large, no sign of congestion (RFC 9000
+	mov	rax,[r8+SP_TIME]		; 14.4: no reaction to it)
 	cmp	rax,rbx
 	jbe	@f
 	mov	rbx,rax

@@ -216,7 +216,9 @@ QC_CID3		:= QC_KUX + 128			; q
 QC_CIDSQ	:= QC_KUX + 136			; 3 d
 QC_CIDPEND	:= QC_KUX + 148			; d: slots whose NEW_CONNECTION_ID is to go
 QC_CIDSEQ	:= QC_KUX + 152			; d: the highest sequence number issued
-QC_KUX_END	:= QC_KUX + 160
+QC_RRN		:= QC_KUX + 160			; d: packets in a row from the stream at QC_RR
+QC_MINRTT	:= QC_KUX + 168			; q: µs, the path's lowest RTT sample (0 none)
+QC_KUX_END	:= QC_KUX + 176
 DGQ_N		:= 4				; (past them, a capsule on the stream)
 DGQ_SZ		:= 1472				; (a frame's payload: the quarter stream ID,
 QC_DGLEN	:= QC_KUX_END			; the context, the datagram)
@@ -5838,6 +5840,7 @@ h3_fhdr:
 	mov	eax,5
 	ret
 
+H3_RUN		:= 64				; packets in a row a stream's, at most
 qc_app_write:
 	push	rbx
 	push	r12
@@ -6126,8 +6129,21 @@ qc_app_write:
 	test	r13d,r13d
 	jz	.done
 	mov	ecx,[r15+QC_RR]
+	; with no priority said, a stream's answer goes on in the next packet
+	; up to H3_RUN of them, not one packet a stream in turn: a client takes
+	; a stream's frames in a run (its state, reassembly and decryption of
+	; one stream at a time; RFC 9218's default is not incremental), and
+	; each answer is whole sooner. Round the others after that
+	cmp	dword [r15+QC_PRION],0
+	jne	.pick
+	cmp	dword [r15+QC_RRN],H3_RUN
+	jae	.pick
+	call	qe_ptr
+	bt	[rax+QE_QSEND],rcx
+	jc	.picked
 .pick:
 	call	qst_send_next			; ecx = the next one's index
+.picked:
 	imul	eax,ecx,QST_SIZE
 	lea	r8,[r15+QC_QST+rax]
 	push	rcx
@@ -6146,6 +6162,13 @@ qc_app_write:
 	jnz	.pick
 	jmp	.done
 .write:
+	mov	r10d,1				; (eax, edx: what qst_sendable said)
+	cmp	ecx,[r15+QC_RR]
+	jne	@f
+	mov	r10d,[r15+QC_RRN]
+	inc	r10d
+@@:
+	mov	[r15+QC_RRN],r10d
 	mov	[r15+QC_RR],ecx
 	; STREAM, OFF|LEN(|FIN): id, offset, length (varints): the room past its
 	; header as it will be (the packet filled with data, not padding)
@@ -6499,11 +6522,36 @@ qfx_slot:
 	ret
 
 ; rdi = a sent packet's record: r9 = its stream's ring (r8 its record);
-; CF when the stream session is gone
+; CF when the stream session is gone. While an ACK frame is taken
+; (g_spr_on), the last stream found is remembered: the packets it names
+; are mostly one stream's in turn (a 16 KB answer, eleven), and each
+; looked its session, record and ring header up again, three lines past L2
+; (static-h3: 6.7% of the server's cycles). A stream that goes meanwhile
+; forgets it (qc_fr_acked).
+bss
+	align 8
+	g_spr_r8	dq ?
+	g_spr_r9	dq ?
+	g_spr_s		dd ?			; the stream session remembered, NIL none
+	g_spr_g		dd ?			; (its generation)
+	g_spr_on	db ?
+end bss
 sp_stream_ring:
 	mov	eax,[rdi+SP_SSESS]
 	cmp	eax,NIL
 	je	.gone
+	cmp	byte [g_spr_on],0
+	je	.look
+	cmp	eax,[g_spr_s]
+	jne	.look
+	mov	edx,[rdi+SP_SGEN]
+	cmp	edx,[g_spr_g]
+	jne	.look
+	mov	r8,[g_spr_r8]
+	mov	r9,[g_spr_r9]
+	clc
+	ret
+.look:
 	cmp	eax,MQ_MARK			; a MASQUE flow's stream: its slot's
 	jae	.mq
 	mov	ecx,eax
@@ -6531,6 +6579,15 @@ sp_stream_ring:
 	jne	.gone
 	cmp	[r9+TX_OWNG],edx
 	jne	.gone
+	cmp	byte [g_spr_on],0
+	je	@f
+	test	dword [r15+QC_FLAGS],QF_CLIENT	; (a server's streams only)
+	jnz	@f
+	mov	[g_spr_s],eax
+	mov	[g_spr_g],edx
+	mov	[g_spr_r8],r8
+	mov	[g_spr_r9],r9
+@@:
 	clc
 	ret
 .mq:
@@ -6698,6 +6755,7 @@ qc_fr_acked:
 	cmp	rax,[r13+TX_END]
 	jne	.done
 	mov	edi,ebx				; all delivered: the stream session goes
+	mov	dword [g_spr_s],NIL		; (sp_stream_ring's memo with it)
 	push	r15
 	call	session_close
 	pop	r15

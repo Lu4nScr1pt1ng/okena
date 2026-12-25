@@ -608,7 +608,9 @@ async def cases():
               len(r["body"]) == 300000 and marks[0] == 2 and marks[-1] == 0 and marks[-20:] == [0] * 20,
               f"{len(r['body'])} bytes, marks {marks[:4]}..{marks[-4:]}")
     # the path MTU: 1200 until shown otherwise, probes find what the path takes
-    for port, mtu, low, high in ((RELAY + 11, 1280, 1200, 1280), (RELAY + 12, 1500, 1401, 1452)):
+    # (an IPv4 path of 1500 takes 1472, its IP and UDP headers' 28 bytes off;
+    # the transfer may end before the last step is shown)
+    for port, mtu, low, high in ((RELAY + 11, 1280, 1200, 1280), (RELAY + 12, 1500, 1401, 1472)):
         seen = [0]
         threading.Thread(target=mtu_relay, args=(port, mtu, seen), daemon=True).start()
         async with connect("127.0.0.1", port, configuration=config(), create_protocol=Client) as c:
