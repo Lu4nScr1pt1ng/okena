@@ -1315,6 +1315,8 @@ http_request:
 	jz	@f
 	or	dword [r15+H_FLAGS],HX_IDEMPOTENT
 @@:
+	call	h1d_ok				; a direct route's, maybe (h2d.inc): no log,
+	jnc	.h1d_parsed			; trace, addon or CONNECT to keep
 	test	dword [r15+H_FLAGS],HX_FAULTED	; (its clock started before it waited)
 	jnz	@f
 	call	alog_request
@@ -1323,6 +1325,7 @@ http_request:
 @@:
 	call	tun_parsed			; a CONNECT: its target kept, / routed (tunnel.inc)
 	jc	http_error
+.h1d_parsed:
 	h_rec
 	lea	r14,[g_hm]
 	mov	eax,[r14+HM_FLAGS]
@@ -1414,6 +1417,15 @@ http_request:
 @@:
 	call	http_sni_host_check
 	jc	.misdirected
+	cmp	byte [g_h1d],0			; the direct way (h2d.inc): routed, and
+	je	@f				; on to the handler
+	call	h1d_route
+	jc	@f
+	mov	eax,[g_acts+rdx+RA_BODYMAX]	; (0: the listener's body_size)
+	call	http_body_limit
+	jc	.too_large
+	jmp	mod_request
+@@:
 	test	dword [r15+H_FLAGS],HX_MIRROR	; `auth forward` asks: not a route's
 	jz	.routing
 	sess_ptr

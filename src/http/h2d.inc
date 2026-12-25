@@ -803,3 +803,127 @@ h2d_take:
 	mov	edx,[rdi+HB_UP+H2DR_LEN]
 	mov	rsi,[rdi+HB_UP+H2DR_CT]
 	jmp	mod_request.called
+
+; ---------------------------------------------------------------- HTTP/1.1
+;
+; The same routes over HTTP/1.1 (and the streams of HTTP/2 and HTTP/3 that
+; run the exchange): the head is parsed as always (http_parse_head and its
+; rules: framing, smuggling, Host), then a GET or POST to a direct route goes
+; to mod_request from there, past what such a route never has (its access
+; log, trace and addons, CONNECT, ACME, the canonical name, CDN-Loop,
+; maintenance, bans, ACLs, CORS, challenges, signatures, auth, limits,
+; rewrites): each was one more global line or more read a request, and the
+; kernel's own work between two requests leaves few of them in L1 (baseline:
+; 38 L2 misses a request in user space, zix 16). The listener's body_size and
+; a TLS listener's SNI and Host check stay.
+
+bss
+	g_h1d_ls	rb MAX_LISTENERS	; a listener: 0 not judged, 1 direct, 2 not
+end bss
+hot
+	g_h1d		db ?			; this exchange went the direct way so far
+end hot
+
+; http_request, the head parsed (r15 = record, ebx = session, g_hm): CF clear
+; when it may go the direct way (h1d_route decides once routed). Keeps all
+; but rax, rcx, rdx.
+h1d_ok:
+	cmp	qword [mod_directs],0
+	je	.no
+	test	dword [r15+H_FLAGS],HX_FAULTED or HX_MIRROR
+	jnz	.no
+	mov	rax,[g_hm+HM_METHOD]
+	mov	ecx,[g_hm+HM_MLEN]
+	cmp	ecx,3
+	jne	@f
+	cmp	word [rax],'GE'
+	jne	.no
+	cmp	byte [rax+2],'T'
+	jne	.no
+	jmp	.method
+@@:
+	cmp	ecx,4
+	jne	.no
+	cmp	dword [rax],'POST'
+	jne	.no
+.method:
+	call	h2d_live
+	jc	.no
+	sess_ptr
+	mov	eax,[rax+S_LST]
+	movzx	ecx,byte [g_h1d_ls+rax]
+	test	ecx,ecx
+	jnz	@f
+	push	rdx
+	imul	rcx,rax,LS_SIZE
+	lea	rcx,[g_listeners+rcx]
+	mov	dl,2
+	cmp	dword [rcx+LS_KIND],LK_HTTP
+	jne	.judged
+	cmp	dword [rcx+LS_ALOG],0
+	jne	.judged
+	cmp	dword [rcx+LS_TRACE],0
+	jne	.judged
+	cmp	dword [rcx+LS_MAINT],0
+	jne	.judged
+	cmp	dword [rcx+LS_CANONLEN],0
+	jne	.judged
+	cmp	dword [rcx+LS_HCOUNT],0
+	jne	.judged
+	mov	dl,1
+.judged:
+	mov	[g_h1d_ls+rax],dl
+	movzx	ecx,dl
+	pop	rdx
+@@:
+	cmp	ecx,1
+	jne	.no
+	; what alog_request does that the exchange still reads: its clock
+	mov	rax,[g_turn_tsc]
+	test	rax,rax
+	jnz	@f
+	rdtsc
+	shl	rdx,32
+	or	rax,rdx
+@@:
+	mov	[r15+H_LT0],rax
+	mov	rax,[r15+H_BUF]			; (trace_begin's: no trace)
+	mov	dword [rax+HB_TRC+TRC_FLAGS],0
+	mov	dword [g_hm_conn],0		; (tun_parsed's: not a CONNECT)
+	mov	byte [g_h1d],1
+	clc
+	ret
+.no:
+	mov	byte [g_h1d],0
+	stc
+	ret
+
+; http_request at its routing, the exchange framed (g_h1d set): CF set when
+; it is not a direct route's (the exchange goes on its own way from there,
+; all it skipped having nothing to do on such a listener); else rdx = its
+; action (RA offset), H_ACT set, ready for mod_request. Keeps rbx, r12-r15.
+h1d_route:
+	mov	byte [g_h1d],0
+	test	dword [r15+H_FLAGS],HX_CONTINUE or HX_UPGRADE
+	jnz	.no
+	call	http_route			; eax = route entry, -1 none, -2 unsafe path
+	test	eax,eax
+	js	.no
+	movzx	ecx,byte [g_h2d_rt+rax]
+	test	ecx,ecx
+	jnz	@f
+	call	h2d_rt_judge
+	movzx	ecx,byte [g_h2d_rt+rax]
+@@:
+	cmp	ecx,1
+	jne	.no
+	imul	rcx,rax,RT_SIZE
+	mov	edx,[g_routes+rcx+RT_ACT]
+	mov	[r15+H_ACT],edx
+	dec	edx
+	imul	rdx,rdx,RA_SIZE
+	clc
+	ret
+.no:
+	stc
+	ret
