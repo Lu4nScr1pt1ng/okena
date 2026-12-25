@@ -137,7 +137,9 @@ h2d_ls_judge:
 
 ; eax = route: g_h2d_rt set for it. Direct when it matches no `match`, takes
 ; GET, and its action is a direct handler and nothing else (every other
-; word of it 0). Keeps all but rcx.
+; word of it 0): 1. With `compress` too: 3, direct over HTTP/1.1 only (its
+; answer still goes through mod_answer, which compresses; h2d_try's frames
+; do not). Keeps all but rcx.
 h2d_rt_judge:
 	push	rdx
 	push	rsi
@@ -160,9 +162,14 @@ h2d_rt_judge:
 	imul	rcx,rcx,RA_SIZE
 	lea	rsi,[g_acts+rcx]
 	xor	edx,edx
+	xor	edi,edi				; `compress` seen
 .word:
 	cmp	edx,RA_SIZE
 	jae	.words
+	cmp	edx,RA_ZMIN
+	je	.zip
+	cmp	edx,RA_ZENC
+	je	.zip
 	cmp	edx,RA_MOD
 	jb	@f
 	cmp	edx,RA_MALEN + 4
@@ -175,18 +182,24 @@ h2d_rt_judge:
 .next:
 	add	edx,4
 	jmp	.word
+.zip:
+	or	edi,[rsi+rdx]
+	jmp	.next
 .words:
 	mov	rdx,[rsi+RA_MOD]		; a handler that said it may be (okena_direct)
-	mov	rdi,[mod_directs]
+	mov	rsi,[mod_directs]
 .fn:
-	test	rdi,rdi
+	test	rsi,rsi
 	jz	.out
-	cmp	[rdi+8],rdx
+	cmp	[rsi+8],rdx
 	je	.direct
-	mov	rdi,[rdi]
+	mov	rsi,[rsi]
 	jmp	.fn
 .direct:
 	mov	byte [g_h2d_rt+rax],1
+	test	edi,edi
+	jz	.out
+	mov	byte [g_h2d_rt+rax],3
 .out:
 	pop	rdi
 	pop	rsi
@@ -932,8 +945,8 @@ h1d_route:
 	call	h2d_rt_judge
 	movzx	ecx,byte [g_h2d_rt+rax]
 @@:
-	cmp	ecx,1
-	jne	.no
+	and	ecx,1				; 1, or 3 (compressed: mod_answer does it)
+	jz	.no
 	imul	rcx,rax,RT_SIZE
 	mov	edx,[g_routes+rcx+RT_ACT]
 	mov	[r15+H_ACT],edx
