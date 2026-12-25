@@ -258,7 +258,7 @@ rodata
 		IORING_OP_LINK_TIMEOUT, IORING_OP_CONNECT, IORING_OP_CLOSE, IORING_OP_READ, \
 		IORING_OP_SEND, IORING_OP_RECV, IORING_OP_SHUTDOWN, IORING_OP_SOCKET, \
 		IORING_OP_URING_CMD, IORING_OP_POLL_ADD, IORING_OP_RECVMSG, IORING_OP_SPLICE, \
-		IORING_OP_SENDMSG
+		IORING_OP_SENDMSG, IORING_OP_FILES_UPDATE
 		dw IORING_RESTRICTION_SQE_OP
 		db op, 0
 		dd 0, 0, 0
@@ -574,7 +574,8 @@ OP_MPOLL	:= 53		; masque: its epoll is readable
 OP_H_RECV_B	:= 55		; http: a client's read into a provided buffer (engine.inc)
 OP_WAKE		:= 56		; the loop's wake timer (ring_enter_tick)
 OP_H_RECV_M	:= 57		; http: a client's multishot read (mshot.inc)
-OP_COUNT	:= 58			; (OP_ADDON = 48: addon/worker.inc; OP_MIG = 54: migrate.inc)
+OP_S_FIXREG	:= 58		; a client's socket into the direct table too (tcp.inc's cfix_reg)
+OP_COUNT	:= 59			; (OP_ADDON = 48: addon/worker.inc; OP_MIG = 54: migrate.inc)
 
 rodata
 	align 8
@@ -591,6 +592,7 @@ rodata
 			dq on_zc_fd, on_zc_poll
 			dq on_b_fd_c, on_b_fd_u, on_b_rd_c, on_b_rd_u, on_b_wr_c, on_b_wr_u
 			dq on_addon, on_h_peek, on_ud_send, on_ud_recv, on_h_poll, on_mpoll, on_mig, on_h_recv_b, on_wake, on_h_recv_m
+			dq on_s_fixreg
 end rodata
 
 ; the wake timer came (or went: a ring torn down)

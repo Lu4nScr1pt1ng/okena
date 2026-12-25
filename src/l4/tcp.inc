@@ -116,6 +116,13 @@ macro client_sqe reg
 	local fixed
 	test	dword [reg+S_FLAGS],SF_RAW
 	jz	fixed
+	push	r11				; a normal descriptor that is in the direct
+	mov	r11,reg				; table too, at its own number (cfix_reg):
+	sub	r11,[g_sess_base]		; the slot, no file lookup and reference
+	shr	r11,S_SHIFT			; count an operation
+	cmp	byte [g_cfix+r11],0
+	pop	r11
+	jne	fixed
 	and	byte [rax+SQE_FLAGS],not IOSQE_FIXED_FILE
 	fixed:
 end macro
@@ -1505,6 +1512,7 @@ acc_adopt:
 	mov	[r15+S_POOL],ecx
 	mov	edi,ebx
 	call	idle_append
+	call	cfix_reg			; (its socket in the direct table too)
 	call	l4log_open			; (tcp access_log: its clock and counts)
 	call	peer_ptr
 	mov	rdi,rax
@@ -1656,6 +1664,7 @@ on_accept:
 	mov	[rax+S_POOL],ecx
 	mov	edi,ebx
 	call	idle_append
+	call	cfix_reg			; (its socket in the direct table too)
 	call	tcp_tls_wanted
 	test	rax,rax
 	jnz	.tls
@@ -1693,6 +1702,7 @@ session_alloc:
 	mov	byte [g_uph3+rax],0
 	mov	byte [g_mqs+rax],0
 	mov	byte [g_sprio+rax],0
+	mov	byte [g_cfix+rax],0
 	mov	qword [g_sops+rax*8],0
 	mov	dword [g_bfd_c+rax*4],0
 	mov	dword [g_bfd_u+rax*4],0
@@ -1708,6 +1718,7 @@ session_alloc:
 	mov	byte [g_uph3+rax],0
 	mov	byte [g_mqs+rax],0
 	mov	byte [g_sprio+rax],0
+	mov	byte [g_cfix+rax],0
 	mov	qword [g_sops+rax*8],0
 	mov	dword [g_bfd_c+rax*4],0
 	mov	dword [g_bfd_u+rax*4],0
@@ -3941,6 +3952,15 @@ session_close:
 	test	dword [r12+S_FLAGS],SF_RAW
 	jz	@f
 	mov	dword [rax+SQE_OP_FLAGS],IORING_ASYNC_CANCEL_FD or IORING_ASYNC_CANCEL_ALL
+	cmp	byte [g_cfix+rbx],0		; (and what went through its direct slot)
+	je	@f
+	mov	edi,OP_S_CANCEL
+	mov	esi,ebx
+	call	sess_sqe
+	mov	byte [rax+SQE_OPCODE],IORING_OP_ASYNC_CANCEL
+	mov	ecx,[r12+S_CLIENT]
+	mov	[rax+SQE_FD],ecx
+	mov	dword [rax+SQE_OP_FLAGS],IORING_ASYNC_CANCEL_FD or IORING_ASYNC_CANCEL_FD_FIXED or IORING_ASYNC_CANCEL_ALL
 @@:
 	test	dword [r12+S_FLAGS],SF_UP_OPEN
 	jz	.done
@@ -3969,6 +3989,64 @@ session_close:
 	pop	rbx
 	ret
 
+; A client accepted (a normal descriptor, SF_RAW: an answer may be written
+; at once by its number) is put in the ring's direct table as well, at the
+; slot of its own number: the client range of the table (the first
+; g_sessions slots) is no accept's any more, so it is free. Its operations
+; then name the slot (client_sqe): no file looked up, no reference taken
+; and dropped an operation (fget and fput: 80 ns a request of baseline's
+; kernel time, velvet's direct table none). In the ring, no system call:
+; IORING_OP_FILES_UPDATE, counted as the session's own (a close waits for
+; it); the slot is used once it is in (on_s_fixreg), closed with the
+; socket (session_close_fds). ebx = session, its S_CLIENT set. Keeps all.
+bss
+	g_cfix		rb 1 shl 20	; a session's: 1 its client in the direct table too
+	g_cfixfd	rd 1 shl 20	; the descriptor FILES_UPDATE reads
+end bss
+cfix_reg:
+	irp r, rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11
+		push	r
+	end irp
+	mov	eax,ebx
+	shl	rax,S_SHIFT
+	add	rax,[g_sess_base]
+	mov	ecx,[rax+S_CLIENT]
+	cmp	ecx,[g_sessions]		; (past the client range: as it is)
+	jae	.out
+	mov	[g_cfixfd+rbx*4],ecx
+	mov	edi,OP_S_FIXREG
+	mov	esi,ebx
+	call	sess_sqe
+	mov	byte [rax+SQE_OPCODE],IORING_OP_FILES_UPDATE
+	mov	byte [rax+SQE_FLAGS],0
+	mov	dword [rax+SQE_FD],0
+	lea	rcx,[g_cfixfd+rbx*4]
+	mov	[rax+SQE_ADDR],rcx
+	mov	dword [rax+SQE_LEN],1
+	mov	ecx,[g_cfixfd+rbx*4]
+	mov	[rax+SQE_OFF],rcx
+	mov	dword [rax+SQE_OP_FLAGS],0
+.out:
+	irp r, r11,r10,r9,r8,rdi,rsi,rdx,rcx,rax
+		pop	r
+	end irp
+	ret
+
+; its completion: r14 = files updated (1) or -errno. In, it is used (and
+; closed with the socket: even a session closing meanwhile, whose
+; descriptors' closes wait for this).
+on_s_fixreg:
+	call	sess_complete
+	jc	.out
+	cmp	r14,1
+	jne	@f
+	mov	byte [g_cfix+rbx],1
+@@:
+	mov	edi,ebx
+	jmp	session_maybe_free
+.out:
+	ret
+
 ; Phase 2 of session_close: rbx = session, r12 = it. Close both
 ; descriptors (nothing of the session is in flight any more).
 session_close_fds:
@@ -3991,6 +4069,17 @@ session_close_fds:
 @@:
 	call	sqe_linger0
 .client_close:
+	cmp	byte [g_cfix+rbx],0		; in the direct table too: that slot closed
+	je	.client_fd			; as well (the socket goes with its last)
+	mov	byte [g_cfix+rbx],0
+	mov	edi,OP_S_CLOSE
+	mov	esi,ebx
+	call	sess_sqe
+	mov	byte [rax+SQE_OPCODE],IORING_OP_CLOSE
+	mov	ecx,[r12+S_CLIENT]
+	inc	ecx
+	mov	[rax+SQE_FILE_INDEX],ecx
+.client_fd:
 	mov	edi,OP_S_CLOSE
 	mov	esi,ebx
 	call	sess_sqe
