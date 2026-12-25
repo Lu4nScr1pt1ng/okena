@@ -77,14 +77,21 @@ def req(method, target, body=None, chunked=False, close=False):
     return (h + f"Content-Length: {len(body)}\r\n\r\n").encode() + body.encode()
 
 
-def h2c(paths, window=None):
-    """GETs on one HTTP/2 connection in the clear, all sent at once: [(status,
-    headers, body)] in their order. window: our SETTINGS_INITIAL_WINDOW_SIZE."""
+def h2c(paths, window=None, port=None, authority="localhost"):
+    """GETs on one HTTP/2 connection (in the clear, or over TLS with SNI
+    localhost when port is given), all sent at once: [(status, headers,
+    body)] in their order. window: our SETTINGS_INITIAL_WINDOW_SIZE."""
     import h2.config
     import h2.connection
     import h2.events
     import h2.settings
-    s = socket.create_connection(("127.0.0.1", H2C), timeout=5)
+    s = socket.create_connection(("127.0.0.1", port or H2C), timeout=5)
+    if port:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_alpn_protocols(["h2"])
+        s = ctx.wrap_socket(s, server_hostname="localhost")
     c = h2.connection.H2Connection(h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
     c.initiate_connection()
     if window is not None:
@@ -93,7 +100,8 @@ def h2c(paths, window=None):
     res = {}
     for p in paths:
         sid = c.get_next_available_stream_id()
-        c.send_headers(sid, [(":method", "GET"), (":path", p), (":scheme", "http"), (":authority", "localhost"),
+        c.send_headers(sid, [(":method", "GET"), (":path", p), (":scheme", "https" if port else "http"),
+                             (":authority", authority),
                              ("user-agent", "okena-test")], end_stream=True)
         res[sid] = [None, {}, b""]
     s.sendall(c.data_to_send())
@@ -123,8 +131,12 @@ def main():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-mod."))
     (tmp / "word").write_text("hello world\n")
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-                    "-keyout", tmp / "k.pem", "-out", tmp / "c.pem", "-subj", "/CN=localhost", "-days", "2"],
+                    "-keyout", tmp / "k.pem", "-out", tmp / "c.pem", "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=DNS:localhost", "-days", "2"],
                    check=True, capture_output=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-keyout", tmp / "o.key", "-out", tmp / "o.pem", "-subj", "/CN=other.example",
+                    "-addext", "subjectAltName=DNS:other.example", "-days", "2"], check=True, capture_output=True)
     conf = tmp / "okena.conf"
     conf.write_text(f"""okena {{ drain delay=0s timeout=1s; workers 2; io_engine {ENGINE}; overload off }}
 http 127.0.0.1:{LST} {{
@@ -137,10 +149,14 @@ http 127.0.0.1:{LST} {{
     route /zm/* {{ handler echo; compress br gzip min=10B memo=on }}
 }}
 http 127.0.0.1:{TLS} {{
-    tls {{ cert {tmp}/c.pem; key {tmp}/k.pem }}
+    tls {{
+        cert {tmp}/c.pem key={tmp}/k.pem
+        cert {tmp}/o.pem key={tmp}/o.key
+    }}
     http2 on
     http3 on
     route /e/* {{ handler echo }}
+    route /n/* {{ handler echo; response header set x-n 1 }}
     route /raw {{ handler raw }}
 }}
 http 127.0.0.1:{H2C} {{
@@ -321,6 +337,10 @@ http 127.0.0.1:{H2C} {{
         check("  0 ms: at once", r and r[0][2] == "waited 0", r)
         q = subprocess.run(["curl", "-q", "-sk", "--http2", f"https://localhost:{TLS}/e/h2"], capture_output=True, text=True)
         check("HTTP/2", q.stdout == "GET /e/h2|||hello", q.stdout)
+        codes = [h2c([path], port=TLS, authority=host)[0][0] for path in ("/e/h2", "/n/h2")
+                 for host in ("localhost", "other.example")]
+        check("  direct over TLS: :authority another certificate names is 421, as the exchange's Host",
+              codes == [200, 421, 200, 421], codes)
         big = tmp / "big.bin"
         big.write_bytes(os.urandom(300000))
         for proto in ("--http2", "--http3-only"):

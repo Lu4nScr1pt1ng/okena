@@ -1205,7 +1205,7 @@ called for any request without a side effect to fear, says so:
 okena_direct my_sum
 ```
 
-Then a GET over HTTP/2 in the clear, to a route that is only `handler NAME`
+Then a GET over HTTP/2, to a route that is only `handler NAME`
 (no response headers, limits, compression, auth...), on a listener with no
 access log, tracing, host blocks, maintenance or canonical name, is answered
 from the connection's own frames: routed from its decoded fields, the handler
@@ -1217,7 +1217,7 @@ on the same CPUs, a fifth of the instruction-cache misses). What it cannot
 send at once (the window or the output too small, lines of the handler's own)
 goes to a stream made as usual with the answer it made: the handler is never
 called twice. Anything else (a body, another method, a field the exchange
-would act on, TLS, addons, bans, ACME, a drain) takes the exchange's path.
+would act on, addons, bans, ACME, a drain) takes the exchange's path; over TLS, :authority passes the same SNI check.
 See [src/http/h2d.inc](../src/http/h2d.inc).
 
 **WebSocket.** A handler that puts a message function in `g_mod_wsfn` and

@@ -20,8 +20,8 @@
 ; a stream made as usual, the answer given to it as made (S2F_READY): the
 ; handler is never called twice.
 ;
-; Not direct (the exchange as before): TLS listeners (the SNI and :authority
-; check), listeners with an access log, tracing, maintenance, a canonical
+; Over TLS, :authority goes through the exchange's SNI check (421 its way).
+; Not direct (the exchange as before): listeners with an access log, tracing, maintenance, a canonical
 ; name or host blocks; while the plan has addons, bans, ACME, a CDN-Loop
 ; name, a quarantine entry, overload pressing, a drain, maintenance or a
 ; reload; a request with a body, any method but GET, a field the exchange
@@ -119,8 +119,6 @@ h2d_ls_judge:
 	mov	dl,2
 	cmp	dword [rcx+LS_KIND],LK_HTTP
 	jne	.set
-	cmp	dword [rcx+LS_TLS],0
-	jne	.set
 	cmp	dword [rcx+LS_ALOG],0
 	jne	.set
 	cmp	dword [rcx+LS_TRACE],0
@@ -213,7 +211,9 @@ H2D_METH	:= 48				; q: :method's value
 H2D_BLK		:= 56				; d: the HEADERS block's length
 H2D_LST		:= 60				; d: the listener
 H2D_DIG		:= 64				; 24: digits
-H2D_SIZE	:= 88
+H2D_AUTH	:= 88				; q: :authority, 0 none
+H2D_ALEN	:= 96				; d
+H2D_SIZE	:= 104
 H2D_M_METHOD	:= 1
 H2D_M_PATH	:= 2
 H2D_M_SCHEME	:= 4
@@ -228,6 +228,7 @@ h2d_try:
 	mov	[rsp+H2D_NF],edi
 	mov	[rsp+H2D_SID],esi
 	mov	dword [rsp+H2D_SEEN],0
+	mov	qword [rsp+H2D_AUTH],0
 	; the fields: what RFC 9113 8.3 asks is checked as h2_stream_new does;
 	; anything it would do more with (or refuse) goes its way instead
 	xor	ebp,ebp
@@ -364,6 +365,8 @@ h2d_try:
 	jne	.no
 	cmp	byte [rsi+9],'y'
 	jne	.no
+	mov	[rsp+H2D_AUTH],rdx
+	mov	[rsp+H2D_ALEN],r8d
 	mov	eax,H2D_M_AUTH
 .once:
 	test	[rsp+H2D_SEEN],eax
@@ -413,6 +416,20 @@ h2d_try:
 	mov	dword [rax+HM_HOST],-1
 	mov	dword [rax+HM_HEADLEN],0
 	mov	dword [rax+HM_ERROR],0
+	; over TLS, the certificate SNI chose must name :authority (421 else:
+	; the exchange's way says it), the check the exchange makes on its Host
+	mov	rdx,[rsp+H2D_AUTH]
+	test	rdx,rdx
+	jz	.sni_ok
+	mov	[rax+HM_HDRS+HF_VALUE],rdx
+	mov	edx,[rsp+H2D_ALEN]
+	mov	[rax+HM_HDRS+HF_VLEN],edx
+	mov	dword [rax+HM_HOST],0
+	call	http_sni_host_check
+	lea	rax,[g_hm]
+	mov	dword [rax+HM_HOST],-1
+	jc	.no
+.sni_ok:
 	; its route: the exchange's own lookup (normalized path, the memo)
 	mov	eax,ebx
 	shl	rax,S_SHIFT
