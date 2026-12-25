@@ -31,8 +31,10 @@ okena_handler 'grpc_sum', ha_grpc_sum
 okena_handler 'ws_echo', ha_ws_echo
 okena_init ha_init
 okena_direct ha_baseline		; (they read the target and the body only:
-okena_direct ha_json			; over HTTP/2, answered in the connection's
-okena_direct ha_pipeline		; own frames, h2d.inc)
+okena_direct ha_json			; from the parsed head to them over HTTP/1.1,
+okena_direct ha_pipeline		; and a GET over HTTP/2 answered in the
+okena_direct ha_echo			; connection's own frames: h2d.inc)
+okena_direct ha_grpc_sum
 
 HA_MAX		:= 256				; items kept
 HA_TAGS		:= 8				; tags an item, at most
