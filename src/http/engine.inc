@@ -859,8 +859,10 @@ on_h_send_c:
 	jc	.out
 	cmp	dword [rax+S_STATE],ST_CLOSING
 	je	.closing
-	cmp	byte [g_hdet+rbx],0		; (its buffer given back while it went:
-	je	.sent				; one again, h2d.inc)
+	mov	ecx,ebx			; (its buffer given back while it went:
+	shl	ecx,4				; one again, h2d.inc)
+	test	byte [g_hms+rcx+HMS_FL],HMF_DET
+	jz	.sent
 	call	h1d_attach
 .sent:
 	mov	r8d,ebx
@@ -916,7 +918,9 @@ on_h_send_c:
 	mov	rax,-1
 	jmp	http_send_done
 .closing:
-	mov	byte [g_hdet+rbx],0
+	mov	eax,ebx
+	shl	eax,4
+	and	byte [g_hms+rax+HMS_FL],not HMF_DET
 	mov	r8d,ebx				; a TLS send in flight: its arena slot
 	shl	r8,H_SHIFT			; (H_SPTR names one only while its send
 	add	r8,[g_http_base]		; runs: utls_tx_done clears it)

@@ -698,8 +698,6 @@ end macro
 
 ; A new client connection: wait for its first request.
 http_start:
-	mov	byte [g_hdet+rbx],0
-	mov	byte [g_h1dx+rbx],0
 	mov	eax,ebx				; (no multishot read for its first head:
 	shl	rax,4				; HTTP/2's preface may be it)
 	mov	byte [g_hms+rax+HMS_FL],0

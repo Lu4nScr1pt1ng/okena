@@ -849,8 +849,6 @@ h2d_take:
 
 bss
 	g_h1d_ls	rb MAX_LISTENERS	; a listener: 0 not judged, 1 direct, 2 not
-	g_h1dx		rb 1 shl 20		; a session: its exchange went the direct way
-	g_hdet		rb 1 shl 20		; its lent buffer given back while its answer goes
 end bss
 hot
 	g_h1d		db ?			; this exchange went the direct way so far
@@ -936,7 +934,9 @@ h1d_ok:
 ; action (RA offset), H_ACT set, ready for mod_request. Keeps rbx, r12-r15.
 h1d_route:
 	mov	byte [g_h1d],0
-	mov	byte [g_h1dx+rbx],0
+	mov	ecx,ebx				; (its multishot record's flags: a line
+	shl	ecx,4				; every request reads already)
+	and	byte [g_hms+rcx+HMS_FL],not HMF_H1DX
 	test	dword [r15+H_FLAGS],HX_CONTINUE or HX_UPGRADE
 	jnz	.no
 	call	http_route			; eax = route entry, -1 none, -2 unsafe path
@@ -955,7 +955,9 @@ h1d_route:
 	mov	[r15+H_ACT],edx
 	dec	edx
 	imul	rdx,rdx,RA_SIZE
-	mov	byte [g_h1dx+rbx],1
+	mov	ecx,ebx
+	shl	ecx,4
+	or	byte [g_hms+rcx+HMS_FL],HMF_H1DX
 	clc
 	ret
 .no:
@@ -974,8 +976,10 @@ h1d_route:
 ; takes one again (on_h_send_c: h1d_attach) before anything reads it.
 ; Keeps all but rax, rcx, rdx.
 h1d_detach:
-	cmp	byte [g_h1dx+rbx],0
-	je	.out
+	mov	eax,ebx
+	shl	eax,4
+	test	byte [g_hms+rax+HMS_FL],HMF_H1DX
+	jz	.out
 	cmp	esi,H_SEND_NOW			; (only one the ring sends, h_send_sock:
 	jae	.out				; written at once, its completion goes
 	cmp	dword [g_cq_batch],2		; past on_h_send_c)
@@ -997,7 +1001,9 @@ h1d_detach:
 	pop	rdi
 	jnc	.out
 	mov	qword [r15+H_BUF],0
-	mov	byte [g_hdet+rbx],1
+	mov	eax,ebx
+	shl	eax,4
+	or	byte [g_hms+rax+HMS_FL],HMF_DET
 .out:
 	ret
 
@@ -1006,7 +1012,9 @@ h1d_detach:
 h1d_attach:
 	push	r15
 	h_rec
-	mov	byte [g_hdet+rbx],0
+	mov	eax,ebx
+	shl	eax,4
+	and	byte [g_hms+rax+HMS_FL],not HMF_DET
 	call	lend_acquire
 	pop	r15
 	ret

@@ -34,6 +34,8 @@ HMF_CX		:= 2		; its receive cancelled: the last completion is to come
 HMF_EOF		:= 4		; the end (or an error, g_hms_eres) after the kept bytes
 HMF_MIG		:= 8		; handed to another worker when the last completion is in
 HMF_ONE		:= 16		; bytes came unasked: one-shot reads from now on
+HMF_H1DX	:= 32		; its exchange went the direct way (h2d.inc)
+HMF_DET		:= 64		; its lent buffer given back while its answer goes (h2d.inc)
 
 bss
 	align 8
