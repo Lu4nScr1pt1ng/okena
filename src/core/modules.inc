@@ -129,6 +129,9 @@ bss
 	g_mod_head	rb MOD_HEAD_CAP
 end bss
 hot
+	g_mod_h1s	db ?			; this call's body in the scratch, an HTTP/1.1 answer
+end hot
+hot
 	align 4
 	g_mod_src	dd ?			; the body: 1 after the head, 2 in a buffer
 end hot
@@ -544,8 +547,24 @@ mod_request:
 	test	dword [rax+S_FLAGS],SF_H2S	; one; what its connection cannot take at
 	pop	rdi				; once moves there after)
 	pop	rax
-	jz	@f
+	mov	byte [g_mod_h1s],0
+	jz	.not_h2s
 	lea	rdi,[g_mod_scr+MOD_HEAD_ROOM]
+	jmp	@f
+.not_h2s:
+	; HTTP/1.1 on io_uring, no records of our own: the scratch too, the
+	; answer then sent from the worker's arena (mod_answer, arn_alloc)
+	cmp	dword [g_engine],ENGINE_EPOLL
+	je	@f
+	cmp	dword [r15+H_UTLS],0
+	jne	@f
+	push	rax
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_H3S or SF_MIR
+	pop	rax
+	jnz	@f
+	lea	rdi,[g_mod_scr+MOD_HEAD_ROOM]
+	mov	byte [g_mod_h1s],1
 @@:
 	mov	[g_mod_base],rdi
 	mov	esi,MOD_OUT_CAP
@@ -904,6 +923,9 @@ mod_answer:
 	mov	rcx,rdi
 	lea	rsi,[g_mod_head]
 	sub	rcx,rsi				; the head's length
+	cmp	byte [g_mod_h1s],0
+	jne	.h1s
+.h1s_back:
 	lea	rdx,[g_mod_scr+MOD_HEAD_ROOM]
 	test	dword [r15+H_FLAGS],HX_HEAD
 	jnz	@f
@@ -933,6 +955,58 @@ mod_answer:
 	pop	r13
 	pop	r12
 	jmp	h_send
+.h1s:
+	; HTTP/1.1, the body in the scratch (or the handler's own memory): head
+	; and body into the worker's arena, sent from there. Hot lines, a few a
+	; request, where the connection's own OUT was a cold buffer each time
+	; (baseline: its lines past L2, 128 connections a worker); none free, too
+	; large, or a HEAD: the body into OUT, and on as before
+	mov	byte [g_mod_h1s],0
+	test	dword [r15+H_FLAGS],HX_HEAD
+	jnz	.h1s_out
+	lea	eax,[rcx+r12]
+	cmp	eax,ARN_MAX
+	ja	.h1s_out
+	push	rcx
+	mov	ecx,eax
+	call	arn_alloc			; rax = its place, 0 none
+	pop	rcx
+	test	rax,rax
+	jz	.h1s_out
+	push	rax
+	push	rcx
+	mov	rdi,rax
+	lea	rsi,[g_mod_head]
+	call	copy_small
+	pop	rcx
+	mov	rdi,[rsp]
+	add	rdi,rcx
+	mov	rsi,r14
+	push	rcx
+	mov	ecx,r12d
+	call	copy_rep
+	pop	rcx
+	pop	rdi				; the answer, head and body
+	lea	esi,[rcx+r12]
+	mov	dword [r15+H_STATE],HS_SELF_SEND
+	mov	ecx,SIDE_CLIENT
+	pop	r14
+	pop	r13
+	pop	r12
+	jmp	h_send
+.h1s_out:
+	lea	rdx,[g_mod_scr+MOD_HEAD_ROOM]
+	cmp	r14,rdx
+	jne	.h1s_back			; (the handler's own memory: as before)
+	push	rcx
+	mov	rdi,[r15+H_BUF]
+	lea	rdi,[rdi+HB_OUT+MOD_HEAD_ROOM]
+	mov	r14,rdi
+	mov	rsi,rdx
+	mov	ecx,r12d
+	rep	movsb
+	pop	rcx
+	jmp	.h1s_back
 .scratch:
 	; an HTTP/2 stream's, in g_mod_scr: the head before it, the stream takes
 	; what its connection can; the rest moves to the stream's OUT
@@ -1040,4 +1114,97 @@ mod_answer:
 	mov	rsi,[g_mod_xh]
 	rep	movsb
 @@:
+	ret
+
+; ------------------------------------------------------------ the answer arena
+;
+; Okena's own HTTP/1.1 answers (mod_answer) go out from one area of the
+; worker, written in turn, not from each connection's OUT: those are as many
+; cold buffers as connections (128 a worker, each answer a line or two past
+; L2); this one is a few hot lines, ARN_SIZE in all (L2's share). An answer
+; holds its bytes until its exchange is over (http_exchange_done; a session
+; closed first: session_close_fds, nothing in flight), they are taken back in
+; the order given, past the ones done.
+ARN_SIZE	:= 1 shl 18
+ARN_REC		:= 4096			; answers out at once, at most
+ARN_MAX		:= 8192			; one larger goes from OUT
+bss
+	align 64
+	g_arn		rb ARN_SIZE
+	g_arn_end	rd ARN_REC		; an answer's end (g_arn_head when given)
+	g_arn_done	rb ARN_REC
+	g_arn_of	rd 1 shl 20		; a session's answer + 1, 0 none
+end bss
+hot
+	align 4
+	g_arn_head	dd ?			; bytes given (from the start, mod 2^32)
+	g_arn_tail	dd ?			; and taken back
+	g_arn_rh	dd ?			; answers given
+	g_arn_rt	dd ?			; and taken back
+end hot
+
+; ecx = bytes, ebx = session: rax = their place, 0 when there is no room.
+; Keeps all but rax, rdx, r8-r10.
+arn_alloc:
+	mov	eax,[g_arn_rh]
+	sub	eax,[g_arn_rt]
+	cmp	eax,ARN_REC
+	jae	.none
+	lea	r8d,[rcx+63]
+	and	r8d,not 63			; its size
+	mov	r9d,[g_arn_head]
+	mov	r10d,r9d
+	and	r10d,ARN_SIZE - 1
+	xor	edx,edx				; (the end's room, skipped)
+	lea	eax,[r10+r8]
+	cmp	eax,ARN_SIZE
+	jbe	@f
+	mov	edx,ARN_SIZE
+	sub	edx,r10d
+@@:
+	mov	eax,r9d
+	sub	eax,[g_arn_tail]		; in use
+	add	eax,edx
+	add	eax,r8d
+	cmp	eax,ARN_SIZE
+	ja	.none
+	add	r9d,edx
+	mov	r10d,r9d			; its start
+	add	r9d,r8d
+	mov	[g_arn_head],r9d
+	mov	eax,[g_arn_rh]
+	inc	dword [g_arn_rh]
+	and	eax,ARN_REC - 1
+	mov	[g_arn_end+rax*4],r9d
+	mov	byte [g_arn_done+rax],0
+	inc	eax
+	mov	[g_arn_of+rbx*4],eax
+	and	r10d,ARN_SIZE - 1
+	lea	rax,[g_arn+r10]
+	ret
+.none:
+	xor	eax,eax
+	ret
+
+; ebx = session: its answer's bytes given back (if it has one), and the
+; arena's taken back up to the oldest still out. Keeps all but rax, rdx.
+arn_release:
+	mov	eax,[g_arn_of+rbx*4]
+	test	eax,eax
+	jz	.out
+	mov	dword [g_arn_of+rbx*4],0
+	mov	byte [g_arn_done+rax-1],1
+.tail:
+	mov	eax,[g_arn_rt]
+	cmp	eax,[g_arn_rh]
+	je	.out
+	and	eax,ARN_REC - 1
+	cmp	byte [g_arn_done+rax],0
+	je	.out
+	mov	byte [g_arn_done+rax],0
+	mov	edx,[g_arn_end+rax*4]
+	mov	[g_arn_tail],edx
+	inc	dword [g_arn_rt]
+	jmp	.tail
+.out:
 	ret

@@ -4050,7 +4050,8 @@ on_s_fixreg:
 ; Phase 2 of session_close: rbx = session, r12 = it. Close both
 ; descriptors (nothing of the session is in flight any more).
 session_close_fds:
-	or	dword [r12+S_FLAGS],SF_FDS_CLOSING
+	call	arn_release			; (an answer still held in the arena: nothing
+	or	dword [r12+S_FLAGS],SF_FDS_CLOSING	; is in flight now)
 	call	bulk_close_fds			; (the normal descriptors bulk made)
 	test	dword [r12+S_FLAGS],SF_H2S or SF_H2U or SF_QC or SF_H3S or SF_MIR
 	jnz	.client_closed			; no client socket

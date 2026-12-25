@@ -6846,6 +6846,7 @@ on_h2t_send:
 ; One exchange is over: drop the upstream connection, then the next
 ; request on the client connection, or close it.
 http_exchange_done:
+	call	arn_release			; (its answer's bytes in the arena: back)
 	mov	eax,ebx				; (an exchange over: the connection's
 	shl	rax,4				; next heads may be read multishot,
 	or	byte [g_hms+rax+HMS_FL],HMF_OK	; mshot.inc)
