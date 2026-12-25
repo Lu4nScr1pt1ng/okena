@@ -184,6 +184,26 @@ http 127.0.0.1:{H2C} {{
         check("HTTP/1.1: an answer past the arena's (18 KB from the scratch), then the next",
               len(r) == 2 and r[0][0] == 200 and r[0][2].encode('latin-1') == bytes(i * 7 % 251 for i in range(18000))
               and r[1][2] == "GET /e/after-big|the-arg||hello", r and [(x[0], len(x[2])) for x in r])
+        # a client that does not read: its answers (7 KB, the arena's size) wait
+        # in its socket, the rest of each moves out of the arena (engine.inc),
+        # and all of them come whole once it reads
+        with socket.create_connection(("127.0.0.1", LST), timeout=5) as c:
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+            body = "y" * 7000
+            for i in range(40):
+                c.sendall(req("POST", f"/e/s{i}", body))
+                time.sleep(0.02)
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)   # (now read it at speed)
+            got = b""
+            want = b"".join(f"POST /e/s{i}|the-arg|{body}|hello".encode() for i in range(40))
+            deadline = time.time() + 8
+            while got.count(b"|hello") < 40 and time.time() < deadline:
+                more = c.recv(65536)
+                if not more:
+                    break
+                got += more
+            bodies = b"".join(x.split(b"\r\n\r\n", 1)[1] for x in got.split(b"HTTP/1.1 ")[1:])
+        check("HTTP/1.1: a client that reads late gets every answer whole", bodies == want, len(got))
         r = exchange([req("GET", "/e/x?q=1")])
         check("GET: method, target, ARG, no body, what init read", r and r[0][:1] == (200,)
               and r[0][2] == "GET /e/x?q=1|the-arg||hello" and r[0][1].get("content-type") == "text/plain; charset=utf-8", r)
@@ -264,7 +284,7 @@ http 127.0.0.1:{H2C} {{
             r = exchange([req("GET", f"/w/{ms}")])
             return ms, r and r[0][2], time.time() - t
         with cf.ThreadPoolExecutor(20) as ex:
-            res = list(ex.map(one, [50 + 10 * i for i in range(20)]))
+            res = list(ex.map(one, [50 + 10 * i for i in range(40)]))
         check("  twenty at once, each its own time (the loop never waited)",
               all(b == f"waited {ms}" and ms / 1000 <= dt < ms / 1000 + 0.5 for ms, b, dt in res), res[:3])
         import gzip

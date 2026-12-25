@@ -507,6 +507,12 @@ h_send_more:
 	mov	[rax+SQE_LEN],esi
 	add	[g_sq_sbytes],rsi		; (ring_get_sqe: submitted while hot)
 	mov	dword [rax+SQE_OP_FLAGS],MSG_NOSIGNAL
+	mov	rsi,[r8+H_SPTR]			; from the answer arena: never left waiting
+	lea	rdi,[g_arn]			; in the kernel on a full socket (its bytes
+	sub	rsi,rdi				; would hold the arena's oldest): what it
+	cmp	rsi,ARN_SIZE			; does not take at once moves to OUT
+	jae	h_sqe_fd			; (on_h_send_c)
+	mov	dword [rax+SQE_OP_FLAGS],MSG_NOSIGNAL or MSG_DONTWAIT
 
 ; rax = SQE, rdx = session, ecx = side: the descriptor and its flags.
 h_sqe_fd:
@@ -858,13 +864,45 @@ on_h_send_c:
 	shl	r8,H_SHIFT
 	add	r8,[g_http_base]
 	mov	ecx,[r8+H_SSIDE]
+	cmp	r14,-EAGAIN
+	je	.arena_wait
 	test	r14,r14
 	jle	.failed
 	add	[r8+H_SPTR],r14
 	sub	[r8+H_SLEN],r14d
-	jnz	h_send_more			; partly sent: the rest
+	jnz	.more				; partly sent: the rest
 	xor	eax,eax
 	jmp	http_send_done
+.arena_wait:
+	call	.arena_out			; (only an arena's send says EAGAIN)
+	jc	.failed
+	jmp	h_send_more
+.more:
+	call	.arena_out
+	jmp	h_send_more
+; r8 = record: the rest of an answer sent from the arena, when it is one,
+; into OUT (a client that does not read holds its own buffer, not the
+; arena's oldest bytes), its arena share given back. CF: not the arena's.
+.arena_out:
+	mov	rsi,[r8+H_SPTR]
+	lea	rdi,[g_arn]
+	mov	rax,rsi
+	sub	rax,rdi
+	cmp	rax,ARN_SIZE
+	jae	.not_arena
+	push	rcx
+	mov	rdi,[r8+H_BUF]
+	lea	rdi,[rdi+HB_OUT]
+	mov	[r8+H_SPTR],rdi
+	mov	ecx,[r8+H_SLEN]
+	rep	movsb
+	pop	rcx
+	call	arn_release			; (keeps all but rax, rdx)
+	clc
+	ret
+.not_arena:
+	stc
+	ret
 .failed:
 	mov	rax,-1
 	jmp	http_send_done
