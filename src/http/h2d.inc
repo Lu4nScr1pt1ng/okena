@@ -849,6 +849,8 @@ h2d_take:
 
 bss
 	g_h1d_ls	rb MAX_LISTENERS	; a listener: 0 not judged, 1 direct, 2 not
+	g_h1dx		rb 1 shl 20		; a session: its exchange went the direct way
+	g_hdet		rb 1 shl 20		; its lent buffer given back while its answer goes
 end bss
 hot
 	g_h1d		db ?			; this exchange went the direct way so far
@@ -934,6 +936,7 @@ h1d_ok:
 ; action (RA offset), H_ACT set, ready for mod_request. Keeps rbx, r12-r15.
 h1d_route:
 	mov	byte [g_h1d],0
+	mov	byte [g_h1dx+rbx],0
 	test	dword [r15+H_FLAGS],HX_CONTINUE or HX_UPGRADE
 	jnz	.no
 	call	http_route			; eax = route entry, -1 none, -2 unsafe path
@@ -952,8 +955,58 @@ h1d_route:
 	mov	[r15+H_ACT],edx
 	dec	edx
 	imul	rdx,rdx,RA_SIZE
+	mov	byte [g_h1dx+rbx],1
 	clc
 	ret
 .no:
 	stc
+	ret
+
+; mod_answer, a direct exchange's answer about to go from the arena (rdi,
+; esi: kept): its lent buffer goes back now, not when the send is in. The
+; exchange keeps nothing there from here on (its answer is the arena's,
+; its state the record's), and the next request a worker reads, whoever
+; sends it, takes the same buffer off the top of the stack: one buffer's
+; few lines, hot, for all of them, where a buffer held until its send was
+; in was one of as many as the sends in flight, cold by its next turn (the
+; kernel's own work between two requests leaves little of L2: baseline,
+; its first line past L2 nearly every request). The send's completion
+; takes one again (on_h_send_c: h1d_attach) before anything reads it.
+; Keeps all but rax, rcx, rdx.
+h1d_detach:
+	cmp	byte [g_h1dx+rbx],0
+	je	.out
+	cmp	esi,H_SEND_NOW			; (only one the ring sends, h_send_sock:
+	jae	.out				; written at once, its completion goes
+	cmp	dword [g_cq_batch],2		; past on_h_send_c)
+	jbe	.out
+	cmp	dword [r15+H_UTLS],0
+	jne	.out
+	cmp	dword [r15+H_PIPEN],0
+	jne	.out
+	test	dword [r15+H_FLAGS],HX_CLOSE
+	jnz	.out
+	sess_ptr
+	mov	eax,[rax+S_LST]
+	imul	rax,rax,LS_SIZE
+	cmp	dword [g_listeners+rax+LS_TLS],0
+	jne	.out
+	push	rdi
+	mov	rdi,[r15+H_BUF]
+	call	lend_put
+	pop	rdi
+	jnc	.out
+	mov	qword [r15+H_BUF],0
+	mov	byte [g_hdet+rbx],1
+.out:
+	ret
+
+; ebx = session whose send completed: a buffer again when it gave its own
+; back (h1d_detach). Keeps all but rax, rcx, rdx.
+h1d_attach:
+	push	r15
+	h_rec
+	mov	byte [g_hdet+rbx],0
+	call	lend_acquire
+	pop	r15
 	ret

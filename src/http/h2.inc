@@ -2897,6 +2897,101 @@ h2_hb_add:
 	stc
 	ret
 
+; The worker's memos of HTTP/1.1 heads: H1M_N of them, the oldest replaced.
+H1M_N		:= 4
+bss
+	align 64
+	g_h1m		rb H1M_N * H2P_SIZE
+	g_h1m_next	rd 1
+	g_h1m_hit	rq 1			; h1m_prefix's last match (0 none)
+	g_h1m_hitp	rq 1			; and the text it was for
+	g_h1m_hits	rd 1			; and whose
+end bss
+
+; r12 = a head's text, r13d = its length: ZF set and r14 = the memo whose
+; text it is; else ZF clear and r14 = the one to replace, made invalid.
+; Clobbers rax, rcx, rsi, rdi.
+h1m_find:
+	mov	r14,[g_h1m_hit]			; h1_head_end's match, for this text
+	test	r14,r14
+	jz	.look
+	mov	qword [g_h1m_hit],0
+	cmp	r12,[g_h1m_hitp]
+	jne	.look
+	cmp	ebx,[g_h1m_hits]
+	jne	.look
+	cmp	r13d,[r14+H2P_TLEN]
+	jne	.look
+	cmp	dword [r14+H2P_VALID],0
+	je	.look
+	cmp	eax,eax				; (ZF)
+	ret
+.look:
+	lea	r14,[g_h1m]
+	mov	eax,H1M_N
+.next:
+	cmp	dword [r14+H2P_VALID],0
+	je	.skip
+	cmp	r13d,[r14+H2P_TLEN]
+	jne	.skip
+	push	rax
+	mov	rsi,r12
+	lea	rdi,[r14+H2P_TEXT]
+	mov	ecx,r13d
+	call	mem_same
+	pop	rax
+	je	.out
+.skip:
+	add	r14,H2P_SIZE
+	dec	eax
+	jnz	.next
+	mov	eax,[g_h1m_next]
+	lea	ecx,[rax+1]
+	and	ecx,H1M_N-1
+	mov	[g_h1m_next],ecx
+	imul	eax,eax,H2P_SIZE
+	lea	r14,[g_h1m+rax]
+	mov	dword [r14+H2P_VALID],0
+	test	r14,r14				; (ZF clear)
+.out:
+	ret
+
+; h1_head_end's: the memo whose text the bytes (rdi, esi of them) start
+; with: CF clear and ecx = its length; else CF. Keeps rdi, rsi.
+h1m_prefix:
+	push	r14
+	lea	r14,[g_h1m]
+	mov	edx,H1M_N
+.next:
+	cmp	dword [r14+H2P_VALID],0
+	je	.skip
+	mov	ecx,[r14+H2P_TLEN]
+	cmp	ecx,esi
+	ja	.skip
+	push	rdi
+	push	rsi
+	mov	rsi,rdi
+	lea	rdi,[r14+H2P_TEXT]
+	call	mem_same
+	pop	rsi
+	pop	rdi
+	je	.found
+.skip:
+	add	r14,H2P_SIZE
+	dec	edx
+	jnz	.next
+	pop	r14
+	stc
+	ret
+.found:
+	mov	ecx,[r14+H2P_TLEN]
+	mov	[g_h1m_hit],r14			; (http_parse_head: no second compare)
+	mov	[g_h1m_hitp],rdi
+	mov	[g_h1m_hits],ebx
+	pop	r14
+	clc
+	ret
+
 ; http_parse_request for http_request (same registers: rdi = the head, esi =
 ; its length, rdx = the message; eax = 0 or HE_*), ebx/r15 the session. A
 ; stream whose head was made from its connection's H2T (S2F_TM), and whose
@@ -2911,10 +3006,12 @@ http_parse_head:
 	sess_ptr
 	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
 	jnz	.stream
-	; HTTP/1.1: the last head parsed in the session's buffer (HB_H1P). A keep-alive or
-	; pipelining client sends the same head again and again; a buffer lent
-	; to several connections in turn is no matter: the same text is the
-	; same message, whoever parsed it
+	; HTTP/1.1: the heads the worker parsed last (g_h1m, H1M_N of them). A
+	; keep-alive or pipelining client sends the same heads again and again,
+	; and so do many clients of one kind: the same text is the same message,
+	; whoever sent it. (In each session's buffer, at HB_H1P, it was a cold
+	; line or two a request under load, and one head only: a client that
+	; goes round three missed it.)
 	push	rbx
 	push	r12
 	push	r13
@@ -2923,9 +3020,9 @@ http_parse_head:
 	mov	r12,rdi
 	mov	r13d,esi
 	mov	rbp,rdx
-	mov	r14,[r15+H_BUF]
-	add	r14,HB_H1P
-	jmp	.memo
+	call	h1m_find			; r14 = the worker's memo of this text, ZF
+	je	.same				; (else the entry to take, made invalid)
+	jmp	.parse_keep
 .stream:
 	test	dword [r15+H_H2F],S2F_TM
 	jz	http_parse_request
@@ -2970,6 +3067,7 @@ http_parse_head:
 	mov	ecx,r13d
 	call	mem_same
 	jne	.parse_keep
+.same:
 	; the same text: its message, moved here
 	lea	rsi,[r14+H2P_HM]
 	mov	rdi,rbp

@@ -20,7 +20,7 @@ BIN = ROOT / "build" / "okena-modtest"
 PLAIN = ROOT / "build" / "okena"
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else "io_uring"
 BASE = 17900 + os.getpid() % 40 * 10 + (5 if ENGINE == "epoll" else 0)
-LST, TLS, H2C = BASE, BASE + 1, BASE + 2
+LST, TLS, H2C, SLOW = BASE, BASE + 1, BASE + 2, BASE + 3
 fails = 0
 
 
@@ -170,6 +170,10 @@ http 127.0.0.1:{H2C} {{
     route /w/* {{ handler wait }}
     route /big {{ handler big }}
 }}
+http 127.0.0.1:{SLOW} {{
+    timeout {{ header 1s; body_idle 1s }}
+    route /e/* {{ handler echo the-arg }}
+}}
 """)
     env = dict(os.environ, OKENA_MODTEST_FILE=str(tmp / "word"))
     p = subprocess.Popen([str(BIN), "-c", str(conf)], stderr=open(tmp / "log", "w"), env=env)
@@ -204,6 +208,42 @@ http 127.0.0.1:{H2C} {{
                 got += more
             bodies = b"".join(x.split(b"\r\n\r\n", 1)[1] for x in got.split(b"HTTP/1.1 ")[1:])
         check("HTTP/1.1: a client that reads late gets every answer whole", bodies == want, len(got))
+        # a kept connection's next head (read multishot: handlers only) has
+        # the header clock too: whole in pieces within it, answered; one that
+        # stops, 408 and closed (its clock starts only when a head is not
+        # whole in its first bytes)
+        with socket.create_connection(("127.0.0.1", SLOW), timeout=5) as c:
+            def answer():
+                got = b""
+                while b"|hello" not in got:
+                    more = c.recv(4096)
+                    if not more:
+                        return got
+                    got += more
+                return got
+            c.sendall(req("GET", "/e/one"))
+            a1 = answer()
+            two = req("GET", "/e/two")
+            c.sendall(two[:10])
+            time.sleep(0.4)
+            c.sendall(two[10:])
+            a2 = answer()
+            c.sendall(b"GET /e/three HTTP/1.1\r\nHost: t\r\n")
+            t0 = time.time()
+            a3 = b""
+            while True:
+                try:
+                    more = c.recv(4096)
+                except OSError:
+                    break
+                if not more:
+                    break
+                a3 += more
+            took = time.time() - t0
+        check("a kept connection's next head in pieces, within its clock: answered",
+              a1.endswith(b"GET /e/one|the-arg||hello") and a2.endswith(b"GET /e/two|the-arg||hello"), (a1[-40:], a2[-40:]))
+        check("  one that stops: 408 and closed, by its header clock", a3.startswith(b"HTTP/1.1 408 ") and 0.5 < took < 3.5,
+              (a3[:30], round(took, 2)))
         r = exchange([req("GET", "/e/x?q=1")])
         check("GET: method, target, ARG, no body, what init read", r and r[0][:1] == (200,)
               and r[0][2] == "GET /e/x?q=1|the-arg||hello" and r[0][1].get("content-type") == "text/plain; charset=utf-8", r)

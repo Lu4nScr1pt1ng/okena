@@ -859,6 +859,9 @@ on_h_send_c:
 	jc	.out
 	cmp	dword [rax+S_STATE],ST_CLOSING
 	je	.closing
+	cmp	byte [g_hdet+rbx],0		; (its buffer given back while it went:
+	je	.sent				; one again, h2d.inc)
+	call	h1d_attach
 .sent:
 	mov	r8d,ebx
 	shl	r8,H_SHIFT
@@ -876,9 +879,15 @@ on_h_send_c:
 .arena_wait:
 	call	.arena_out			; (only an arena's send says EAGAIN)
 	jc	.failed
-	jmp	h_send_more
+	jmp	.clocked
 .more:
 	call	.arena_out
+	jc	h_send_more
+.clocked:
+	mov	eax,ebx				; (the rest from OUT waits on the client:
+	shl	rax,H_SHIFT			; its clock now, h_send_clock's)
+	add	rax,[g_http_base]
+	call	h_send_clock.arm
 	jmp	h_send_more
 ; r8 = record: the rest of an answer sent from the arena, when it is one,
 ; into OUT (a client that does not read holds its own buffer, not the
@@ -907,6 +916,7 @@ on_h_send_c:
 	mov	rax,-1
 	jmp	http_send_done
 .closing:
+	mov	byte [g_hdet+rbx],0
 	mov	r8d,ebx				; a TLS send in flight: its arena slot
 	shl	r8,H_SHIFT			; (H_SPTR names one only while its send
 	add	r8,[g_http_base]		; runs: utls_tx_done clears it)
@@ -1751,6 +1761,12 @@ h_send_clock:
 .self:
 	call	h_pipe_holds			; held for pipelined requests: done at once,
 	jc	.out				; no clock (the next request's stops it)
+	push	rdx				; from the arena: it never waits in the
+	mov	rdx,rdi				; kernel (MSG_DONTWAIT), its completion is
+	sub	rdx,g_arn			; there at once: no clock unless its rest
+	cmp	rdx,ARN_SIZE			; moves to OUT (on_h_send_c.arena_out),
+	pop	rdx				; and the connection stays where it is on
+	jb	.out				; the idle clock's list
 .arm:
 	push	rax
 	push	rcx

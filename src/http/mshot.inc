@@ -447,7 +447,10 @@ hms_upgrade:
 ; would be one-shot). Keeps all but rax, rcx, r8.
 hms_ws_armed:
 	cmp	dword [r15+H_STATE],HS_WS
+	je	@f
+	cmp	dword [r15+H_STATE],HS_HEAD
 	jne	.no
+@@:
 	cmp	dword [r15+H_INLEN],0
 	jne	.no
 	cmp	byte [g_hms_off],0

@@ -698,6 +698,8 @@ end macro
 
 ; A new client connection: wait for its first request.
 http_start:
+	mov	byte [g_hdet+rbx],0
+	mov	byte [g_h1dx+rbx],0
 	mov	eax,ebx				; (no multishot read for its first head:
 	shl	rax,4				; HTTP/2's preface may be it)
 	mov	byte [g_hms+rax+HMS_FL],0
@@ -921,7 +923,7 @@ http_next_request:
 	mov	rdi,[r15+H_BUF]
 	lea	rdi,[rdi+HB_IN]
 	test	esi,esi
-	jz	.read
+	jz	.head_clock
 .lines_kept:
 	call	h1_head_end
 	cmp	eax,-1
@@ -933,6 +935,20 @@ http_next_request:
 	je	.bad
 	cmp	dword [r15+H_INLEN],H_IN_CAP
 	jae	.too_large
+.head_clock:
+	; a request begun, its head not whole: its clock runs from now (the same
+	; turn as its first bytes). One whole in its first bytes never starts it
+	; (http_request would stop it at once): its connection stays where it
+	; is on the idle clock's list, not unlinked and linked again a request
+	sess_ptr
+	cmp	dword [rax+S_PH_KIND],PH_HEAD
+	je	.read
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
+	jnz	.read				; (a stream's head comes whole)
+	mov	edi,ebx
+	mov	esi,PH_HEAD
+	call	ph_arm
+	h_rec
 .read:
 	cmp	dword [r15+H_PIPEN],0		; answers held for pipelined requests: out
 	jne	.pipe_flush			; first, the read after them
@@ -1273,6 +1289,7 @@ http_request:
 	test	eax,eax
 	jz	.h1_len
 	h_rec
+	mov	qword [g_h1m_hit],0		; (no parse: h1_head_end's match unused)
 	mov	dword [r15+H_INOFF],18
 	mov	edi,18
 	jmp	h2_start
@@ -1296,6 +1313,7 @@ http_request:
 	jnc	@f
 	add	rsp,8
 	h_rec
+	mov	qword [g_h1m_hit],0		; (not parsed: h1_head_end's match unused)
 	or	dword [r15+H_FLAGS],HX_CLOSE
 	mov	edi,503				; it crashed workers twice: never parsed again
 	jmp	http_error
@@ -3303,21 +3321,10 @@ http_recv_plain:
 	test	rax,rax
 	jle	.client_gone			; the client is done
 	add	[r15+H_INLEN],eax
-	push	rax
 	mov	edi,ebx
 	call	idle_touch
-	sess_ptr
-	cmp	dword [rax+S_PH_KIND],PH_HEAD
-	je	@f
-	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
-	jnz	@f				; (a stream's head comes whole)
-	mov	edi,ebx				; the first bytes of a request
-	mov	esi,PH_HEAD
-	call	ph_arm
-@@:
 	h_rec
-	pop	rax
-	jmp	http_next_request.parse
+	jmp	http_next_request.parse		; (its header clock there, if it is not whole)
 .body:
 	test	rax,rax
 	jle	.client_gone			; went away in the middle of its body
@@ -6947,26 +6954,13 @@ http_grpc_mark:
 .grpc	db 'application/grpc'
 
 ; http_head_end for a client's request (rdi = HB_IN, esi = its bytes, r15):
-; the head the session's buffer parsed last (http_parse_head's memo) when
+; a head the worker parsed last (http_parse_head's memos, g_h1m) when
 ; the bytes start with it, whole: its length, with no looking for its end.
 ; Clobbers what http_head_end does.
 h1_head_end:
-	mov	rax,[r15+H_BUF]
-	cmp	dword [rax+HB_H1P+H2P_VALID],0
-	je	http_head_end
-	mov	ecx,[rax+HB_H1P+H2P_TLEN]
-	cmp	ecx,esi
-	ja	http_head_end
-	push	rdi
-	push	rsi
-	push	rcx
-	mov	rsi,rdi
-	lea	rdi,[rax+HB_H1P+H2P_TEXT]
-	call	mem_same
-	pop	rax
-	pop	rsi
-	pop	rdi
-	jne	http_head_end
+	call	h1m_prefix
+	jc	http_head_end
+	mov	eax,ecx
 	ret
 
 ; ------------------------------------------------------------- errors

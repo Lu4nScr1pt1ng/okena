@@ -993,6 +993,7 @@ mod_answer:
 	pop	rdi				; the answer, head and body
 	lea	esi,[rcx+r12]
 	mov	dword [r15+H_STATE],HS_SELF_SEND
+	call	h1d_detach			; (a direct exchange's buffer back now)
 	mov	ecx,SIDE_CLIENT
 	pop	r14
 	pop	r13
