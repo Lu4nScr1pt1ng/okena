@@ -341,6 +341,10 @@ ws_frames:
 	jz	.partial
 	js	.proto				; (-code: closed with it)
 	mov	r14d,eax
+	mov	ecx,[r15+H_INOFF]		; what it is: read multishot or not (mshot.inc)
+	mov	al,[r12+HB_IN+rcx]
+	mov	ecx,r14d
+	call	hms_ws_seen
 	; room for the answer, at most its length and a head
 	mov	rax,r13
 	sub	rax,r12

@@ -20,7 +20,8 @@
 ; PROXY header) whose routes all answer in okena (handlers, `respond`,
 ; files, redirects: no backend, no tunnel, no mirror, no `match`), and
 ; from a connection's second request on (its first may be HTTP/2's
-; preface), for request heads only: an upgrade to WebSocket stops it. A connection handed to another worker (migrate.inc) has its
+; preface), for request heads; and for a WebSocket's messages once they
+; are small single frames (hms_ws_seen). A connection handed to another worker (migrate.inc) has its
 ; receive cancelled first, and goes when the last completion is in.
 
 HMS_HEAD	:= 0		; d: the first kept buffer's id + 1, 0 none
@@ -140,8 +141,11 @@ hms_want:
 	and	al,HMF_OK or HMF_ONE
 	cmp	al,HMF_OK
 	jne	.not
-	cmp	dword [r15+H_STATE],HS_HEAD	; a request's head: not a WebSocket's
-	jne	.not				; frames, sent as they come
+	cmp	dword [r15+H_STATE],HS_HEAD	; a request's head, or a WebSocket's
+	je	@f				; next message
+	cmp	dword [r15+H_STATE],HS_WS
+	jne	.not
+@@:
 	sess_ptr
 	mov	ecx,[rax+S_LST]
 	cmp	byte [g_ls_hms+rcx],0
@@ -291,6 +295,17 @@ on_h_recv_m:
 	jne	.backlog
 	jmp	hms_serve
 .backlog:
+	; a WebSocket's frames while its echoes go (a client that pipelines its
+	; messages): kept, the receive armed, up to WS_KEEP buffers; past
+	; them, as below
+	cmp	dword [r15+H_STATE],HS_WS_SEND
+	je	@f
+	cmp	dword [r15+H_STATE],HS_WS
+	jne	.stop_ahead
+@@:
+	cmp	dword [r8+HMS_N],WS_KEEP
+	jbe	.out
+.stop_ahead:
 	; nobody reading: kept, and the receive stops. A client that sends
 	; before its answers are read (pipelining, a flood) is read one-shot
 	; from now on, as before: a receive armed would read it ahead into the
@@ -412,9 +427,50 @@ hms_cancel:
 ; and read first). Keeps all but rax, rcx, rdx, rsi, rdi, r8.
 hms_upgrade:
 	hms_rec	r8
-	or	byte [r8+HMS_FL],HMF_ONE
+	and	byte [r8+HMS_FL],not HMF_OK
 	bt	qword [g_sops+rbx*8],OP_H_RECV_M
 	jc	hms_cancel
+	ret
+
+; ws_frames, a whole message in IN: al = its first byte, ecx = its bytes
+; (frames and all). A WebSocket is read multishot (one receive armed, as an
+; HTTP/1 head is: no submission, poll or cancel a message; echo-ws at 4096
+; connections 535K -> 567K a second) only once it has sent a message of one
+; frame, unfragmented, uncompressed, text or binary, of WS_MS_MAX bytes at
+; most, and from its first that is not one (a fragment, a compressed or
+; large one, a control frame) one-shot for good: a receive armed reads
+; ahead into the ring's buffers, and a flood of fragments or of large frames
+; (ws-fragment-bomb, ws-deflate-bomb: 32768 connections) would hold them all,
+; every new connection's head waiting for one. Keeps all but rax, r8.
+WS_MS_MAX	:= 4096
+WS_KEEP		:= 2		; buffers a WebSocket's receive may fill ahead of its reads
+hms_ws_seen:
+	hms_rec	r8
+	test	byte [r8+HMS_FL],HMF_ONE
+	jnz	.out
+	cmp	al,0x81				; text or binary, FIN, no RSV
+	je	@f
+	cmp	al,0x82
+	jne	.stop
+@@:
+	cmp	ecx,WS_MS_MAX
+	ja	.stop
+	or	byte [r8+HMS_FL],HMF_OK
+.out:
+	ret
+.stop:
+	or	byte [r8+HMS_FL],HMF_ONE
+	bt	qword [g_sops+rbx*8],OP_H_RECV_M
+	jnc	.out
+	push	rcx
+	push	rdx
+	push	rsi
+	push	rdi
+	call	hms_cancel
+	pop	rdi
+	pop	rsi
+	pop	rdx
+	pop	rcx
 	ret
 
 ; migrate.inc, a connection about to go: CF when it may go now. With its
