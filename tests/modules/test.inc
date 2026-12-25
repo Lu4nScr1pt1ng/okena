@@ -9,6 +9,12 @@
 ;   wsecho a WebSocket: each message back as it came (from where it is)
 ;   wsup   a WebSocket: text back in capitals, written where okena said
 ;          (in place); binary, and text past the room given, not answered
+;   big    18000 bytes, byte i = i * 7 mod 251
+;
+; echo, json, broken, raw, wait and big are okena_direct: over HTTP/2 in the
+; clear, a GET to a route of only them is answered in the connection's own
+; frames (h2d.inc), or given to a stream with its answer made (json's line of
+; its own, broken's non-status, wait's hold, a window or OUT too small)
 
 okena_handler 'echo', mt_echo
 okena_handler 'json', mt_json
@@ -17,7 +23,33 @@ okena_handler 'raw', mt_raw
 okena_handler 'wait', mt_wait
 okena_handler 'wsecho', mt_wsecho
 okena_handler 'wsup', mt_wsup
+okena_handler 'big', mt_big
 okena_init mt_init
+okena_direct mt_echo
+okena_direct mt_json
+okena_direct mt_broken
+okena_direct mt_raw
+okena_direct mt_wait
+okena_direct mt_big
+
+MT_BIG		:= 18000
+mt_big:
+	mov	r8,rdi
+	xor	ecx,ecx
+	mov	r9d,251
+@@:
+	imul	eax,ecx,7
+	xor	edx,edx
+	div	r9d
+	mov	[r8+rcx],dl
+	inc	ecx
+	cmp	ecx,MT_BIG
+	jb	@b
+	mov	edx,MT_BIG
+	mov	eax,200
+	xor	ecx,ecx
+	lea	rsi,[mt_octets]
+	ret
 
 bss
 	g_mt_word	rb 64

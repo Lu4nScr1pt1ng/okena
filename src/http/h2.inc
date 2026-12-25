@@ -3331,13 +3331,15 @@ mem_same:
 h2_block_done:
 	push	r12
 	mov	r12d,eax			; the stream id
+	call	h2d_conn_ok			; answered from its fields (h2d.inc):
+	jnc	.decode				; decoded, never a memo's text
 	call	h2_rq_same			; the same block as the last: decoded already
 	jnc	.decoded
 	cmp	r12d,[r13+C2_LASTSID]		; a new stream's: one of those before
-	jbe	@f
+	jbe	.decode
 	call	h2_h2c_find
 	jnc	.decoded
-@@:
+.decode:
 	sub	rsp,HPO_SIZE
 	lea	rax,[r14+HB_H2FLD]		; where it decodes to
 	mov	[rsp+HPO_FIELDS],rax
@@ -3410,6 +3412,13 @@ h2_block_done:
 @@:
 	mov	edi,ecx				; how many fields
 	mov	esi,r12d
+	push	rcx
+	call	h2d_conn_ok			; (h2d.inc)
+	pop	rcx
+	jc	.stream
+	call	h2d_try
+	jnc	.out
+.stream:
 	call	h2_stream_new
 	jmp	.out
 .trailers:
@@ -3854,6 +3863,8 @@ h2_stream_new:
 	mov	dword [r15+H_H2PL],0
 	mov	dword [r15+H_H2BL],0
 	mov	qword [r15+H_H2DL],-1
+	mov	rax,[r15+H_BUF]			; (its answer made already: h2d.inc)
+	call	h2d_give
 	; its queue: the request head
 	mov	rbp,[r15+H_BUF]
 	add	rbp,HB_H2Q

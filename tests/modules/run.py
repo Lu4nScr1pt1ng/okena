@@ -20,7 +20,7 @@ BIN = ROOT / "build" / "okena-modtest"
 PLAIN = ROOT / "build" / "okena"
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else "io_uring"
 BASE = 17900 + os.getpid() % 40 * 10 + (5 if ENGINE == "epoll" else 0)
-LST, TLS = BASE, BASE + 1
+LST, TLS, H2C = BASE, BASE + 1, BASE + 2
 fails = 0
 
 
@@ -77,6 +77,48 @@ def req(method, target, body=None, chunked=False, close=False):
     return (h + f"Content-Length: {len(body)}\r\n\r\n").encode() + body.encode()
 
 
+def h2c(paths, window=None):
+    """GETs on one HTTP/2 connection in the clear, all sent at once: [(status,
+    headers, body)] in their order. window: our SETTINGS_INITIAL_WINDOW_SIZE."""
+    import h2.config
+    import h2.connection
+    import h2.events
+    import h2.settings
+    s = socket.create_connection(("127.0.0.1", H2C), timeout=5)
+    c = h2.connection.H2Connection(h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
+    c.initiate_connection()
+    if window is not None:
+        c.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: window})
+    s.sendall(c.data_to_send())
+    res = {}
+    for p in paths:
+        sid = c.get_next_available_stream_id()
+        c.send_headers(sid, [(":method", "GET"), (":path", p), (":scheme", "http"), (":authority", "localhost"),
+                             ("user-agent", "okena-test")], end_stream=True)
+        res[sid] = [None, {}, b""]
+    s.sendall(c.data_to_send())
+    done = 0
+    try:
+        while done < len(paths):
+            d = s.recv(65536)
+            if not d:
+                break
+            for e in c.receive_data(d):
+                if isinstance(e, h2.events.ResponseReceived):
+                    res[e.stream_id][1] = dict(e.headers)
+                    res[e.stream_id][0] = int(res[e.stream_id][1][":status"])
+                elif isinstance(e, h2.events.DataReceived):
+                    res[e.stream_id][2] += e.data
+                    c.acknowledge_received_data(e.flow_controlled_length, e.stream_id)
+                elif isinstance(e, (h2.events.StreamEnded, h2.events.StreamReset)):
+                    done += 1
+            s.sendall(c.data_to_send())
+    except OSError:
+        pass
+    s.close()
+    return [tuple(res[k]) for k in sorted(res)]
+
+
 def main():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-mod."))
     (tmp / "word").write_text("hello world\n")
@@ -100,6 +142,16 @@ http 127.0.0.1:{TLS} {{
     http3 on
     route /e/* {{ handler echo }}
     route /raw {{ handler raw }}
+}}
+http 127.0.0.1:{H2C} {{
+    http2 on
+    route /e/* {{ handler echo the-arg }}
+    route /j {{ handler json; response header set x-route on }}
+    route /jd {{ handler json }}
+    route /b {{ handler broken }}
+    route /raw {{ handler raw }}
+    route /w/* {{ handler wait }}
+    route /big {{ handler big }}
 }}
 """)
     env = dict(os.environ, OKENA_MODTEST_FILE=str(tmp / "word"))
@@ -280,6 +332,30 @@ http 127.0.0.1:{TLS} {{
                            stdin=subprocess.DEVNULL)
         kv = dict(x.split("=", 1) for x in q.stdout.split() if "=" in x)
         check("HTTP/3", kv.get("ok", "0") != "0" and kv.get("errors") == "0", q.stdout[:120])
+        # HTTP/2 in the clear, okena_direct handlers (h2d.inc)
+        r = h2c([f"/e/x?n={i}" for i in range(60)])
+        check("h2c direct: 60 GETs at once, each its own answer",
+              all(x[0] == 200 and x[2] == f"GET /e/x?n={i}|the-arg||hello".encode()
+                  and x[1].get("content-type") == "text/plain; charset=utf-8" and x[1].get("date", "").endswith(" GMT")
+                  for i, x in enumerate(r)), r[:2])
+        r = h2c(["/jd", "/j"])
+        check("  a line of its own (a stream given its answer): 201 and X-Module",
+              r[0][0] == 201 and r[0][1].get("x-module") == "json" and r[0][2] == b'{"ok":true}', r[0])
+        check("  a route with more than its handler: the exchange's (its response header)",
+              r[1][0] == 201 and r[1][1].get("x-route") == "on" and r[1][1].get("x-module") == "json", r[1])
+        r = h2c(["/b", "/w/30", "/raw"])
+        check("  a status that is none: 500", r[0][0] == 500, r[0])
+        check("  held: answered after its time", r[1][0] == 200 and r[1][2] == b"waited 30", r[1])
+        check("  no body: 200, empty, content-length 0", r[2][0] == 200 and r[2][2] == b""
+              and r[2][1].get("content-length") == "0", r[2])
+        want = bytes(i * 7 % 251 for i in range(18000))
+        r = h2c(["/big"] * 60)
+        check("  60 answers of 18 KB at once (OUT full: some through streams)",
+              all(x[0] == 200 and x[2] == want and x[1].get("content-length") == "18000" for x in r),
+              [(x[0], len(x[2])) for x in r][:4])
+        r = h2c(["/big", "/e/w"], window=1000)
+        check("  a 1000-byte stream window: the answer waits for it, whole",
+              r[0][0] == 200 and r[0][2] == want and r[1][2] == b"GET /e/w|the-arg||hello", (r[0][0], len(r[0][2])))
     finally:
         p.terminate()
         p.wait(10)

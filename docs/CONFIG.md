@@ -1197,6 +1197,29 @@ body used up. The register contract is at the top of
 [tests/modules/test.inc](../tests/modules/test.inc) is a small example. A
 binary without the module refuses `handler NAME`, saying which modules it has.
 
+**Direct answers over HTTP/2.** A handler that reads nothing of the request
+but its method, target and body, never holds it, never upgrades it, and can be
+called for any request without a side effect to fear, says so:
+
+```nasm
+okena_direct my_sum
+```
+
+Then a GET over HTTP/2 in the clear, to a route that is only `handler NAME`
+(no response headers, limits, compression, auth...), on a listener with no
+access log, tracing, host blocks, maintenance or canonical name, is answered
+from the connection's own frames: routed from its decoded fields, the handler
+writing into the worker's scratch, HEADERS and DATA straight into the
+connection's output. No stream session, no HTTP/1.1 head written and parsed
+again, no copy through a stream buffer: a few hot functions and lines a
+request instead of the whole exchange (json-h2c: 27% more answers a second
+on the same CPUs, a fifth of the instruction-cache misses). What it cannot
+send at once (the window or the output too small, lines of the handler's own)
+goes to a stream made as usual with the answer it made: the handler is never
+called twice. Anything else (a body, another method, a field the exchange
+would act on, TLS, addons, bans, ACME, a drain) takes the exchange's path.
+See [src/http/h2d.inc](../src/http/h2d.inc).
+
 **WebSocket.** A handler that puts a message function in `g_mod_wsfn` and
 returns 101 turns its request into a WebSocket (RFC 6455): okena checks the
 upgrade (GET over HTTP/1.1, `Upgrade: websocket`, `Connection: upgrade`,

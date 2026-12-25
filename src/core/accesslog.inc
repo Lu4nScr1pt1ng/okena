@@ -893,6 +893,18 @@ lat_record:
 	sess_ptr
 	mov	ecx,[rax+S_LST]
 	pop	rax
+	call	lat_add
+	cmp	dword [r15+H_LMLEN],0		; (a logged one's clock goes on to its line)
+	jne	.none
+	cmp	dword [r15+H_LTLEN],0
+	jne	.none
+	mov	qword [r15+H_LT0],0
+.none:
+	ret
+
+; rax = µs, ecx = listener: into its histogram and sum. Keeps rbx, rsi,
+; rdi, r8-r15.
+lat_add:
 	add	[g_st_l_latsum+rcx*8],rax
 	push	rcx				; (the listener, for the bucket)
 	mov	ecx,eax
@@ -915,12 +927,6 @@ lat_record:
 	imul	eax,eax,LAT_B
 	add	eax,ecx
 	inc	qword [g_st_l_lat+rax*8]
-	cmp	dword [r15+H_LMLEN],0		; (a logged one's clock goes on to its line)
-	jne	.none
-	cmp	dword [r15+H_LTLEN],0
-	jne	.none
-	mov	qword [r15+H_LT0],0
-.none:
 	ret
 
 ; rdi = output, rsi/edx = text, ecx = most bytes to write. JSON string

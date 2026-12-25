@@ -48,6 +48,7 @@ HS_MBODY	:= 56				; H_STATE: the request's body read for a handler
 
 MOD_HEAD = 0
 MOD_IHEAD = 0
+MOD_DHEAD = 0
 
 ; okena_handler 'name', function
 macro okena_handler name*, fn*
@@ -58,6 +59,22 @@ macro okena_handler name*, fn*
 			db name, 0
 	end rodata
 	MOD_HEAD = e
+end macro
+
+; okena_direct function: a handler that reads nothing of the request but
+; its method, target and body (HM_METHOD, HM_TARGET/HM_TLEN/HM_PLEN, rdx/ecx:
+; no field, no address, no session), never holds it (eax 0), never upgrades
+; it (101), and has no side effect a second call would repeat wrongly. Over
+; HTTP/2, a GET to a route that is only `handler NAME` is then answered from
+; the connection's own frames (h2d.inc): no stream session, no HTTP/1.1 head
+; written and read again.
+macro okena_direct fn*
+	local e
+	rodata
+		align 8
+		e:	dq MOD_DHEAD, fn
+	end rodata
+	MOD_DHEAD = e
 end macro
 
 ; okena_init function
@@ -501,6 +518,12 @@ mod_request:
 	call	mod_unchunk
 	mov	[g_mod_blen],edx
 .call:
+	test	dword [r15+H_H2F],S2F_READY	; an HTTP/2 stream whose answer was made
+	jz	.not_made			; already (h2d.inc)
+	sess_ptr
+	test	dword [rax+S_FLAGS],SF_H2S
+	jnz	h2d_take
+.not_made:
 	mov	rax,[g_mod_act]
 	lea	rax,[g_acts+rax]
 	mov	r8,[rax+RA_MARG]
@@ -531,6 +554,7 @@ mod_request:
 	call	qword [rax+RA_MOD]
 	pop	r15
 	pop	rbx
+.called:
 	cmp	eax,101
 	je	mod_ws				; a WebSocket (ws.inc)
 	test	eax,eax

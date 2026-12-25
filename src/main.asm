@@ -209,6 +209,7 @@ include 'http/prio.inc'
 include 'http/h2.inc'
 include 'core/memguard.inc'		; (after h2.inc: its connections, c2_regs)
 include 'http/h2u.inc'
+include 'http/h2d.inc'
 include 'quic/server.inc'
 include 'quic/http3.inc'
 include 'quic/client.inc'
@@ -238,6 +239,7 @@ rodata
 	align 8
 	mod_handlers	dq MOD_HEAD
 	mod_inits	dq MOD_IHEAD
+	mod_directs	dq MOD_DHEAD
 end rodata
 
 start:

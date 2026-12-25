@@ -5248,6 +5248,22 @@ http_count:
 .counted:
 	call	ban_note			; (`ban`: its count, ban.inc)
 	push	rax
+	push	rdx
+	mov	ecx,ebx
+	shl	rcx,S_SHIFT
+	add	rcx,[g_sess_base]
+	mov	edx,[rcx+S_FLAGS]
+	mov	ecx,[rcx+S_LST]
+	jmp	http_count_ls.in
+
+; edi = status, esi = 0 or 5 (as http_count), ecx = listener, edx = the
+; session flags that name its protocol (SF_H2S, SF_H3S, SF_CACHED): the same
+; counters, for an answer with no session of its own (h2d.inc). Keeps
+; everything but rcx, rdx.
+http_count_ls:
+	push	rax
+	push	rdx
+.in:
 	mov	eax,edi				; / 100 as (x 41) >> 12: exact below 1099,
 	imul	rax,rax,41			; and above it past 4 either way
 	shr	rax,12
@@ -5257,12 +5273,6 @@ http_count:
 	mov	eax,4
 @@:
 	add	eax,esi
-	push	rdx
-	mov	ecx,ebx
-	shl	rcx,S_SHIFT
-	add	rcx,[g_sess_base]
-	mov	edx,[rcx+S_FLAGS]
-	mov	ecx,[rcx+S_LST]
 	push	rcx
 	imul	ecx,ecx,10
 	add	eax,ecx
