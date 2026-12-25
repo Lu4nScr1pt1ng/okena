@@ -926,6 +926,7 @@ mod_answer:
 	cmp	byte [g_mod_h1s],0
 	jne	.h1s
 .h1s_back:
+	lea	rsi,[g_mod_head]		; (the head, for the paths below)
 	lea	rdx,[g_mod_scr+MOD_HEAD_ROOM]
 	test	dword [r15+H_FLAGS],HX_HEAD
 	jnz	@f
@@ -964,6 +965,9 @@ mod_answer:
 	mov	byte [g_mod_h1s],0
 	test	dword [r15+H_FLAGS],HX_HEAD
 	jnz	.h1s_out
+	mov	eax,[r15+H_INLEN]		; another request read behind it: held for
+	cmp	eax,[r15+H_INOFF]		; those (h_pipe_send), or a client that
+	ja	.h1s_out			; sends without reading: not the arena's
 	lea	eax,[rcx+r12]
 	cmp	eax,ARN_MAX
 	ja	.h1s_out

@@ -56,7 +56,7 @@ def exchange(parts, port=LST, n=1, pause=0.0, is_head=False):
             if not d:
                 break
             rest += d
-        out.append((int(lines[0].split()[1]), h, rest[:ln].decode()))
+        out.append((int(lines[0].split()[1]), h, rest[:ln].decode("latin-1")))
         got = rest[ln:]
     s.close()
     return out
@@ -142,6 +142,7 @@ def main():
 http 127.0.0.1:{LST} {{
     route /e/* {{ handler echo the-arg }}
     route /j {{ handler json; response header set x-route on }}
+    route /big {{ handler big }}
     route /b {{ handler broken }}
     route /raw {{ handler raw }}
     route /w/* {{ handler wait }}
@@ -179,6 +180,10 @@ http 127.0.0.1:{H2C} {{
                 break
             except OSError:
                 time.sleep(0.1)
+        r = exchange([req("GET", "/big"), req("GET", "/e/after-big")], n=2)
+        check("HTTP/1.1: an answer past the arena's (18 KB from the scratch), then the next",
+              len(r) == 2 and r[0][0] == 200 and r[0][2].encode('latin-1') == bytes(i * 7 % 251 for i in range(18000))
+              and r[1][2] == "GET /e/after-big|the-arg||hello", r and [(x[0], len(x[2])) for x in r])
         r = exchange([req("GET", "/e/x?q=1")])
         check("GET: method, target, ARG, no body, what init read", r and r[0][:1] == (200,)
               and r[0][2] == "GET /e/x?q=1|the-arg||hello" and r[0][1].get("content-type") == "text/plain; charset=utf-8", r)
