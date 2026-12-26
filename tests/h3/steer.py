@@ -93,6 +93,23 @@ async def cases():
                 and len({x[3] for x in CIDS}) > 1, str([x.hex() for x in CIDS]))
 
 
+async def spread():
+    # as many connections as workers, opened one after another and kept: a
+    # worker that holds one sends the next client to one that holds none
+    # (qs_balance: a Retry naming it), so each worker gets one
+    import contextlib
+    async with contextlib.AsyncExitStack() as st:
+        cs = []
+        for i in range(5):
+            c = await st.enter_async_context(t.connect("127.0.0.1", t.LST, configuration=t.config(),
+                                                       create_protocol=t.Client))
+            r = await c.request("GET", f"/spread/{i}")
+            cs.append((c._quic._peer_cid.cid[0], c._quic._retry_count, r["body"] == f"hello /spread/{i} h3.test\n".encode()))
+        t.check("4 connections over 4 workers, one each (a Retry to a worker that has none)",
+                sorted(x[0] for x in cs[:4]) == [0, 1, 2, 3] and all(x[2] for x in cs), str(cs))
+        t.check("  a 5th, every worker holding one: no Retry", cs[4][1] == 0 and cs[4][2], str(cs[4]))
+
+
 def main():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="okena-steer-"))
     subprocess.run(["openssl", "ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", tmp / "k.pem"],
@@ -133,6 +150,21 @@ http 127.0.0.1:{t.LST} {{
         t.check(f"quic_server_id {bad[:22]}: refused", r.returncode not in (0, 124) and "quic_server_id" in r.stderr,
                 f"{r.returncode} {r.stderr[:80]}")
         conf.write_text(conf.read_text().replace(f"quic_server_id {bad}", f"quic_server_id beef key={KEY} rotation=2"))
+    conf.write_text(f"""okena {{ overload off; drain delay=0s timeout=1s; workers 4; io_engine {ENGINE} }}
+http 127.0.0.1:{t.LST} {{
+    http3 on
+    tls {{ cert {tmp / 'c.pem'}; key {tmp / 'k.pem'} }}
+    route /* {{ to 127.0.0.1:{t.BACK} }}
+}}
+""")
+    p = subprocess.Popen(["timeout", "--foreground", "60", str(t.BIN), "-c", str(conf)], stderr=open(tmp / "okena.log", "w+"))
+    try:
+        time.sleep(0.6)
+        asyncio.run(spread())
+    finally:
+        p.terminate()
+        p.wait(10)
+    time.sleep(0.3)
     print(f"h3 steering {ENGINE}: {'all passed' if not t.failures else f'{t.failures} failed'}")
     return 1 if t.failures else 0
 

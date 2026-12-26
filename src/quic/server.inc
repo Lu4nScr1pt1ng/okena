@@ -327,6 +327,7 @@ end bss
 hot
 	align 4
 	g_qc_count	dd ?
+	g_qs_rtarget	dd ?				; qs_balance's worker for the next Retry, -1 none
 end hot
 bss
 	g_qc_unval	dd ?				; not validated yet (QUIC_RETRY_AT)
@@ -957,6 +958,8 @@ qs_worker_init:
 	mov	dword [g_qs_pend],0
 	mov	dword [g_qc_head],0
 	mov	dword [g_qc_count],0
+	mov	dword [g_qs_rtarget],-1
+	call	qs_count_publish
 	mov	dword [g_qc_unval],0
 	mov	dword [g_qdirty_n],0
 	lea	rdi,[g_qtok_gcm]		; Retry tokens: the supervisor's key
@@ -1500,18 +1503,24 @@ qs_datagram:
 	pop	r8
 @@:
 	cmp	dword [rsp+QD_RETRIED],0
-	jne	.create
+	jne	.retried
 	mov	eax,[rsp+QD_SLOT]
 	mov	eax,[g_qs_lst+rax*4]
 	imul	rax,rax,LS_SIZE
 	test	dword [g_listeners+rax+LS_FLAGS],LSF_H3RETRY
 	jnz	.retry
 	cmp	dword [g_qc_unval],QUIC_RETRY_AT
-	jb	.create
+	jae	.retry
+	call	qs_balance			; a worker with none: its Retry names it
+	cmp	eax,-1
+	je	.create
+	mov	[g_qs_rtarget],eax
 .retry:
 	mov	rdi,rsp
 	call	qs_send_retry			; r8/r9 dcid, r10/r11 scid
 	jmp	.out
+.retried:
+	call	qs_unclaim			; (one sent here: it came)
 .create:
 	mov	rdi,rsp				; a new connection
 	call	qc_new				; r8/r9 dcid, r10/r11 scid
@@ -1739,6 +1748,12 @@ qs_send_retry:
 	mov	[r15],rax
 	mov	rdi,r15				; (this worker's: qs_steer)
 	call	qc_cid_brand
+	mov	eax,[g_qs_rtarget]		; or the one qs_balance chose
+	cmp	eax,-1
+	je	@f
+	mov	[r15],al
+	mov	dword [g_qs_rtarget],-1
+@@:
 	lea	rdi,[r15+8]
 	call	qs_token_make			; rdi past it
 	mov	r8,rdi
@@ -2259,6 +2274,7 @@ qc_new:
 	lea	eax,[rbx+1]
 	mov	[g_qc_head],eax
 	inc	dword [g_qc_count]
+	call	qs_count_publish
 	or	dword [r15+QC_FLAGS],QF_LINKED
 	mov	eax,ebx
 	jmp	.out
@@ -5727,6 +5743,7 @@ qc_closing:
 	mov	[rdx+QC_PLINK],ecx
 @@:
 	dec	dword [g_qc_count]
+	call	qs_count_publish
 	call	qc_streams_close		; http3.inc
 .out:
 	pop	r12
@@ -6379,3 +6396,99 @@ qc_lose_one:
 	ret
 
 
+
+; ------------------------------------------------------- spreading clients
+;
+; A client's first Initial goes to the worker its random connection ID's
+; first byte names (qs_steer), so a few connections over as many workers
+; land as the birthday problem says: of 64 over 64, a third of the workers
+; get none and some three or four, each of those then sharing its worker's
+; time (a connection's requests and answers are a ping-pong: its worker's
+; time is part of each round). A worker that holds one already, while
+; another holds none, answers a new client's Initial with a Retry whose
+; connection ID names that one (claimed for 50 ms, so that two workers do
+; not send theirs to the same): its next Initial goes there. A round trip
+; more, for those only; none once every worker has one.
+
+QS_CLAIM_US	:= 50000
+
+; this worker's QUIC connections into its stats page (qs_balance reads them).
+; Keeps all but rax, rcx.
+qs_count_publish:
+	mov	rax,[g_stats_tbl]
+	test	rax,rax
+	jz	.out
+	mov	ecx,[g_worker_id]
+	imul	rcx,rcx,STP_SIZE
+	add	rax,rcx
+	mov	ecx,[g_qc_count]
+	mov	[rax+STP_BASE+STP_QCONN],ecx
+	mov	dword [rax+STP_BASE+STP_ALIVE],1	; (before its first tick's publish)
+.out:
+	ret
+
+; a new client's Initial: eax = a worker that holds no connection, claimed
+; now, when this one holds some; -1 when it is to stay here. Keeps all but
+; rax, rcx.
+qs_balance:
+	push	r8
+	push	r9
+	push	r10
+	call	.find
+	pop	r10
+	pop	r9
+	pop	r8
+	ret
+.find:
+	mov	eax,-1
+	cmp	dword [g_qc_count],0
+	je	.out				; none here: here
+	cmp	dword [g_workers],1
+	jbe	.out
+	cmp	dword [g_plan_qlb_len],0	; (a load balancer's IDs: its choice)
+	jne	.out
+	mov	r8,[g_stats_tbl]
+	test	r8,r8
+	jz	.out
+	add	r8,STP_BASE
+	mov	ecx,[g_worker_id]
+.scan:
+	inc	ecx
+	cmp	ecx,[g_workers]
+	jb	@f
+	xor	ecx,ecx
+@@:
+	cmp	ecx,[g_worker_id]
+	je	.none				; all the way round: none free
+	imul	r9,rcx,STP_SIZE
+	add	r9,r8
+	cmp	dword [r9+STP_ALIVE],0
+	je	.scan
+	cmp	dword [r9+STP_QCONN],0
+	jne	.scan
+	mov	rax,[r9+STP_QCLAIM]
+	cmp	rax,[g_qnow]
+	ja	.scan				; another's client on its way there
+	mov	r10,[g_qnow]
+	add	r10,QS_CLAIM_US
+	lock cmpxchg [r9+STP_QCLAIM],r10
+	jne	.scan
+	mov	eax,ecx
+	ret
+.none:
+	mov	eax,-1
+.out:
+	ret
+
+; a client that comes with our Retry's token: this worker's claim, if one
+; was made for it, is over. Keeps all but rax, rcx.
+qs_unclaim:
+	mov	rax,[g_stats_tbl]
+	test	rax,rax
+	jz	.out
+	mov	ecx,[g_worker_id]
+	imul	rcx,rcx,STP_SIZE
+	add	rax,rcx
+	mov	qword [rax+STP_BASE+STP_QCLAIM],0
+.out:
+	ret

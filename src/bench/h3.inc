@@ -3,7 +3,8 @@
 ;
 ; The handshake is blocking, before the clock starts (as TLS's): an Initial
 ; with the ClientHello (of src/tls/client.inc), the server's flight from
-; CRYPTO frames, no certificate check, TLS_AES_128_GCM_SHA256 only, no Retry.
+; CRYPTO frames, no certificate check, TLS_AES_128_GCM_SHA256 only; a Retry
+; taken once (its ID and token, the hello again; its tag not checked).
 ; After it, what the client keeps is little. Stream data goes by offset:
 ; data past what was had is not held, its whole packet is dropped unacknowledged
 ; and the server sends it again. An ACK names one range, the last run of
@@ -58,6 +59,7 @@ bss
 	g_bq_keys	dd ?			; handshake keys in
 	g_bq_fin	dd ?			; our Finished sent
 	g_bq_flight	dd ?			; bytes of the server's flight, whole
+	g_bq_tokl	dd ?			; a Retry's token: its length, 0 none
 	align 8
 	g_bq_lg		rq 2			; largest received there
 	g_bq_next	dq ?			; bench_h3_sweep: next look
@@ -78,6 +80,7 @@ bss
 	g_bq_scr	rb 2048
 	g_bq_pl		rb 2048
 	g_bq_tx		rb 2048
+	g_bq_tok	rb 512
 	g_bq_rx		rb 65536
 end bss
 
@@ -909,8 +912,21 @@ bench_h3_long:
 	movsq
 	test	r8d,r8d
 	jnz	@f
-	mov	al,0				; no token
+	mov	eax,[g_bq_tokl]			; the Retry's token, or none
+	cmp	eax,63
+	jbe	.tok1
+	or	eax,0x4000
+	xchg	al,ah
+	stosw
+	jmp	.tok
+.tok1:
 	stosb
+.tok:
+	push	rsi
+	lea	rsi,[g_bq_tok]
+	mov	ecx,[g_bq_tokl]
+	rep	movsb
+	pop	rsi
 	lea	rax,[g_bq_tx]
 	mov	rcx,rdi
 	sub	rcx,rax
@@ -1164,6 +1180,44 @@ bench_h3_server_hello:
 bench_h3_hs_datagram:
 	push	r13
 	push	r15
+	jmp	.packet
+.retry:
+	; a Retry (RFC 9000 17.2.5), before anything else the server said, once:
+	; its Source Connection ID is the server's from now on, the Initial keys
+	; are of it, the hello goes again with its token (the rest of the
+	; datagram but the 16-byte integrity tag)
+	cmp	dword [g_bq_tokl],0
+	jne	.ok
+	cmp	dword [g_bq_have],0
+	jne	.ok
+	movzx	eax,byte [r12+5]
+	lea	rsi,[r12+6+rax]
+	movzx	ecx,byte [rsi]
+	cmp	ecx,20
+	ja	.ok
+	lea	rax,[rsi+1+rcx+16]
+	cmp	rax,r14
+	jae	.ok
+	mov	[rbx+BC_Q+BQ_DCIDL],ecx
+	inc	rsi
+	lea	rdi,[rbx+BC_Q+BQ_DCID]
+	rep	movsb
+	mov	rcx,r14
+	sub	rcx,16
+	sub	rcx,rsi
+	cmp	ecx,512
+	ja	.ok
+	mov	[g_bq_tokl],ecx
+	lea	rdi,[g_bq_tok]
+	rep	movsb
+	lea	rdi,[g_bq_ikc]
+	lea	rsi,[g_bq_iks]
+	lea	rdx,[rbx+BC_Q+BQ_DCID]
+	mov	ecx,[rbx+BC_Q+BQ_DCIDL]
+	mov	r8d,QUIC_V1
+	call	quic_initial
+	call	bench_h3_hello
+	jmp	.ok
 .packet:
 	cmp	r12,r14
 	jae	.ok
@@ -1176,9 +1230,11 @@ bench_h3_hs_datagram:
 	mov	ecx,eax
 	and	ecx,0x30
 	jz	.level
+	cmp	ecx,0x30
+	je	.retry
 	inc	r13d
 	cmp	ecx,0x20
-	jne	.ok				; (0-RTT, Retry: not for this client)
+	jne	.ok				; (0-RTT: not for this client)
 	cmp	dword [g_bq_keys],0
 	je	.ok
 .level:
@@ -1289,7 +1345,7 @@ bench_h3_connect:
 	mov	qword [rbx+BC_Q+BQ_CREDIT],BQ_WINDOW
 	mov	dword [rbx+BC_Q+BQ_DCIDL],8
 	lea	rdi,[g_bq_have]
-	mov	ecx,(g_bq_flight + 4 - g_bq_have) / 4
+	mov	ecx,(g_bq_tokl + 4 - g_bq_have) / 4
 	xor	eax,eax
 	rep	stosd
 	mov	qword [g_bq_lg],-1

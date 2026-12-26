@@ -88,7 +88,9 @@ STP_SACTIVE	:= STP_LACTIVE + MAX_LISTENERS * 4
 STP_ENGINE	:= STP_SACTIVE + MAX_SERVERS * 4
 STP_ALIVE	:= STP_ENGINE + 4
 STP_POOLS	:= (STP_ALIVE + 4 + 7) and not 7	; census.inc: CENSUS_N qwords
-STP_SIZE	:= (STP_POOLS + 8 * CENSUS_N + 4095) and not 4095
+STP_QCLAIM	:= STP_POOLS + 8 * CENSUS_N	; q: QUIC: µs until which another worker sent it a client (qs_balance)
+STP_QCONN	:= STP_QCLAIM + 8		; d: QUIC: its connections (g_qc_count, as it changes)
+STP_SIZE	:= (STP_QCONN + 4 + 4095) and not 4095
 
 ; The supervisor's own counters, at the start of the table, the workers'
 ; pages after them (STP_BASE): a thousand workers' pages are past what a
