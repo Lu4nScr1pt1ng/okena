@@ -28,7 +28,7 @@
 ; would look at (host, te, connection's...), a path with bytes outside
 ; printable ASCII, a route with anything but its handler.
 
-S2F_READY	:= 512				; H_H2F: its answer was made already (h2d_try)
+S2F_READY	:= 4096				; H_H2F (and H_H3F): its answer was made already (h2d_try, h3d_try)
 
 bss
 	g_h2d_rt	rb MAX_ROUTES		; a route: 0 not judged, 1 direct, 2 not
@@ -177,6 +177,8 @@ h2d_rt_judge:
 @@:
 	cmp	edx,RA_EFIRST			; (where its error pages would start: none
 	je	.next				; while RA_ECOUNT is 0)
+	cmp	edx,RA_FILES			; (files: judged below)
+	je	.next
 	cmp	dword [rsi+rdx],0
 	jne	.out
 .next:
@@ -186,6 +188,9 @@ h2d_rt_judge:
 	or	edi,[rsi+rdx]
 	jmp	.next
 .words:
+	mov	ecx,[rsi+RA_FILES]
+	test	ecx,ecx
+	jnz	.files
 	mov	rdx,[rsi+RA_MOD]		; a handler that said it may be (okena_direct)
 	mov	rsi,[mod_directs]
 .fn:
@@ -200,6 +205,21 @@ h2d_rt_judge:
 	test	edi,edi
 	jz	.out
 	mov	byte [g_h2d_rt+rax],3
+	jmp	.out
+.files:
+	; files and nothing else, from memory, not compressed here, no PHP: 4
+	; (h3d_try: over HTTP/3 only)
+	cmp	qword [rsi+RA_MOD],0
+	jne	.out
+	test	edi,edi
+	jnz	.out
+	dec	ecx
+	imul	rcx,rcx,FI_SIZE
+	cmp	dword [g_files+rcx+FI_PHP],0
+	jne	.out
+	cmp	qword [g_files+rcx+FI_MEM],0
+	je	.out
+	mov	byte [g_h2d_rt+rax],4
 .out:
 	pop	rdi
 	pop	rsi

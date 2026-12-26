@@ -524,7 +524,7 @@ mod_request:
 	test	dword [r15+H_H2F],S2F_READY	; an HTTP/2 stream whose answer was made
 	jz	.not_made			; already (h2d.inc)
 	sess_ptr
-	test	dword [rax+S_FLAGS],SF_H2S
+	test	dword [rax+S_FLAGS],SF_H2S or SF_H3S
 	jnz	h2d_take
 .not_made:
 	mov	rax,[g_mod_act]

@@ -29,6 +29,8 @@ QRX_BUDGET	:= 8				; recvmmsgs a turn of the loop, then the
 						; rest waits for the next (qs_resume)
 QRX_SZ		:= 65536			; (GRO: several datagrams of a flow at once)
 QTX_N		:= 128				; datagrams a sendmmsg sends
+QTX_EARLY	:= 44				; datagrams that go at once (one GSO message:
+						; 64 KiB of 1472-byte ones)
 QTX_SZ		:= 65536				; a datagram's room (a large path: loopback)
 QUIC_ACK_HOLD	:= 5000				; µs an ACK alone waits for an answer
 QUIC_DGRAM	:= 1350				; the largest datagram okena sends
@@ -1245,6 +1247,7 @@ qs_readable:
 	ja	.segment
 .whole:
 	call	qs_datagram
+	call	qs_flush
 	pop	r13
 	pop	rbx
 	inc	ebx
@@ -4141,6 +4144,10 @@ qc_send:
 	call	qc_build
 	test	eax,eax
 	jz	.next
+	cmp	dword [g_qtx_n],QTX_EARLY	; a whole message's worth built: it goes
+	jb	@f				; now, the receiver reads it while the
+	call	qtx_send			; rest is made (not all at the end)
+@@:
 	dec	r13d
 	jnz	.more
 	call	qc_dirty			; more to send: again on the next flush

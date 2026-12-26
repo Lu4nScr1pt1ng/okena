@@ -137,6 +137,13 @@ def main():
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
                     "-keyout", tmp / "o.key", "-out", tmp / "o.pem", "-subj", "/CN=other.example",
                     "-addext", "subjectAltName=DNS:other.example", "-days", "2"], check=True, capture_output=True)
+    site = tmp / "site"
+    (site / "f").mkdir(parents=True)               # (a route's files: by the whole path)
+    css = b"body { color: #123456 }\n" * 300
+    (site / "f" / "a.css").write_bytes(css)
+    (site / "f" / "a.css.br").write_bytes(b"\x8b" + os.urandom(900) + b"\x03")
+    os.utime(site / "f" / "a.css.br", (1700000000, 1700000000))
+    (site / "f" / "p.webp").write_bytes(os.urandom(70000))
     conf = tmp / "okena.conf"
     conf.write_text(f"""okena {{ drain delay=0s timeout=1s; workers 2; io_engine {ENGINE}; overload off }}
 http 127.0.0.1:{LST} {{
@@ -159,6 +166,11 @@ http 127.0.0.1:{TLS} {{
     route /e/* {{ handler echo }}
     route /n/* {{ handler echo; response header set x-n 1 }}
     route /raw {{ handler raw }}
+    route /jd {{ handler json }}
+    route /b {{ handler broken }}
+    route /w/* {{ handler wait }}
+    route /big {{ handler big }}
+    route /f/* {{ files {site} precompressed=br memory=1MiB }}
 }}
 http 127.0.0.1:{H2C} {{
     http2 on
@@ -417,6 +429,52 @@ http 127.0.0.1:{SLOW} {{
                            stdin=subprocess.DEVNULL)
         kv = dict(x.split("=", 1) for x in q.stdout.split() if "=" in x)
         check("HTTP/3", kv.get("ok", "0") != "0" and kv.get("errors") == "0", q.stdout[:120])
+        # HTTP/3, okena_direct handlers and files from memory (h3d.inc)
+        def h3(path, *extra, host="localhost"):
+            q = subprocess.run(["curl", "-q", "-sk", "--http3-only", "-D", "-", "-o", str(tmp / "h3.out"), *extra,
+                                "--connect-to", f"{host}:{TLS}:127.0.0.1:{TLS}", f"https://{host}:{TLS}{path}"],
+                               capture_output=True, text=True, timeout=10)
+            lines = q.stdout.replace("\r", "").split("\n")
+            st = int(lines[0].split()[1]) if lines and len(lines[0].split()) > 1 else 0
+            hd = dict((k.lower(), v.strip()) for k, _, v in (x.partition(":") for x in lines[1:] if ":" in x))
+            return st, hd, (tmp / "h3.out").read_bytes() if (tmp / "h3.out").exists() else b""
+        st, hd, b = h3("/e/x?n=1")
+        check("h3 direct: a handler's answer, its type and date", st == 200 and b == b"GET /e/x?n=1|||hello"
+              and hd.get("content-type") == "text/plain; charset=utf-8" and hd.get("date", "").endswith(" GMT"), (st, hd, b))
+        r = [h3(p) for p in ("/jd", "/b", "/w/30", "/raw", "/big")]
+        check("  a line of its own (the exchange given its answer): 201 and X-Module",
+              r[0][0] == 201 and r[0][1].get("x-module") == "json" and r[0][2] == b'{"ok":true}', r[0])
+        check("  a status that is none: 500", r[1][0] == 500, r[1][:2])
+        check("  held: answered after its time", r[2][0] == 200 and r[2][2] == b"waited 30", r[2])
+        check("  no body: 200, empty, content-length 0", r[3][0] == 200 and r[3][2] == b""
+              and r[3][1].get("content-length") == "0", r[3][:2])
+        check("  past 16 KB (the exchange's): 18 KB whole", r[4][0] == 200
+              and r[4][2] == bytes(i * 7 % 251 for i in range(18000)), (r[4][0], len(r[4][2])))
+        codes = [h3("/e/h3", host="localhost")[0], h3("/e/h3", "-H", "Host: other.example")[0],
+                 h3("/e/h3", host="other.example")[0]]
+        check("  :authority the certificate does not name: 421, as the exchange's", codes == [200, 421, 200], codes)
+        ae = ("-H", "Accept-Encoding: br;q=1, gzip;q=0.8")
+        keys = ("etag", "last-modified", "accept-ranges", "vary", "content-encoding", "content-type", "content-length")
+        a1 = h3("/f/a.css", *ae)                     # the store fills
+        a2 = h3("/f/a.css", *ae)                     # from it: direct
+        q = subprocess.run(["curl", "-q", "-sk", "--http2", "-D", "-", "-o", "/dev/null", *ae,
+                            f"https://localhost:{TLS}/f/a.css"], capture_output=True, text=True)
+        h2h = dict((k.lower(), v.strip()) for k, _, v in (x.partition(":") for x in q.stdout.replace("\r", "").split("\n")[1:] if ":" in x))
+        brb = (site / "f" / "a.css.br").read_bytes()
+        check("  files from memory: the .br variant, its head as HTTP/2's",
+              a1[0] == a2[0] == 200 and a1[2] == a2[2] == brb and a2[1].get("content-encoding") == "br"
+              and all(a2[1].get(k) == h2h.get(k) for k in keys) and all(a1[1].get(k) == a2[1].get(k) for k in keys),
+              (a1[:2], a2[:2], h2h))
+        p1 = h3("/f/p.webp", *ae)
+        p2 = h3("/f/p.webp", *ae)
+        check("  a 70 KB file, past the ring's first room, whole", p1[0] == p2[0] == 200
+              and p1[2] == p2[2] == (site / "f" / "p.webp").read_bytes() and "content-encoding" not in p2[1], (p1[0], len(p2[2])))
+        n1 = h3("/f/a.css", *ae, "-H", f"If-None-Match: {a2[1].get('etag')}")
+        g1 = h3("/f/a.css", "-H", "Range: bytes=0-3")      # (identity: a compressed variant is sent whole)
+        hh = h3("/f/a.css", *ae, "-I")
+        check("  a condition (304), a range (206) and HEAD: the exchange's",
+              n1[0] == 304 and g1[0] == 206 and g1[2] == css[:4] and hh[0] == 200
+              and hh[1].get("content-length") == str(len(brb)), (n1[:2], g1[:2], hh[:2]))
         # HTTP/2 in the clear, okena_direct handlers (h2d.inc)
         r = h2c([f"/e/x?n={i}" for i in range(60)])
         check("h2c direct: 60 GETs at once, each its own answer",

@@ -4168,6 +4168,16 @@ h3_request_new:
 	mov	rax,[rsp+H3N_CLEN]
 	mov	[r13+Q_CLEN],rax
 	cmp	dword [rsp+H3N_TM],0
+	jne	@f
+	call	h3d_try				; answered from its fields (h3d.inc)?
+	jc	.head_new
+	mov	dword [g_h3q_staged],0
+	qc_regs
+	call	h3d_soon
+	clc
+	jmp	.out
+@@:
+	cmp	dword [rsp+H3N_TM],0
 	je	.head_new
 	call	qe_ptr				; H3Q's head
 	lea	rsi,[rax+QM_H3Q-QE_OFF+H3Q_TEXT]
@@ -4673,6 +4683,8 @@ h3s_push:
 	jmp	.more
 .sent:
 	and	dword [r12+H_H3F],not H3F_SENDING
+	test	dword [r12+H_H3F],H3F_DIRECT	; answered by h3d_try: no exchange to
+	jnz	.direct_end			; hear it, its end is here
 	xor	eax,eax
 	mov	edx,2
 	xor	ecx,ecx
@@ -4688,6 +4700,9 @@ h3s_push:
 	pop	r12
 	pop	rbx
 	ret
+.direct_end:
+	call	h3s_finish
+	jmp	.out
 
 ; rsi = bytes, ecx = length (room checked): at the ring's end (r13). From
 ; the memory store: not copied, the ring's external bytes (TX_X*) grow
