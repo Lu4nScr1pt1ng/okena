@@ -220,7 +220,7 @@ hms_serve:
 	add	rsi,rax
 	add	[g_hmn_off+rdx*4],ecx
 	sub	[g_hmn_len+rdx*4],ecx
-	rep	movsb
+	call	copy_small			; (a head: tens of bytes)
 	cmp	dword [g_hmn_len+rdx*4],0
 	jne	.deliver
 	mov	eax,[g_hmn_next+rdx*4]		; read whole: off the list, back to the ring

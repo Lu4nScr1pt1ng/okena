@@ -639,6 +639,27 @@ ring_reap:
 	and	edx,[g_cq_mask]
 	shl	edx,4
 	add	rdx,[g_cqes]
+	push	rdx				; the bytes of the third one after it,
+	mov	rdx,[g_cq_tail_ptr]		; when they came in a small provided
+	mov	edx,[rdx]			; buffer (at its start): their line on its
+	sub	edx,ecx				; way well before they are read
+	cmp	edx,3
+	pop	rdx
+	jbe	.data_pf
+	add	ecx,2
+	and	ecx,[g_cq_mask]
+	shl	ecx,4
+	add	rcx,[g_cqes]
+	mov	ecx,[rcx+CQE_FLAGS]
+	test	ecx,IORING_CQE_F_BUFFER
+	jz	.data_pf
+	shr	ecx,IORING_CQE_BUFFER_SHIFT
+	cmp	ecx,BUF_MAX
+	jae	.data_pf
+	shl	rcx,BUF_SHIFT
+	add	rcx,[g_buf_base]
+	prefetcht0 [rcx]
+.data_pf:
 	mov	rdx,[rdx+CQE_USER_DATA]
 	mov	rax,rdx
 	shr	rax,56
@@ -660,6 +681,7 @@ ring_reap:
 	prefetcht0 [rax+64]
 	prefetcht0 [rax+128]			; (H_READY, H_LT0)
 	prefetcht0 [rax+320]			; (H_BUF)
+	prefetcht0 [rax+384]			; (H_UTLS, H_TXP)
 @@:
 	mov	rax,rbx
 	shr	rax,56
