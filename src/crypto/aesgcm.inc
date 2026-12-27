@@ -326,8 +326,8 @@ gcm_ghash:
 ; rdi = ctx, r8 = buffer, r9 = length, r10d = first counter (big-endian
 ; counter value), xmm11 = the IV in the first 12 bytes: the buffer XORed
 ; with E(K, IV | counter++), the input read g_gcm_sd bytes from where it is
-; written (0: in place) up to g_gcm_lim (a multiple of 128 bytes from the
-; start), in place after it. Clobbers xmm0-xmm9, rax, rcx, r8, r9.
+; written (0: in place) from g_gcm_from up to g_gcm_lim (both a multiple of
+; 128 bytes from the start), in place before and after. Clobbers xmm0-xmm9, rax, rcx, r8, r9.
 gcm_ctr:
 	push	r11
 	sub	rsp,16
@@ -337,9 +337,12 @@ gcm_ctr:
 .eight:
 	cmp	r9,128
 	jb	.block
-	cmp	r8,[g_gcm_lim]
+	xor	r11d,r11d			; in place before g_gcm_from and from
+	cmp	r8,[g_gcm_lim]			; g_gcm_lim on; read g_gcm_sd away
+	jae	@f				; between them
+	cmp	r8,[g_gcm_from]
 	jb	@f
-	xor	r11d,r11d
+	mov	r11,[g_gcm_sd]
 @@:
 	repeat 8, i:0
 		movdqa	xmm#i,xmm11
@@ -387,9 +390,12 @@ gcm_ctr:
 	; VAES: the eight blocks as four pairs, one ymm each
 	cmp	r9,128
 	jb	.wide_done
-	cmp	r8,[g_gcm_lim]
+	xor	r11d,r11d			; in place before g_gcm_from and from
+	cmp	r8,[g_gcm_lim]			; g_gcm_lim on; read g_gcm_sd away
+	jae	@f				; between them
+	cmp	r8,[g_gcm_from]
 	jb	@f
-	xor	r11d,r11d
+	mov	r11,[g_gcm_sd]
 @@:
 	repeat 4, j:2
 		lea	eax,[r10+2*(j-2)]
@@ -562,9 +568,12 @@ gcm_ctr_stitch:
 	end repeat
 	xor	ecx,ecx				; 0: the first 128, nothing to hash yet
 .chunk:
-	cmp	r8,[g_gcm_lim]
+	xor	r11d,r11d			; in place before g_gcm_from and from
+	cmp	r8,[g_gcm_lim]			; g_gcm_lim on; read g_gcm_sd away
+	jae	@f				; between them
+	cmp	r8,[g_gcm_from]
 	jb	@f
-	xor	r11d,r11d
+	mov	r11,[g_gcm_sd]
 @@:
 	vmovdqu	xmm8,xword [g_gcm_ctr]
 	repeat 8, i:0

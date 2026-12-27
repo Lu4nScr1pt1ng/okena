@@ -2688,7 +2688,21 @@ tls_seal:
 ; last len mod 128 bytes, copied with the type after them; else it is copied
 ; whole first. Nothing is written where the plaintext is. eax = the record's
 ; length.
+;
+; With g_txh_len set (fm_head_body, for this one record): the plaintext is a
+; head (g_txh_ptr, g_txh_len bytes) and then what r8 holds from that offset
+; on (r8 below it is not read). The head and the bytes up to the next 128
+; after it go in place; the rest is sealed from r8 as above.
+bss
+	align 8
+	g_txh_ptr	dq ?		; a head before the bytes
+	g_txh_len	dd ?		; its length (0: none), for one record
+end bss
 tls_seal_from:
+	mov	eax,[g_txh_len]
+	test	eax,eax
+	jnz	.head
+.from:
 	test	dword [rdi+TS_FLAGS],TF_T12
 	jnz	.copy
 	cmp	dword [rdi+TS_TX_GCM+AEAD_TYPE],AEAD_CHACHA
@@ -2740,6 +2754,7 @@ tls_seal_from:
 	lea	r9d,[r13+1]
 	call	aead_seal
 	mov	qword [g_gcm_sd],0
+	mov	qword [g_gcm_from],0
 	lea	eax,[r13+22]
 	add	rsp,24
 	pop	r14
@@ -2756,6 +2771,53 @@ tls_seal_from:
 	mov	rsi,r8
 	mov	ecx,edx
 	call	copy_rep
+	pop	rcx
+	pop	rdx
+	pop	rsi
+	pop	rdi
+	jmp	tls_seal
+.head:
+	mov	dword [g_txh_len],0
+	push	rdi
+	push	rsi
+	push	rdx
+	push	rcx
+	push	r8
+	lea	rdi,[rsi+5]			; the head, in place
+	mov	rsi,[g_txh_ptr]
+	mov	ecx,eax
+	call	copy_rep
+	mov	rcx,[rsp+32]			; (TLS 1.2, ChaCha20: as .copy)
+	test	dword [rcx+TS_FLAGS],TF_T12
+	jnz	.head_all
+	cmp	dword [rcx+TS_TX_GCM+AEAD_TYPE],AEAD_CHACHA
+	je	.head_all
+	mov	rcx,[rsp+16]			; (the length)
+	mov	r9d,ecx
+	and	r9d,-128			; where the tail starts
+	lea	r10d,[rax+127]
+	and	r10d,-128			; the first 128 after the head
+	cmp	r10d,r9d
+	jae	.head_all			; (none whole between: all in place)
+	mov	ecx,r10d			; the bytes up to it, in place
+	sub	ecx,eax
+	lea	rsi,[r8+rax]
+	call	copy_rep
+	mov	rax,[rsp+24]			; then from r8
+	lea	rax,[rax+5+r10]
+	mov	[g_gcm_from],rax
+	pop	r8
+	pop	rcx
+	pop	rdx
+	pop	rsi
+	pop	rdi
+	jmp	.from
+.head_all:
+	mov	ecx,[rsp+16]			; the rest, in place, and sealed there
+	sub	ecx,eax
+	lea	rsi,[r8+rax]
+	call	copy_rep
+	pop	r8
 	pop	rcx
 	pop	rdx
 	pop	rsi
