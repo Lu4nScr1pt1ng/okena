@@ -247,7 +247,16 @@ pin_after_wait:
 	jb	.out
 	; no pause for PIN_BUSY_US: running, or waiting for a CPU on a busy host
 	; (then the events pile up and every wait returns at once)? The CPU it
-	; used over the next spell decides.
+	; used over the next spell decides: read at its start and at its end
+	; only (CLOCK_PROCESS_CPUTIME_ID is a system call; every wait of a
+	; spell asking it doubled a busy worker's calls)
+	cmp	qword [g_busy_cpu],0
+	je	@f
+	mov	rax,r8
+	sub	rax,[g_busy_tsc]
+	cmp	rax,rcx
+	jb	.out				; (not a whole spell yet)
+@@:
 	push	rsi
 	push	rdi
 	push	r9
