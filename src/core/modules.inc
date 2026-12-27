@@ -793,7 +793,16 @@ mod_unchunk:
 	mov	rdi,r14				; (never past where it is read)
 	mov	rsi,r8
 	mov	ecx,r9d
+	lea	rax,[rdi+rcx]			; (apart from where it is read: a short
+	cmp	rax,rsi				; copy, not rep movsb's start-up; over
+	ja	.unchunk_rep			; it, as before)
+	cmp	ecx,256
+	ja	.unchunk_rep
+	call	copy_small
+	jmp	.unchunk_done
+.unchunk_rep:
 	rep	movsb
+.unchunk_done:
 	mov	r14,rdi
 	jmp	.step
 .not_data:

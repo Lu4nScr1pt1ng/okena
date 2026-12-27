@@ -31,8 +31,8 @@ h_recv:
 	jmp	h_recv_raw
 ; the upstream side: a socket, or a stream on an HTTP/2 connection
 h_recv_up:
-	xor	eax,eax				; an answer's first read (g_up_first),
-	xchg	eax,[g_up_first]		; taken here whatever reads it
+	mov	eax,[g_up_first]		; an answer's first read (g_up_first),
+	mov	dword [g_up_first],0		; taken here whatever reads it
 	mov	[g_up_cur],eax
 	test	byte [g_ad_rep+rbx],ADREP_P
 	jnz	addon_replay
@@ -1484,8 +1484,8 @@ hep_queue:
 	sess_ptr
 	mov	eax,[rax+S_GEN]
 	mov	[r15+H_RGEN],eax
-	xor	r9d,r9d
-	xchg	r9d,[g_hq_later]		; for the next turn (hep_later)
+	mov	r9d,[g_hq_later]		; for the next turn (hep_later); one
+	mov	dword [g_hq_later],0		; thread: no locked exchange
 	test	r8d,r8d
 	jnz	.queued
 	mov	dword [r15+H_RNEXT],NIL

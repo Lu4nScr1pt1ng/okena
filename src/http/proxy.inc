@@ -1401,10 +1401,10 @@ http_request:
 	test	eax,HMF_CHUNKED
 	jz	.length
 	mov	dword [r15+H_BODY],BK_CHUNKED
-	lea	rdi,[r15+H_CK]
-	xor	eax,eax
-	mov	ecx,CK_SIZE
-	rep	stosb
+	vpxor	xmm15,xmm15,xmm15		; the decoder zeroed: two stores, not a
+	vmovdqu	[r15+H_CK],xmm15		; rep stosb's start-up
+	vmovdqu	[r15+H_CK+16],xmm15
+	assert CK_SIZE = 32
 	; chunked: H_REMAIN is what the body may still bring (body_size, set
 	; once the route is known)
 	mov	rax,0x7FFFFFFFFFFFFFFF
