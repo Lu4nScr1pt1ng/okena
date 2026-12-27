@@ -89,6 +89,11 @@ chunk_step:
 	mov	eax,[rdi+CK_STATE]
 	cmp	eax,CKS_DATA
 	je	.data
+	test	eax,eax				; (CKS_SIZE)
+	jz	.fast_size
+	cmp	eax,CKS_DATA_CR
+	je	.fast_crlf
+.slow:
 	movzx	r10d,byte [rsi+rcx]
 	inc	ecx
 	cmp	eax,CKS_SIZE
@@ -264,6 +269,95 @@ chunk_step:
 @@:
 	mov	eax,CK_DATAOUT
 	ret
+	; The usual shapes read whole: a size line "HEX CRLF" (up to 15 digits,
+	; no extension), the CRLF after a chunk's data, the last chunk with no
+	; trailer ("0 CRLF CRLF"). Anything else (or a line not all here yet)
+	; goes byte by byte from where it stands, the state untouched.
+.fast_crlf:
+	lea	eax,[rcx+1]
+	cmp	eax,edx
+	jae	.fast_no
+	cmp	word [rsi+rcx],0x0A0D
+	jne	.fast_no
+	add	ecx,2
+	mov	dword [rdi+CK_STATE],CKS_SIZE
+	jmp	.next
+.fast_no:
+	mov	eax,[rdi+CK_STATE]
+	jmp	.slow
+.fast_size:
+	push	r8
+	push	r9
+	mov	r8d,ecx				; the digits
+	xor	r11d,r11d			; the size
+.fs_digit:
+	cmp	r8d,edx
+	jae	.fs_slow
+	movzx	r10d,byte [rsi+r8]
+	lea	r9d,[r10-'0']
+	cmp	r9d,9
+	jbe	@f
+	or	r10d,0x20
+	lea	r9d,[r10-'a'+10]
+	cmp	r10d,'a'
+	jb	.fs_end
+	cmp	r10d,'f'
+	ja	.fs_end
+@@:
+	shl	r11,4
+	or	r11,r9
+	inc	r8d
+	mov	r9d,r8d
+	sub	r9d,ecx
+	cmp	r9d,15
+	jbe	.fs_digit
+	jmp	.fs_slow			; (past 15 digits: refused there)
+.fs_end:
+	cmp	r8d,ecx
+	je	.fs_slow			; (no digit)
+	lea	r9d,[r8+1]
+	cmp	r9d,edx
+	jae	.fs_slow
+	cmp	word [rsi+r8],0x0A0D
+	jne	.fs_slow			; (an extension, a bad byte: there)
+	test	r11,r11
+	jz	.fs_last
+	cmp	byte [g_ck_req],0		; (as .size_lf: a request's tiny chunks
+	je	@f				; counted)
+	cmp	r11,CK_TINY
+	jae	@f
+	cmp	dword [rdi+CK_TLEN],CK_TINY_MAX
+	jae	.fs_slow			; (the one past it: refused there)
+	inc	dword [rdi+CK_TLEN]
+@@:
+	mov	[rdi+CK_REMAIN],r11
+	mov	r9d,r8d
+	sub	r9d,ecx
+	mov	[rdi+CK_DIGITS],r9d
+	mov	dword [rdi+CK_STATE],CKS_DATA
+	lea	ecx,[r8+2]
+	pop	r9
+	pop	r8
+	jmp	.next
+.fs_last:
+	lea	r9d,[r8+3]			; "0 CRLF" and the final CRLF at once
+	cmp	r9d,edx
+	jae	.fs_slow
+	cmp	word [rsi+r8+2],0x0A0D
+	jne	.fs_slow			; (trailers: there)
+	mov	qword [rdi+CK_REMAIN],0
+	mov	dword [rdi+CK_TLEN],0
+	mov	dword [rdi+CK_EXTRA],0
+	mov	dword [rdi+CK_STATE],CKS_DONE
+	lea	ecx,[r8+4]
+	pop	r9
+	pop	r8
+	jmp	.end
+.fs_slow:
+	pop	r9
+	pop	r8
+	xor	eax,eax				; (CKS_SIZE)
+	jmp	.slow
 .data_cr:
 	cmp	r10d,13
 	jne	.error
