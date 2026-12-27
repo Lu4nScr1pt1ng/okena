@@ -336,6 +336,137 @@ ws_frames:
 	sub	ecx,eax
 	jz	.done
 	lea	rsi,[r12+HB_IN+rax]		; a message, its frames whole?
+	; The usual message, read at once: one frame, FIN, text or binary, no
+	; RSV, masked, under 126 bytes, all here. Unmasked in ymm registers
+	; straight to where its echo goes (OUT, after a 2-byte head), checked
+	; ASCII there for text (anything else: ws_scan and ws_message), no
+	; stores of the tail in pieces read back at once. The module's function
+	; then as ws_message calls it.
+	cmp	ecx,6
+	jb	.scan
+	movzx	edx,word [rsi]
+	cmp	dl,0x81
+	je	@f
+	cmp	dl,0x82
+	jne	.scan
+@@:
+	test	dh,0x80
+	jz	.scan				; (unmasked: refused there)
+	mov	r9d,edx
+	shr	r9d,8
+	and	r9d,0x7F
+	cmp	r9d,126
+	jae	.scan
+	lea	r14d,[r9+6]			; the frame's bytes
+	cmp	r14d,ecx
+	ja	.scan
+	mov	rax,r13				; room: the frame, the head, the stores'
+	sub	rax,r12				; overrun
+	sub	rax,HB_OUT
+	add	rax,r14
+	add	rax,48
+	cmp	rax,WS_OUT_CAP
+	ja	.scan
+	vpbroadcastd ymm1,[rsi+2]
+	lea	rdi,[r13+2]
+	xor	r10d,r10d			; non-ASCII bytes seen (bits)
+	xor	ecx,ecx
+.fu_chunk:
+	cmp	ecx,r9d
+	jae	.fu_done
+	vpxor	ymm0,ymm1,[rsi+rcx+6]
+	vmovdqu	[rdi+rcx],ymm0
+	vpmovmskb eax,ymm0
+	mov	r11d,r9d
+	sub	r11d,ecx			; the bytes of this chunk that are its
+	cmp	r11d,32
+	jae	@f
+	bzhi	eax,eax,r11d
+@@:
+	or	r10d,eax
+	add	ecx,32
+	jmp	.fu_chunk
+.fu_done:
+	vzeroupper
+	and	edx,15
+	cmp	edx,1
+	jne	@f
+	test	r10d,r10d
+	jnz	.scan				; (text past ASCII: the whole UTF-8 check)
+@@:
+	hms_rec	r8				; (as hms_ws_seen for such a frame)
+	test	byte [r8+HMS_FL],HMF_ONE
+	jnz	@f
+	or	byte [r8+HMS_FL],HMF_OK
+@@:
+	mov	r8d,edx				; 1 text, 2 binary
+	mov	rdx,rdi				; the message
+	mov	ecx,r9d
+	add	rdi,r9				; an answer goes after it
+	lea	rsi,[r12+HB_OUT+WS_OUT_CAP]
+	sub	rsi,rdi
+	call	qword [r15+H_WSFN]		; (keeps rbx, rbp, r12-r15)
+	test	eax,eax
+	jz	.fu_next			; nothing to answer
+	cmp	eax,2
+	ja	.fu_1011
+	mov	edx,edx
+	lea	rdi,[r13+2]
+	test	rcx,rcx
+	jnz	@f
+	lea	rcx,[rdi+r14-6]			; (written where it was told)
+@@:
+	lea	r8,[r12+HB_OUT+WS_OUT_CAP]
+	sub	r8,r13
+	sub	r8,4
+	cmp	rdx,r8
+	ja	.fu_1011			; (more than the room)
+	or	al,0x80
+	mov	[r13],al
+	cmp	edx,126
+	jb	@f
+	mov	byte [r13+1],126
+	mov	eax,edx
+	xchg	al,ah
+	mov	[r13+2],ax
+	add	rdi,2
+	jmp	.fu_move
+@@:
+	mov	[r13+1],dl
+	cmp	rcx,rdi
+	je	.fu_placed			; (the message itself: the echo)
+.fu_move:
+	mov	rsi,rcx				; its bytes to after the head: forwards
+	mov	ecx,edx				; unless they lie just below and over
+	cmp	rsi,rdi
+	jae	.fu_fwd
+	lea	rax,[rsi+rcx]
+	cmp	rax,rdi
+	jbe	.fu_fwd
+	lea	rsi,[rsi+rcx-1]			; backwards
+	lea	rdi,[rdi+rcx-1]
+	std
+	rep	movsb
+	cld
+	jmp	.fu_placed
+.fu_fwd:
+	rep	movsb
+.fu_placed:
+	lea	r13,[r13+2+rdx]
+	cmp	edx,126
+	jb	.fu_next
+	add	r13,2
+.fu_next:
+	add	[r15+H_INOFF],r14d
+	jmp	.next
+.fu_1011:
+	mov	dword [g_ws_close],1011
+	jmp	.close_now
+.scan:
+	mov	eax,[r15+H_INOFF]
+	mov	ecx,[r15+H_INLEN]
+	sub	ecx,eax
+	lea	rsi,[r12+HB_IN+rax]
 	call	ws_scan				; eax = its bytes (0 not all here), edx = flags
 	test	eax,eax
 	jz	.partial
