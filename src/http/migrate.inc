@@ -36,6 +36,11 @@ CONS_LOW	:= 100		; percent of a CPU, all workers summed: below, fewer may work
 CONS_HIGH	:= 150		; and past this, all of them (between: as they are; at
 				; 125,000 requests a second on 8 workers, 1.3 CPUs, four
 				; working ran one at 82%: its tail, 55 us to 353 us)
+CONS_MANY	:= 16384	; sessions, all workers summed: past this, all of them work
+				; (a light load on many held connections: parked ones
+				; went on taking their accept queue's share and handing
+				; each one over, mid-window, and the first few ended
+				; with three times the others' connections for good)
 CONS_HOT	:= 75		; one worker past this percent of a CPU: all of them work
 CONS_QUOTA	:= 64		; connections a parked worker hands over a tick, at most
 				; (load that comes all at once unparks it first)
@@ -586,6 +591,8 @@ cons_tick:
 	cmp	r10d,2
 	jb	.all
 	mov	r11d,[g_mig_n]			; busy: all of them
+	cmp	r9d,CONS_MANY			; (many held: all of them too)
+	jae	.want
 	cmp	r8d,CONS_HIGH
 	jae	.want
 	cmp	edi,CONS_HOT			; (one of them hot: the same)
