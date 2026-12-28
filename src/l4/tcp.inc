@@ -1480,6 +1480,8 @@ on_accept_a:
 	imul	rcx,r12,AC_SIZE
 	mov	r13d,[g_acc+rcx+AC_SID]
 	and	r13d,SID_LISTENER		; listener
+	call	acc_hand			; (to a worker with fewer: migrate.inc)
+	jc	acc_adopt.out
 ; r14 = a client's normal descriptor, r13d = its listener, its address in
 ; g_acc_addr: a session for it (a new connection, or one another worker
 ; handed over, migrate.inc)

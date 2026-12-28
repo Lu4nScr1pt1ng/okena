@@ -334,8 +334,11 @@ mig_taken:
 	imul	rax,r13,LS_SIZE
 	cmp	dword [g_listeners+rax+LS_KIND],LK_HTTP
 	jne	.drop
+	cmp	dword [g_mig_rpl+12],MIG_FRESH	; (just accepted: nothing of TLS yet)
+	je	@f
 	cmp	dword [g_listeners+rax+LS_TLS],0
 	jne	.drop
+@@:
 	lea	rsi,[g_mig_rpl+16]
 	lea	rdi,[g_acc_addr]
 	mov	ecx,28
@@ -348,6 +351,126 @@ mig_taken:
 	syscall
 .bad:
 	stc
+	ret
+
+; on_accept_a, a connection just accepted (r14 = its descriptor, r13d = its
+; listener, its client in g_acc_addr), nothing of it read yet: handed at once
+; to another worker that holds fewer sessions, the better of two (one other
+; at random against this one, each saying its count in its heartbeat line
+; at its accepts). With a listening socket a worker (accept_queue worker)
+; the kernel spreads connections at random: 4096 long-lived ones on 64
+; workers left some with 85 and others with 45, and those idled while the
+; first were full (60 of 64 CPUs busy); new short ones the same, all the
+; time. One taken in so is never handed on again (on_mig adopts it), so
+; nothing goes round. CF when it went (its descriptor closed here); NC
+; keeps r13, r14 and g_acc_addr. Clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
+MIG_FRESH	:= 1		; the datagram's d at +12: a connection just accepted
+HB_PEND_OFF	:= 36		; d: connections handed to this worker, not yet taken in
+				; (others add one as they send, it takes one off as it
+				; adopts: its own count, HB_LOAD_OFF, does not have them)
+ACC_HAND_SLACK	:= 2		; sessions over the other's, and a sixty-fourth, before one goes
+acc_hand:
+	cmp	dword [g_plan_accq],1		; (a shared queue: acc_rest balances)
+	jne	.keep
+	cmp	dword [g_mig_n],2
+	jb	.keep
+	cmp	dword [g_draining],0
+	jne	.keep
+	cmp	dword [g_cons_parked],0		; (parked: consolidate hands them on)
+	jne	.keep
+	mov	rsi,[g_hb]
+	test	rsi,rsi
+	jz	.keep
+	imul	rax,r13,LS_SIZE
+	cmp	dword [g_listeners+rax+LS_KIND],LK_HTTP
+	jne	.keep
+	mov	ecx,[g_hb_slot]			; this one's count, said, and with what
+	mov	r8d,[g_active]			; is on its way to it
+	mov	[rsi+rcx+HB_LOAD_OFF],r8d
+	mov	eax,[rsi+rcx+HB_PEND_OFF]
+	test	eax,eax
+	js	@f				; (a respawn's: none)
+	add	r8d,eax
+@@:
+	call	rand64				; another, at random
+	shr	rax,32
+	mov	ecx,[g_mig_n]
+	dec	ecx
+	imul	rax,rcx
+	shr	rax,32
+	cmp	eax,[g_worker_id]
+	jb	@f
+	inc	eax				; (not this one)
+@@:
+	mov	r9d,eax				; its index
+	mov	eax,[g_gen]
+	and	eax,1
+	imul	eax,eax,MAX_WORKERS
+	add	eax,r9d
+	shl	rax,6
+	lea	r10,[rsi+rax]			; its line
+	cmp	dword [r10+HB_READY_OFF],0
+	je	.keep
+	cmp	r9d,[g_cons_a]			; (parked there: it takes none)
+	jae	.keep
+	mov	eax,[r10+HB_PEND_OFF]
+	test	eax,eax
+	jns	@f
+	xor	eax,eax
+@@:
+	add	eax,[r10+HB_LOAD_OFF]
+	add	eax,ACC_HAND_SLACK
+	mov	ecx,r8d
+	shr	ecx,6
+	add	eax,ecx
+	cmp	r8d,eax
+	jbe	.keep				; (as light as that one, or nearly)
+	; the datagram: who it is, and its socket
+	mov	dword [g_mig_spl],MIG_MAGIC
+	mov	eax,[g_gen]
+	mov	dword [g_mig_spl+4],eax
+	mov	dword [g_mig_spl+8],r13d
+	mov	dword [g_mig_spl+12],MIG_FRESH
+	lea	rdi,[g_mig_spl+16]
+	lea	rsi,[g_acc_addr]
+	mov	ecx,28
+	rep	movsb
+	lea	rax,[g_mig_spl]
+	mov	qword [g_mig_siov],rax
+	mov	qword [g_mig_siov+8],MIG_PL
+	xor	eax,eax
+	mov	qword [g_mig_smsg],rax
+	mov	qword [g_mig_smsg+8],rax
+	lea	rcx,[g_mig_siov]
+	mov	qword [g_mig_smsg+16],rcx
+	mov	qword [g_mig_smsg+24],1
+	lea	rcx,[g_mig_sctl]
+	mov	qword [g_mig_smsg+32],rcx
+	mov	qword [g_mig_smsg+40],24
+	mov	qword [g_mig_smsg+48],rax
+	mov	qword [g_mig_sctl],20		; cmsg_len
+	mov	dword [g_mig_sctl+8],SOL_SOCKET
+	mov	dword [g_mig_sctl+12],SCM_RIGHTS_
+	mov	dword [g_mig_sctl+16],r14d
+	mov	dword [g_mig_sctl+20],0
+	mov	edi,[g_mig_fd+r9*8]
+	lea	rsi,[g_mig_smsg]
+	mov	edx,MSG_DONTWAIT or MIG_NOSIGNAL
+	mov	eax,SYS_sendmsg_
+	syscall
+	test	rax,rax
+	js	.keep				; (its queue full: kept here)
+	inc	qword [g_mig_out]
+	lock inc dword [r10+HB_PEND_OFF]	; (on its way there, said at once)
+	call	ring_get_sqe			; ours closed: the socket lives on there
+	mov	byte [rax+SQE_OPCODE],IORING_OP_CLOSE
+	mov	[rax+SQE_FD],r14d
+	mov	rcx,OP_IGNORE shl 56
+	mov	[rax+SQE_USER_DATA],rcx
+	stc
+	ret
+.keep:
+	clc
 	ret
 
 ; Its completion: r14 = bytes or -errno.
@@ -365,6 +488,13 @@ on_mig:
 	call	mig_arm				; (the next one, before this one goes on)
 @@:
 	inc	qword [g_mig_in]
+	cmp	dword [g_mig_rpl+12],MIG_FRESH	; (just accepted there: counted here
+	jne	@f				; only, and no longer on its way)
+	mov	rax,[g_hb]
+	mov	ecx,[g_hb_slot]
+	lock dec dword [rax+rcx+HB_PEND_OFF]
+	jmp	acc_adopt
+@@:
 	dec	qword [g_st_l_accepted+r13*8]	; (accepted by the other worker: once)
 	jmp	acc_adopt
 .again:
