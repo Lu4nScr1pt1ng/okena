@@ -50,6 +50,11 @@ explain_print:
 	out_lit 'auto'
 	jmp	.busy_done
 @@:
+	cmp	rax,BP_SATURATED
+	jne	@f
+	out_lit 'saturated'
+	jmp	.busy_done
+@@:
 	cmp	rax,-1
 	jne	@f
 	xor	eax,eax

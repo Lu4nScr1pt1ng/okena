@@ -348,7 +348,7 @@ bss
 	g_plan_drain_delay	dq ?		; microseconds
 	g_plan_drain_timeout	dq ?
 	g_plan_watchdog		dq ?
-	g_plan_busy_poll	dq ?		; microseconds; 0 auto (not set), -1 off
+	g_plan_busy_poll	dq ?		; microseconds; 0 auto (not set), -1 off, BP_SATURATED
 	g_plan_ja4	dd ?		; TLS fingerprints computed (ja4.inc)
 	g_plan_sni	dd ?		; TLS server names kept per session (ja4.inc)
 	g_plan_zone	dd ?		; `okena { zone NAME }`: its hash, 0 none
@@ -1066,6 +1066,16 @@ compile_settings:
 	mov	qword [g_plan_busy_poll],-2	; written: auto, whatever the profile says
 	jmp	.advance
 .busy_time:
+	mov	rax,[rbx+N_ARGS]
+	mov	rdi,[rax+A_VAL]
+	mov	esi,[rax+A_VLEN]
+	lea	rdx,[e_saturated]
+	call	mem_eq_cstr
+	test	eax,eax
+	jz	.busy_dur
+	mov	qword [g_plan_busy_poll],BP_SATURATED
+	jmp	.advance
+.busy_dur:
 	mov	rdi,rbx
 	call	node_duration
 	test	rax,rax

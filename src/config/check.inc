@@ -917,6 +917,15 @@ check_value:
 	call	mem_eq_cstr
 	test	eax,eax
 	jnz	.ok
+	cmp	esi,9				; (busy_poll saturated)
+	jne	@f
+	lea	rdx,[e_saturated]
+	call	mem_eq_cstr
+	test	eax,eax
+	jnz	.ok
+	mov	rdi,[rbx+A_VAL]
+	mov	esi,[rbx+A_VLEN]
+@@:
 	mov	rdi,[rbx+A_VAL]
 	mov	esi,[rbx+A_VLEN]
 	jmp	.duration
@@ -1117,6 +1126,7 @@ check_value:
 	ret
 
 cstring e_auto, 'auto',0
+cstring e_saturated, 'saturated',0
 
 ; rdi/esi = route argument. CF when it is neither a path nor a method.
 ; Paths: "/" then target characters, at most one "*", only as the last
@@ -1273,7 +1283,7 @@ type_help:
 @@:
 	cmp	rbx,T_DURAUTO
 	jne	@f
-	out_lit '`auto` or a duration: 50us, 200us (0us: never)'
+	out_lit '`auto`, `saturated` or a duration: 50us, 200us (0us: never)'
 	jmp	.end
 @@:
 	cmp	rbx,T_ROUTE

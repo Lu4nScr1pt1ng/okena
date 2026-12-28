@@ -39,6 +39,12 @@ bss
 	g_bp_max	dq ?		; BP_AUTO_US in ticks
 	g_bp_gap	dq ?		; the recent gap between events (moving average)
 	g_bp_t0		dq ?		; when this wait began
+	g_sat_win	dq ?		; saturated: a millisecond in TSC ticks
+	g_sat_t0	dq ?		; this window's start (TSC)
+	g_sat_cpu0	dq ?		; its CPU time then (ns)
+	g_sat_spin	dq ?		; TSC ticks polled in it
+	g_sat_s0	dq ?		; this poll's start, 0 none
+	g_sat_on	dd ?		; 1: polls (busy 90% or more in the last window)
 	g_reaped_mark	dd ?
 	g_tick_due	dq ?		; TSC of the next tick (0: the ring's timer drives it)
 	g_tick_len	dq ?		; a second, in TSC ticks
@@ -150,16 +156,24 @@ worker_main:
 	mov	rax,[g_plan_busy_poll]
 	cmp	rax,-1
 	je	.confine			; `busy_poll 0`
+	mov	edx,2
+	cmp	rax,BP_SATURATED
+	je	.bp_auto
 	test	rax,rax
 	jnz	.bp_fixed
-	mov	rax,[g_tsc_per_us]		; not set: auto
+	mov	edx,1				; not set: auto
+.bp_auto:
+	mov	rax,[g_tsc_per_us]
 	test	rax,rax
 	jz	.confine
 	imul	rax,rax,BP_AUTO_US
 	mov	[g_bp_max],rax
 	shl	rax,2
 	mov	[g_bp_gap],rax			; (until gaps are seen: none to poll for)
-	mov	dword [g_bp_auto],1
+	mov	[g_bp_auto],edx
+	shr	rax,2
+	imul	rax,rax,1000 / BP_AUTO_US	; (a millisecond)
+	mov	[g_sat_win],rax
 	jmp	.confine
 .bp_fixed:
 	push	rax
@@ -204,6 +218,8 @@ worker_main:
 	jnz	.spin_for
 	cmp	dword [g_bp_auto],0
 	je	.block
+	cmp	dword [g_bp_auto],2
+	je	.saturated
 	; auto: events have come within BP_AUTO_US of each other of late
 	; (a backend's answer, a client's next request): poll twice that long
 	; rather than sleep and be woken, which costs more than the wait. Gaps
@@ -220,6 +236,31 @@ worker_main:
 	add	rcx,rcx
 	cmp	rcx,[g_bp_max]
 	jbe	.spin_for
+	mov	rcx,[g_bp_max]
+	jmp	.spin_for
+	; saturated: a worker busy 90% of its time or more of late (its CPU
+	; time a millisecond, the kernel's work for it included, what it
+	; polled left out) polls up to BP_AUTO_US instead of sleeping: the
+	; moments its clients' next bytes are on their way cost no sleep and
+	; no wakeup (a closed loop's throughput: the CPU a sleep leaves idle).
+	; One with time to spare sleeps as always (a fixed rate: its CPU a
+	; request stays). The wait's own time cannot tell (the kernel runs its
+	; receives in it).
+.saturated:
+	cmp	dword [g_pinned],0		; (as auto: on a core of its own only)
+	je	.block
+	rdtsc
+	shl	rdx,32
+	or	rax,rdx
+	mov	rcx,rax
+	sub	rcx,[g_sat_t0]
+	cmp	rcx,[g_sat_win]
+	jb	@f
+	call	sat_measure
+@@:
+	cmp	dword [g_sat_on],0
+	je	.block
+	mov	[g_sat_s0],rax			; (what it polls: not work)
 	mov	rcx,[g_bp_max]
 .spin_for:
 	rdtsc
@@ -257,6 +298,7 @@ worker_main:
 	jnz	.spin_work
 	jmp	.spin_idle
 .spin_work:
+	call	sat_polled			; (the work it found: work)
 	mov	eax,[g_reaped]
 	mov	[g_reaped_mark],eax
 	call	addon_bells
@@ -283,7 +325,41 @@ worker_main:
 	cmp	eax,[g_reaped_mark]
 	jne	.spin_hit			; progress: restart the window
 	call	tick_due
+	cmp	dword [g_bp_auto],2
+	jne	.spin_idle
+	rdtsc					; (polling on)
+	shl	rdx,32
+	or	rax,rdx
+	mov	[g_sat_s0],rax
 .spin_idle:
+	; MONITORX/MWAITX: the poll waits on the line of the ring's flags,
+	; where the kernel sets IORING_SQ_TASKRUN when completions come for
+	; it (DEFER_TASKRUN), until it is written or the window ends: no
+	; spinning on a core a sibling thread shares, and on at once
+	cmp	byte [g_mwx],0
+	je	.spin_pause
+	cmp	qword [g_ad_side],0		; (addons: their rings looked at often)
+	jne	.spin_pause
+	mov	rax,[g_sq_flags_ptr]
+	xor	ecx,ecx
+	xor	edx,edx
+	db	0x0F,0x01,0xFA			; monitorx rax
+	test	dword [rax],IORING_SQ_TASKRUN or IORING_SQ_CQ_OVERFLOW
+	jnz	.spin				; (it came before the wait)
+	rdtsc
+	shl	rdx,32
+	or	rax,rdx
+	mov	rcx,[g_spin_until]
+	sub	rcx,rax
+	jbe	.block
+	push	rbx
+	mov	ebx,ecx				; (at most the window: 32 bits)
+	xor	eax,eax				; C0
+	mov	ecx,2				; the timer in ebx (TSC ticks)
+	db	0x0F,0x01,0xFB			; mwaitx
+	pop	rbx
+	jmp	.spin
+.spin_pause:
 	pause
 	rdtsc
 	shl	rdx,32
@@ -291,6 +367,7 @@ worker_main:
 	cmp	rax,[g_spin_until]
 	jb	.spin
 .block:
+	call	sat_polled
 	xor	edi,edi				; hellos waiting: do not sleep
 	cmp	dword [g_hs_count],0
 	jne	@f
@@ -306,8 +383,8 @@ worker_main:
 	jne	@f
 	mov	edi,1
 @@:
-	cmp	dword [g_bp_auto],0
-	je	@f
+	cmp	dword [g_bp_auto],1
+	jne	@f
 	cmp	qword [g_bp_t0],0
 	jne	@f
 	rdtsc					; (no poll this turn: the wait starts here)
@@ -347,6 +424,7 @@ worker_main:
 	call	mg_turn				; (memguard.inc: just tight)
 	jmp	.loop
 .spin_hit:
+	call	sat_polled
 	call	bp_seen
 	jmp	.loop
 .drained:
@@ -429,6 +507,7 @@ worker_main:
 ; so a few close events bring polling back). Keeps everything but rax,
 ; rcx, rdx.
 BP_AUTO_US	:= 50
+BP_SATURATED	:= -3		; g_plan_busy_poll: `busy_poll saturated`
 bp_seen:
 	cmp	dword [g_bp_auto],0
 	je	.out
@@ -449,6 +528,77 @@ bp_seen:
 	sub	rax,[g_bp_gap]			; gap += (this - gap) / 8
 	sar	rax,3
 	add	[g_bp_gap],rax
+.out:
+	ret
+
+; busy_poll saturated, rax = TSC now: the window's CPU share (its CPU time
+; less what it polled, against the time gone) sets g_sat_on, and a new
+; window starts. Keeps everything but rcx, rdx.
+sat_measure:
+	push	rax
+	push	rsi
+	push	rdi
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	mov	r8,rax
+	sub	rsp,16
+	mov	edi,CLOCK_PROCESS_CPUTIME_ID	; (a worker is a process of one thread)
+	mov	rsi,rsp
+	mov	eax,SYS_clock_gettime
+	syscall
+	imul	r9,[rsp],1000000000
+	add	r9,[rsp+8]			; CPU ns now
+	add	rsp,16
+	mov	rax,r8
+	xchg	rax,[g_sat_t0]
+	mov	r10,r9
+	xchg	r10,[g_sat_cpu0]
+	xor	ecx,ecx
+	xchg	rcx,[g_sat_spin]
+	test	rax,rax
+	jz	.out				; (the first: a window starts)
+	sub	r8,rax				; ticks gone
+	sub	r8,rcx				; less those polled
+	jbe	.off
+	sub	r9,r10				; CPU ns
+	mov	rax,rcx				; less those polled
+	tsc_ns
+	sub	r9,rax
+	jbe	.off
+	mov	rax,r8
+	tsc_ns					; ns gone (not polled)
+	imul	r9,r9,10
+	imul	rax,rax,9
+	cmp	r9,rax
+	jb	.off
+	mov	dword [g_sat_on],1
+	jmp	.out
+.off:
+	mov	dword [g_sat_on],0
+.out:
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rdi
+	pop	rsi
+	pop	rax
+	ret
+
+; busy_poll saturated: a poll ended (an event, or its time out): its
+; ticks are not work. Keeps everything but rax, rcx, rdx.
+sat_polled:
+	mov	rcx,[g_sat_s0]
+	test	rcx,rcx
+	jz	.out
+	mov	qword [g_sat_s0],0
+	rdtsc
+	shl	rdx,32
+	or	rax,rdx
+	sub	rax,rcx
+	add	[g_sat_spin],rax
 .out:
 	ret
 

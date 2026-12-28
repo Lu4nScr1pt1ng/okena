@@ -53,6 +53,8 @@ o = explain("okena { overload off; workers 1; profile throughput }\n" + base)
 check("profile throughput: no polling", "busy_poll 0s" in o, o[:300])
 o = explain("okena { overload off; workers 1; profile latency; busy_poll auto }\n" + base)
 check("busy_poll auto, written: auto whatever the profile", "busy_poll auto" in o, o[:300])
+o = explain("okena { overload off; workers 1; busy_poll saturated }\n" + base)
+check("busy_poll saturated", "busy_poll saturated" in o, o[:300])
 o = explain("okena { overload off; }\n" + base)
 check("workers auto: what this host gives, never 0", "workers 0\n" not in o and "workers " in o, o[:100])
 

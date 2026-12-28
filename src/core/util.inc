@@ -442,6 +442,10 @@ getenv:
 	xor	eax,eax
 	ret
 
+bss
+	g_mwx		db ?		; 1: MONITORX/MWAITX (cpu_require; worker.inc polls with them)
+end bss
+
 ; The scanners use AVX2 and BMI1/BMI2 (x86-64-v3). Refuse to start on
 ; anything older instead of faulting on the first request.
 cpu_require:
@@ -462,6 +466,15 @@ cpu_require:
 	and	ebx,(1 shl 3) or (1 shl 5) or (1 shl 8)	; BMI1, AVX2, BMI2
 	cmp	ebx,(1 shl 3) or (1 shl 5) or (1 shl 8)
 	jne	.unsupported
+	mov	eax,0x80000000			; MONITORX/MWAITX (AMD): a poll waits on
+	cpuid					; the ring's flags line (worker.inc)
+	cmp	eax,0x80000001
+	jb	@f
+	mov	eax,0x80000001
+	cpuid
+	bt	ecx,29
+	setc	[g_mwx]
+@@:
 	pop	rbx
 	ret
 .unsupported:

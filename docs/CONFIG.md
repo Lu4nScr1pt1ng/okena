@@ -2423,7 +2423,7 @@ okena {
 | `accept_queue shared\|worker` | shared | io_uring: `shared` puts every worker's accepts on one queue a listener (connections go round the workers, few clients spread evenly); `worker` gives each worker a queue of its own (SO_REUSEPORT, as epoll always does): with connections opened and closed at a high rate, a shared queue's arrival wakes one accept, a busy worker's, while idle ones sleep |
 | `profile` | balanced | `latency` (busy-poll), `throughput` (never poll), `memory-lean` (fewer idle connections, smaller cache) |
 | `pin_workers auto\|on\|off` | auto | `auto` pins a worker past half a core of load and unpins it under a fifth |
-| `busy_poll auto\|DURATION` | auto | poll instead of sleeping: `auto` polls only while events arrive within 50 µs of each other, and only on a pinned worker; `200us` always polls that long; `0us` never |
+| `busy_poll auto\|saturated\|DURATION` | auto | poll instead of sleeping: `auto` polls only while events arrive within 50 µs of each other, and only on a pinned worker; `saturated` polls up to 50 µs only on a pinned worker busy all but a ninth of its time of late (a closed loop's throughput gets the CPU a sleep would leave idle, while a worker with time to spare sleeps as with `0us`, its CPU a request unchanged); `200us` always polls that long; `0us` never |
 | `watchdog DURATION` | 2s | a worker stuck this long is replaced |
 | `drain delay=T timeout=T` | 0s, 8s | on stop, reload and upgrade: wait `delay` (for load balancers to notice), then let connections finish for `timeout`; what is still open after that is closed |
 | `reload on-change\|signal` | signal | `on-change` reloads when the file, an included one, or a certificate or key it names changes (renewed in place: served without a restart) |
