@@ -198,6 +198,15 @@ func (h *host) instantiate(ctx context.Context, n int) (*instance, error) {
 			return nil, fmt.Errorf("%s: %w", s, err)
 		}
 	}
+	// a reactor that also exports main(argc, argv) keeps its start-up there
+	// (Rust 1.100's wasm32-wasip1 links _initialize itself, and proxy-wasm's
+	// main! becomes main): called after _initialize, as Envoy's host does
+	if f := m.ExportedFunction("main"); f != nil && len(start) == 1 && start[0] == "_initialize" &&
+		len(f.Definition().ParamTypes()) == 2 {
+		if _, err := f.Call(ctx, 0, 0); err != nil {
+			return nil, fmt.Errorf("main: %w", err)
+		}
+	}
 	for _, f := range []string{"proxy_on_memory_allocate", "malloc", "proxy_on_context_create", "proxy_on_vm_start",
 		"proxy_on_configure", "proxy_on_request_headers", "proxy_on_request_body", "proxy_on_response_headers",
 		"proxy_on_response_body", "proxy_on_done", "proxy_on_log", "proxy_on_delete",
