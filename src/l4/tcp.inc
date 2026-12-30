@@ -1813,6 +1813,7 @@ idle_touch:
 ; least two seconds) are closed until it is back to 90%, so new clients get
 ; room instead of being refused while idle ones sit on it. Each episode
 ; is logged once; closures are counted (okena_listener_evicted_total).
+; `overload off` turns all of this off: the idle limit stays as written.
 PRESSURE_IDLE	:= 10
 
 idle_expire:
@@ -1840,6 +1841,8 @@ idle_expire:
 	mov	ecx,20
 	div	ecx
 	mov	r15d,eax			; 95%: eviction starts
+	cmp	dword [g_plan_ov_off],0		; `overload off`: no manager, the
+	jne	.calm				; listener's own idle limit only
 	mov	eax,[g_ls_active+r12*4]
 	cmp	eax,r14d
 	jb	.calm

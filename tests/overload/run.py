@@ -140,5 +140,52 @@ finally:
     if failures or sys.exc_info()[0]:
         log.seek(0)
         print(log.read())
+# `overload off`: the same full listener keeps its idle ones (no manager)
+conf.write_text(f"""
+okena {{
+    workers 2
+    io_engine {ENGINE}
+    overload off
+}}
+tcp 127.0.0.1:{BASE + 3} {{
+    to 127.0.0.1:{BACK}
+    limits {{ connections 40 }}
+}}
+""")
+log = open(tmp / "log-off", "w+")
+p = subprocess.Popen([str(BIN), "-c", str(conf)], stderr=log)
+try:
+    for _ in range(100):
+        log.seek(0)
+        if "started with" in log.read():
+            break
+        time.sleep(0.05)
+    else:
+        log.seek(0)
+        sys.exit("okena did not start:\n" + log.read())
+    idle = []
+    for _ in range(60):
+        c = socket.create_connection(("127.0.0.1", BASE + 3), timeout=3)
+        if alive(c):
+            idle.append(c)
+        else:
+            c.close()
+    time.sleep(3.5)
+    closed = sum(not alive(c) for c in idle[1:])
+    check("overload off: a full listener closes none of its idle ones", len(idle) >= 30 and closed == 0,
+          f"{len(idle)} open, {closed} closed")
+    log.seek(0)
+    check("  nor says it is under pressure", "holds 90%" not in log.read())
+    for c in idle:
+        c.close()
+finally:
+    p.send_signal(signal.SIGTERM)
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    if failures or sys.exc_info()[0]:
+        log.seek(0)
+        print(log.read())
 print(f"overload ({ENGINE}): {'all passed' if not failures else f'{failures} failed'}")
 sys.exit(1 if failures else 0)
