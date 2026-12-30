@@ -206,20 +206,34 @@ http 127.0.0.1:{SLOW} {{
         with socket.create_connection(("127.0.0.1", LST), timeout=5) as c:
             c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
             body = "y" * 7000
+            t0 = time.time()
             for i in range(40):
                 c.sendall(req("POST", f"/e/s{i}", body))
                 time.sleep(0.02)
+            sent = time.time() - t0
             c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)   # (now read it at speed)
             got = b""
             want = b"".join(f"POST /e/s{i}|the-arg|{body}|hello".encode() for i in range(40))
             deadline = time.time() + 8
-            while got.count(b"|hello") < 40 and time.time() < deadline:
-                more = c.recv(65536)
+            why = "all"
+            while got.count(b"|hello") < 40:
+                if time.time() >= deadline:
+                    why = "deadline"
+                    break
+                try:
+                    more = c.recv(65536)
+                except OSError as e:
+                    why = repr(e)
+                    break
                 if not more:
+                    why = "eof"
                     break
                 got += more
             bodies = b"".join(x.split(b"\r\n\r\n", 1)[1] for x in got.split(b"HTTP/1.1 ")[1:])
-        check("HTTP/1.1: a client that reads late gets every answer whole", bodies == want, len(got))
+        check("HTTP/1.1: a client that reads late gets every answer whole", bodies == want,
+              (len(got), got.count(b"|hello"), why, f"sent in {sent:.2f}s, read {time.time() - t0:.2f}s",
+               re.findall(rb"HTTP/1.1 \d+[^\r]*", got)[-3:], got[-80:],
+               (tmp / "log").read_text()[-600:]))
         # a kept connection's next head (read multishot: handlers only) has
         # the header clock too: whole in pieces within it, answered; one that
         # stops, 408 and closed (its clock starts only when a head is not
