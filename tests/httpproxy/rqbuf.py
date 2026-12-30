@@ -98,7 +98,10 @@ def backend():
 
 
 def upload(path, body, pieces=1, gap=0.0, chunked=False, expect=False, extra=""):
-    """sends the body in pieces, gap seconds apart: (answer, when the last byte went)"""
+    """sends the body in pieces, gap seconds apart: (answer, when its last bytes
+    started out: the body cannot be whole before, and a time taken after the
+    send returns can come after the backend's, this process's threads taking
+    turns)"""
     s = socket.create_connection(("127.0.0.1", FRONT), 5)
     s.settimeout(10)
     head = f"POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}"
@@ -115,12 +118,13 @@ def upload(path, body, pieces=1, gap=0.0, chunked=False, expect=False, extra="")
         part = body[i * size:(i + 1) * size]
         if chunked and part:
             part = b"%x\r\n" % len(part) + part + b"\r\n"
+        sent = time.monotonic()
         s.sendall(part)
         if gap and i < pieces - 1:
             time.sleep(gap)
     if chunked:
+        sent = time.monotonic()
         s.sendall(b"0\r\nx-trailer: 1\r\n\r\n")
-    sent = time.monotonic()
     d = b""
     while True:
         x = s.recv(65536)
