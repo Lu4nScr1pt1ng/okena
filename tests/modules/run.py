@@ -203,15 +203,16 @@ http 127.0.0.1:{SLOW} {{
         # a client that does not read: its answers (7 KB, the arena's size) wait
         # in its socket, the rest of each moves out of the arena (engine.inc),
         # and all of them come whole once it reads
+        # (the client's buffers as the system sizes them: one shrunk to 2 KB
+        # and grown again stalled mid-answer on the CI runner's kernel, okena
+        # closing nothing and logging nothing: the client's window, not okena)
         with socket.create_connection(("127.0.0.1", LST), timeout=5) as c:
-            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
             body = "y" * 7000
             t0 = time.time()
             for i in range(40):
                 c.sendall(req("POST", f"/e/s{i}", body))
                 time.sleep(0.02)
             sent = time.time() - t0
-            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)   # (now read it at speed)
             got = b""
             want = b"".join(f"POST /e/s{i}|the-arg|{body}|hello".encode() for i in range(40))
             deadline = time.time() + 8
